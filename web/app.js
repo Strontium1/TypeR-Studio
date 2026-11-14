@@ -14630,6 +14630,11 @@
         if (same) same.path = key;
       });
     }
+    // The panel receives File copies and opens them by path. Keep their handles where
+    // openBlob can recover them, as with the panel's own Import pages picker.
+    for (const page of pages) {
+      if (page.handle) ops.rememberHandle(page.file, page.handle);
+    }
     const had = Boolean(chapter);
     chapter = pages.length > 1 ? { pages, at: 0 } : null;
     if (Flow) Flow.pagesChanged(true);
