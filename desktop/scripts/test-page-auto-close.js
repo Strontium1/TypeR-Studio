@@ -1,0 +1,113 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+// Run the actual host open and app close handlers. Dialog answers, PSD loading,
+// and saving are simulated; no working documents or files are touched.
+const read = name => fs.readFileSync(path.join(__dirname, "../../web", name), "utf8");
+const between = (source, start, end) => {
+  const at = source.indexOf(start);
+  const stop = source.indexOf(end, at);
+  assert.ok(at >= 0 && stop > at, `source boundaries: ${start}`);
+  return source.slice(at, stop).trim().replace(/,$/, "");
+};
+const open = between(read("photoshop.js"), "openFile(path, autoClose = false) {", "// A document already open is read");
+const close = between(read("app.js"), "const closeDoc = async (doc = app.doc) => {", "// A picture on the clipboard");
+const setup = () => vm.runInNewContext(`
+  const previous = { id: 1, path: 'web-file://01.psd', name: '01.psd' };
+  const app = { docs: [previous], doc: previous, files: new Map() };
+  const setDoc = doc => { app.doc = doc; };
+  let answer = { also: true }, saveOK = true, saves = 0, questions = 0;
+  const PS = { isDirty: doc => !!doc.dirty, setActiveDoc: setDoc };
+  const ui = { editor: { hidden: true } };
+  const settleTransform = () => true;
+  const savingDocs = new Map();
+  const working = () => {};
+  const T = text => text;
+  const fill = text => text;
+  const dialog = async () => { questions++; return answer; };
+  const save = async () => { saves++; return saveOK; };
+  const ops = {
+    closeDoc(doc) {
+      app.docs.splice(app.docs.indexOf(doc), 1);
+      if (app.doc === doc) setDoc(app.docs[0] || null);
+    },
+    async openBlob(file, name, path) {
+      if (file.fail) throw new Error('unreadable');
+      const doc = { id: 2, name, path };
+      app.docs.push(doc); setDoc(doc); return doc;
+    }
+  };
+  ${close}
+  const window = { TypeRApp: { closeDoc } };
+  const host = { ${open} };
+  ({app, previous, host, window, savingDocs,
+    answer: value => { answer = value; }, saveOK: value => { saveOK = value; },
+    counts: () => ({ saves, questions }) });
+`, { console });
+
+for (const alreadyOpen of [false, true]) {
+  for (const autoClose of [false, true]) {
+    test(`auto close ${autoClose}, destination already open ${alreadyOpen}`, async () => {
+      const run = setup();
+      const target = "web-file://02.psd";
+      if (alreadyOpen) run.app.docs.push({ id: 2, path: target });
+      else run.app.files.set(target, {});
+      assert.equal(JSON.parse(await run.host.openFile(target, autoClose)).ok, true);
+      assert.equal(run.app.docs.includes(run.previous), !autoClose);
+      assert.equal(run.app.doc.path, target);
+    });
+  }
+}
+
+for (const choice of ["save", "discard", "cancel", "save failure"]) {
+  test(`unsaved previous page: ${choice}`, async () => {
+    const run = setup();
+    run.previous.dirty = true;
+    // Closing the temporarily activated old page may otherwise select this tab.
+    run.app.docs.unshift({ id: 3, path: "web-file://unrelated.psd" });
+    run.answer(choice === "cancel" ? null : { also: choice === "discard" });
+    run.saveOK(choice !== "save failure");
+    run.app.files.set("web-file://02.psd", {});
+    await run.host.openFile("web-file://02.psd", true);
+    assert.equal(run.app.docs.includes(run.previous), ["cancel", "save failure"].includes(choice));
+    assert.equal(run.app.doc.path, "web-file://02.psd");
+    assert.equal(run.counts().questions, 1);
+    assert.equal(run.counts().saves, ["save", "save failure"].includes(choice) ? 1 : 0);
+  });
+}
+
+test("failed destination open and reopening the same page keep the previous page", async () => {
+  const run = setup();
+  assert.equal(JSON.parse(await run.host.openFile(run.previous.path, true)).ok, true);
+  run.app.files.set("web-file://bad.psd", { fail: true });
+  assert.equal(JSON.parse(await run.host.openFile("web-file://bad.psd", true)).ok, false);
+  assert.equal(JSON.parse(await run.host.openFile("web-file://missing.psd", true)).ok, false);
+  assert.equal(run.app.docs.length, 1);
+  assert.equal(run.app.doc, run.previous);
+});
+
+test("auto close waits for an in-progress save", async () => {
+  const run = setup();
+  let finishSave;
+  run.savingDocs.set(run.previous, new Promise(resolve => { finishSave = resolve; }));
+  run.app.files.set("web-file://02.psd", {});
+  const opening = run.host.openFile("web-file://02.psd", true);
+  await Promise.resolve();
+  assert.equal(run.app.docs.includes(run.previous), true);
+  finishSave(true);
+  await opening;
+  assert.equal(run.app.docs.includes(run.previous), false);
+});
+
+test("session restoration preserves the auto close flag", async () => {
+  const run = setup();
+  run.window.TypeRSession = { restoring: () => Promise.resolve().then(() => {
+    run.window.TypeRSession = null;
+    run.app.files.set("web-file://02.psd", {});
+  }) };
+  assert.equal(JSON.parse(await run.host.openFile("web-file://02.psd", true)).ok, true);
+  assert.equal(run.app.docs.includes(run.previous), false);
+});

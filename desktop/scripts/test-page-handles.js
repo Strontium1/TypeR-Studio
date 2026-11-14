@@ -18,7 +18,7 @@ const between = (source, start, end) => {
 const methods = [
   between(photoshop, "async openBlob(file, name, path, handle) {", "// A file read for Batch Save"),
   between(photoshop, "rememberHandle(file, handle) {", "fontsReady() {"),
-  between(photoshop, "openFile(path) {", "// A document already open is read"),
+  between(photoshop, "openFile(path, autoClose = false) {", "// A document already open is read"),
 ].join(",\n");
 const setup = () => vm.runInNewContext(`
   const app = { docs: [], files: new Map() };

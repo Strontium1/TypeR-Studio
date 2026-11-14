@@ -16562,10 +16562,20 @@
       }
       return "none";
     },
-    openFile(path) {
+    openFile(path, autoClose = false) {
       const raw = String(path);
+      const previous = app.doc;
       const known = app.docs.find((doc) => doc.path === raw);
-      const done = (doc) => JSON.stringify({ ok: true, path: raw, documentKey: "web:" + doc.id });
+      const done = async (doc) => {
+        // Script-driven page changes use this host call, not the app's pager.
+        // Close through the app so pending saves and unsaved changes are respected.
+        if (autoClose && previous && previous !== doc && app.docs.includes(previous)) {
+          await window.TypeRApp.closeDoc(previous);
+          // A save/discard question activates the old page, even when cancelled.
+          if ((app.doc === previous || !app.docs.includes(previous)) && app.docs.includes(doc)) setDoc(doc);
+        }
+        return JSON.stringify({ ok: true, path: raw, documentKey: "web:" + doc.id });
+      };
       if (known) {
         setDoc(known);
         return done(known);
@@ -16579,10 +16589,10 @@
       }
       // At startup, the page may be among the documents still coming back from last time
       const restoring = window.TypeRSession && window.TypeRSession.restoring();
-      if (restoring) return restoring.catch(() => null).then(() => host.openFile(raw));
+      if (restoring) return restoring.catch(() => null).then(() => host.openFile(raw, autoClose));
       // So may be the chapter's pages, read again from their files (restoreChapter in app.js)
       const pages = window.TypeRApp && window.TypeRApp.pagesComing && window.TypeRApp.pagesComing();
-      if (pages) return pages.then(() => host.openFile(raw));
+      if (pages) return pages.then(() => host.openFile(raw, autoClose));
       // The tutorial's practice pages aren't kept after a reload: they are drawn again
       const practice = window.TypeRGuide && window.TypeRGuide.practiceFile && window.TypeRGuide.practiceFile(raw);
       if (practice) return practice.then((drawn) => ops.openBlob(drawn, name)).then(done, fail);
