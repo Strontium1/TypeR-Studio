@@ -11,6 +11,7 @@
   const PS = window.TypeRPhotoshop;
   const { app, ops } = PS;
   const ACTIVE = "typer.web.activeDocument";
+  const CHAPTER_PAGE = "typer.web.chapterPage";
   const WAIT = 400;
   // Bigger arrays (a whole page's selection) are stored apart, like the canvases
   const LARGE_ARRAY = 65536;
@@ -68,6 +69,50 @@
     });
   };
   const pixelsOf = (uid) => IDBKeyRange.bound([uid], [uid, []]);
+
+  // Only the last selection: names and handles, never File blobs or page pixels.
+  // A separate database keeps the document schema compatible with official builds.
+  // Serialize replacements so a slow earlier write cannot revive an unlinked chapter.
+  let chapterDb = null;
+  const inChapter = async (mode, act) => {
+    if (!chapterDb) chapterDb = new Promise((resolve, reject) => {
+      const request = indexedDB.open("typer-web-chapter", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("workspace");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const db = await chapterDb;
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction("workspace", mode);
+      const request = act(tx.objectStore("workspace"));
+      tx.oncomplete = () => resolve(request.result);
+      tx.onabort = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error);
+    });
+  };
+  let chapterWrite = Promise.resolve();
+  const keepChapter = (pages, active) => {
+    const record = pages.map(({ file, handle }) => ({ name: file.name, handle }));
+    chapterPage(active || record[0]?.name);
+    chapterWrite = chapterWrite.then(() => inChapter("readwrite", (store) =>
+      store.put({ pages: record }, "chapter")
+    )).catch((error) => console.warn("TypeR: could not remember the chapter", error));
+    return chapterWrite;
+  };
+  const chapterPage = (name) => {
+    try {
+      if (name) localStorage.setItem(CHAPTER_PAGE, name);
+      else localStorage.removeItem(CHAPTER_PAGE);
+    } catch (error) { /* The current session still works when storage is unavailable. */ }
+  };
+  const lastChapter = async (fallback) => {
+    await chapterWrite;
+    const saved = await inChapter("readonly", (store) => store.get("chapter"));
+    const record = saved ?? (fallback ? await fallback() : null);
+    if (!record || !Array.isArray(record.pages) || !record.pages.length) return null;
+    try { record.active = localStorage.getItem(CHAPTER_PAGE); } catch (error) { /* use the first page */ }
+    return record;
+  };
 
   // Two tabs keep their own documents: the one that has a document holds its lock, and a
   // new page only takes the documents nobody holds. Reloading hands them over.
@@ -640,5 +685,5 @@
     return restoring;
   };
 
-  window.TypeRSession = { restore, restoring: () => restoring, flush, isKept };
+  window.TypeRSession = { restore, restoring: () => restoring, flush, isKept, keepChapter, lastChapter, chapterPage };
 })();

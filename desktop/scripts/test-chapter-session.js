@@ -1,0 +1,140 @@
+// Real file handles and multiple launches, always in an isolated profile. A folder
+// under dist avoids Windows' protected temporary-folder restriction for disk writes.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { _electron } = require("playwright-core");
+const DESKTOP = path.resolve(__dirname, "..");
+const WORK = fs.mkdtempSync(path.join(DESKTOP, "dist", "chapter-session-"));
+const env = { ...process.env, TYPER_TEST: "1", TYPER_TEST_API: "1", TYPER_USER_DATA: path.join(WORK, "profile"), TYPER_NO_UPDATE: "1" };
+delete env.ELECTRON_RUN_AS_NODE;
+const exe = process.argv[2] || require("electron");
+const args = process.argv[2] ? [] : [DESKTOP];
+let app, page;
+const launch = async () => {
+  const start = Date.now();
+  app = await _electron.launch({ executablePath: exe, args, env });
+  page = await app.firstWindow();
+  await page.waitForFunction(() => document.querySelector("dialog.onboard[open]") || window.TypeRApp?.booted, null, { timeout: 45000 });
+  if (await page.$("dialog.onboard[open]")) await page.click("dialog.onboard .onboard__skip");
+  await page.waitForFunction(() => window.TypeRApp?.booted, null, { timeout: 45000 });
+  return Date.now() - start;
+};
+const exit = async () => {
+  await page.evaluate(() => window.TypeRSession.lastChapter()); // wait for the metadata transaction
+  await page.waitForFunction(() => window.TypeRPhotoshop.app.docs.every(window.TypeRSession.isKept));
+  await page.waitForFunction(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open("typer-web-documents", 1);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const tx = db.transaction("documents", "readonly");
+      const count = tx.objectStore("documents").count();
+      tx.oncomplete = () => { db.close(); resolve(count.result === window.TypeRPhotoshop.app.docs.length); };
+    };
+  }));
+  const stopped = new Promise(resolve => app.process().once("exit", resolve));
+  await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
+  await stopped;
+  app = null;
+};
+const open = async (name, close = false) => {
+  const reply = await page.evaluate(({ name, close }) => new Promise(resolve =>
+    window.TypeRPhotoshop.evalScript(`openFile(${JSON.stringify("web-file://" + name)}, ${close})`, resolve)
+  ), { name, close });
+  assert.equal(JSON.parse(reply).ok, true, reply);
+};
+const snapshot = () => page.evaluate(() => ({
+  chapter: window.TypeRApp.chapter()?.pages.map(p => p.name) || null,
+  docs: window.TypeRPhotoshop.app.docs.map(d => ({ name: d.name, dirty: window.TypeRPhotoshop.isDirty(d) })),
+  files: window.TypeRPhotoshop.app.files.size,
+}));
+
+(async () => {
+  await launch();
+  const bytes = await page.evaluate(async () => {
+    const canvas = document.createElement("canvas"); canvas.width = canvas.height = 32;
+    canvas.getContext("2d").fillRect(0, 0, 32, 32);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve));
+    const { ops } = window.TypeRPhotoshop;
+    const doc = await ops.openBlob(new File([blob], "fixture.png"), "fixture.png");
+    const data = new Uint8Array(await window.TypeRPSD.write(doc, "01.psd"));
+    ops.closeDoc(doc);
+    return Array.from(data);
+  });
+  const folder = path.join(WORK, "pages"); fs.mkdirSync(folder);
+  for (const name of ["01.psd", "02.psd", "03.psd"]) fs.writeFileSync(path.join(folder, name), Buffer.from(bytes));
+  await page.evaluate(() => Object.defineProperty(window, "TypeRDesktopOpening", { configurable: true, get: () => false, set() {} }));
+  await app.evaluate((_, folder) => global.typerTest.openPaths([folder]), folder);
+  await page.waitForFunction(() => window.TypeRApp.chapter()?.pages.length === 3);
+  await page.waitForFunction(() => window.TypeRPhotoshop.app.doc?.name === "01.psd");
+  await open("02.psd", true);
+  await page.evaluate(() => window.TypeRPhotoshop.ops.newLayer("Unsaved session layer"));
+  await exit();
+
+  const startupMs = await launch();
+  const restored = await snapshot();
+  assert.deepEqual(restored.chapter, ["01.psd", "02.psd", "03.psd"]);
+  assert.deepEqual(restored.docs, [{ name: "02.psd", dirty: true }]);
+  assert.equal(restored.files, 0, "unopened chapter pages must not be loaded at startup");
+  console.log("ok folder restored with unsaved document; no chapter Files loaded at startup", { startupMs });
+  await page.evaluate(() => {
+    window.chapterReads = 0;
+    const getFile = FileSystemFileHandle.prototype.getFile;
+    FileSystemFileHandle.prototype.getFile = function (...args) { window.chapterReads++; return getFile.apply(this, args); };
+  });
+  await open("03.psd");
+  assert.equal(await page.evaluate(() => window.chapterReads), 1, "only the requested page is read");
+  const before = fs.statSync(path.join(folder, "03.psd"));
+  assert.equal(await page.evaluate(async () => {
+    window.TypeRPhotoshop.ops.newLayer("Saved after restart");
+    return window.TypeRApp.save();
+  }), true);
+  assert.ok(fs.statSync(path.join(folder, "03.psd")).mtimeMs > before.mtimeMs);
+  console.log("ok lazy page open and Save over original PSD after restart");
+
+  // Exercise the panel's actual picker bridge: it must recover the handles before
+  // setPages receives bare File copies, and replace the previous three-page list.
+  await page.waitForFunction(() => document.querySelector('iframe')?.contentDocument?.querySelector('[data-tour="import-pages-input"]'));
+  await page.evaluate(async () => {
+    const handles = (await window.TypeRSession.lastChapter()).pages.slice(0, 2).map(p => p.handle);
+    const frame = document.querySelector('iframe').contentWindow;
+    frame.showOpenFilePicker = async () => handles;
+    frame.document.querySelector('[data-tour="import-pages-input"]').click();
+  });
+  await page.waitForFunction(() => window.TypeRApp.chapter()?.pages.length === 2);
+  const stored = await page.evaluate(async () => {
+    const stored = await window.TypeRSession.lastChapter();
+    return { count: stored.pages.length, handlesOnly: stored.pages.every(p => p.handle?.kind === "file" && !p.file) };
+  });
+  assert.equal(stored.count, 2);
+  assert.ok(stored.handlesOnly);
+  await exit();
+  await launch();
+  assert.deepEqual((await snapshot()).chapter, ["01.psd", "02.psd"]);
+  console.log("ok Sync PSD selection replaces the last-session record and survives restart");
+
+  // No open documents: remember the last page and load only that page on startup.
+  await page.evaluate(() => {
+    const { app, ops } = window.TypeRPhotoshop;
+    for (const doc of app.docs.slice()) ops.closeDoc(doc);
+    window.TypeRSession.chapterPage("02.psd");
+    window.TypeRSession.flush();
+  });
+  await exit();
+  await launch();
+  assert.deepEqual((await snapshot()).docs, [{ name: "02.psd", dirty: false }]);
+  console.log("ok last page reopens when no document snapshot remains");
+
+  await page.evaluate(() => window.TypeRApp.setPages(null));
+  assert.equal(await page.evaluate(() => window.TypeRSession.lastChapter()), null);
+  await exit();
+  await launch();
+  assert.equal((await snapshot()).chapter, null);
+  console.log("ok unlink stays cleared after restart");
+  await exit();
+})().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
+  if (app) await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
+  // WORK is created by mkdtempSync strictly under the fixed dist parent above.
+  await fs.promises.rm(WORK, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+});

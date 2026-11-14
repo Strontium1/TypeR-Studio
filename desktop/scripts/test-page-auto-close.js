@@ -18,6 +18,7 @@ const close = between(read("app.js"), "const closeDoc = async (doc = app.doc) =>
 const setup = () => vm.runInNewContext(`
   const previous = { id: 1, path: 'web-file://01.psd', name: '01.psd' };
   const app = { docs: [previous], doc: previous, files: new Map() };
+  const fileSources = new Map();
   const setDoc = doc => { app.doc = doc; };
   let answer = { also: true }, saveOK = true, saves = 0, questions = 0;
   const PS = { isDirty: doc => !!doc.dirty, setActiveDoc: setDoc };
@@ -34,16 +35,16 @@ const setup = () => vm.runInNewContext(`
       app.docs.splice(app.docs.indexOf(doc), 1);
       if (app.doc === doc) setDoc(app.docs[0] || null);
     },
-    async openBlob(file, name, path) {
+    async openBlob(file, name, path, handle) {
       if (file.fail) throw new Error('unreadable');
-      const doc = { id: 2, name, path };
+      const doc = { id: 2, name, path, handle };
       app.docs.push(doc); setDoc(doc); return doc;
     }
   };
   ${close}
   const window = { TypeRApp: { closeDoc } };
   const host = { ${open} };
-  ({app, previous, host, window, savingDocs,
+  ({app, previous, host, window, savingDocs, fileSources,
     answer: value => { answer = value; }, saveOK: value => { saveOK = value; },
     counts: () => ({ saves, questions }) });
 `, { console });
@@ -110,4 +111,34 @@ test("session restoration preserves the auto close flag", async () => {
   }) };
   assert.equal(JSON.parse(await run.host.openFile("web-file://02.psd", true)).ok, true);
   assert.equal(run.app.docs.includes(run.previous), false);
+});
+
+test("lazy last-session page keeps its writable handle and honors auto close", async () => {
+  const run = setup();
+  const handle = { getFile: async () => ({}) };
+  run.fileSources.set("web-file://02.psd", handle);
+  assert.equal(JSON.parse(await run.host.openFile("web-file://02.psd", true)).ok, true);
+  assert.equal(run.app.doc.handle, handle);
+  assert.equal(run.app.docs.includes(run.previous), false);
+});
+
+test("missing last-session file does not close the current page", async () => {
+  const run = setup();
+  run.fileSources.set("web-file://02.psd", { getFile: async () => { throw new Error("File moved or access lost"); } });
+  assert.equal(JSON.parse(await run.host.openFile("web-file://02.psd", true)).ok, false);
+  assert.equal(run.app.doc, run.previous);
+});
+
+test("restored unsaved document takes priority over the lazy disk source", async () => {
+  const run = setup();
+  let reads = 0;
+  const restored = { id: 2, path: "web-file://02.psd", dirty: true };
+  run.fileSources.set(restored.path, { getFile: async () => { reads++; return {}; } });
+  run.window.TypeRSession = { restoring: () => Promise.resolve().then(() => {
+    run.window.TypeRSession = null;
+    run.app.docs.push(restored);
+  }) };
+  assert.equal(JSON.parse(await run.host.openFile(restored.path, true)).ok, true);
+  assert.equal(run.app.doc, restored);
+  assert.equal(reads, 0);
 });

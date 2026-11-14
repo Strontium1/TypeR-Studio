@@ -24,6 +24,7 @@ const setup = () => vm.runInNewContext(`
   const app = { docs: [], files: new Map() };
   ${between(photoshop, "const fileStamp = (file) =>", "\n")}
   ${between(photoshop, "const fileHandles = new Map();", "\n")}
+  ${between(photoshop, "const fileSources = new Map();", "\n")}
   ${between(photoshop, "const handleKey = (file) =>", "\n")}
   const setDoc = doc => { app.doc = doc; };
   const emit = () => {};
@@ -44,7 +45,8 @@ const setup = () => vm.runInNewContext(`
   const toast = () => {};
   const T = text => text;
   const fill = text => text;
-  ${between(editor, "const setPages = (entries, fromPanel) => {", "const goToPage =")}
+  const pageOf = () => -1;
+  ${between(editor, "const setPages = (entries, fromPanel,", "const goToPage =")}
   const ui = { editor: { hidden: true } };
   const changedOnDisk = async () => false;
   const savingNote = () => ({ done() {} });

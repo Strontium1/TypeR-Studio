@@ -15,7 +15,7 @@ Snapshot on 2026-11-14: **2 local branches**:
 | Local branch | Purpose / snapshot tip |
 | --- | --- |
 | `main` | Local upstream baseline, `407a97e`; tracks `origin/main`. |
-| `fix/chapter-page-save-handles` | Active branch for both page fixes; code tip `28f7739` before this document. |
+| `fix/chapter-page-save-handles` | Active branch for page saving, auto-close, and last-session chapter restoration. |
 
 There are **3 cached remote-tracking branches**: `origin/main`,
 `origin/feat/whats-new-highlights`, and `origin/text-masking-and-stuff`.
@@ -38,6 +38,18 @@ will increase the count.
    Cancelled/failed saves keep the old page open. The newly opened page remains
    selected. The flag is also forwarded after session restoration.
    Regression checks: `desktop/scripts/test-page-auto-close.js`.
+3. **Remember only the last chapter selection**.
+   `web/session.js` stores one ordered list of names and file handles in the
+   separate `typer-web-chapter` IndexedDB database, plus the last active page name.
+   It never stores File blobs or PSD pixels for unopened pages. `web/app.js`
+   restores that list before the panel starts; `web/photoshop.js` resolves a
+   requested page lazily from its handle after open-document restoration finishes.
+   Both Choose a Folder and Sync PSD replace the saved selection; unlink clears
+   it. Unsaved document snapshots retain priority over files on disk. If there
+   are no open snapshots, only the last page is reopened. Lost access requires
+   reconnecting the folder/files. Existing document database schema stays at v1
+   for compatibility with official builds.
+   Multi-launch checks: `desktop/scripts/test-chapter-session.js`.
 
 Commit hashes will change after rebasing. Identify patches by purpose and diff,
 not by assuming these hashes are permanent. Keep fixes in separate commits.
@@ -48,7 +60,8 @@ Installed directory:
 `C:\Users\AKBAR\AppData\Local\Programs\typer-studio`.
 Executable: `TypeR Studio.exe`.
 
-Both fixes were built and copied into that installation on 2026-11-14. Its
+The first two fixes were installed on 2026-11-14; last-session restoration was
+added on 2026-11-15. Its
 version remains `0.1.4`; the version number alone does not prove the fixes are
 installed. Verify packaged content or behavior.
 
@@ -69,6 +82,8 @@ Do not disable or clear signed content updates merely to pin a local build.
 Backup of the installation immediately before the two fixes were installed:
 `D:\Software\TypeR-Studio\desktop\dist\local-backups\2026-11-14-before-page-fixes\typer-studio`.
 Other backups already existed; preserve them.
+The installation before last-session restoration is backed up at
+`D:\Software\TypeR-Studio\desktop\dist\local-backups\2026-11-15-before-chapter-session\typer-studio`.
 
 ## Fetch and rebase
 
@@ -131,6 +146,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Diff check failed' }
 Set-Location -LiteralPath 'D:\Software\TypeR-Studio\desktop'
 npm run content
 if ($LASTEXITCODE -ne 0) { throw 'Content build failed' }
+node scripts/test-chapter-session.js
+if ($LASTEXITCODE -ne 0) { throw 'Chapter restart checks failed' }
 node node_modules/electron-builder/out/cli/cli.js --win --x64 --dir --publish never '--config.directories.output=dist/local-page-fixes'
 if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
 ```
@@ -196,12 +213,28 @@ Before and after installation, verify:
 - Unsaved work gets the existing close/save handling. Cancellation or a failed
   save retains the old document; a failed next-page open does not close it.
 - Official updater feed and automatic download/install behavior remain enabled.
+- After a restart, the previous chapter list returns without loading unopened
+  PSDs. Script navigation and Save still work. Sync PSD replaces the record and
+  unlink clears it across restarts. Preserve unsaved document snapshots.
+
+Run `node scripts/test-chapter-session.js '<installed executable path>'` from
+`desktop` to repeat the multi-launch checks on the installed package. This script
+creates and removes its own temporary PSDs/profile under `desktop/dist`; it never
+uses the user's real profile. Its checks include retained unsaved work, lazy file
+access, original-file saving, Sync PSD replacement, last-page reopening without
+document snapshots, and unlinking across restarts.
 
 On 2026-11-14, all **14 focused tests passed**. A packaged-app smoke test passed
 both before and after installation using real temporary PSDs and file handles:
 startup, auto-close enabled, Save overwriting the original PSD, and auto-close
 disabled. Unsaved-choice cases were covered by isolated handler tests, not by
 clicking every live dialog. Repeat checks appropriate to any new upstream changes.
+
+On 2026-11-15, **17 focused tests passed** with the lazy chapter-source cases.
+The multi-launch checks passed on the source app, packaged Windows build, and
+installed executable, each using a separate test profile and temporary PSDs.
+They verified no unopened chapter Files were loaded during restoration, and
+only the requested file's handle was read when navigating to an unopened page.
 
 The previous smoke helper and its temporary profile are ignored build artifacts
 under `desktop/dist/local-page-fixes`, not durable source dependencies. Do not

@@ -7619,6 +7619,7 @@
   // The file on disk behind a file the panel picked (bridge.js): Save writes over it. Told
   // by name, size and date, since the panel's input may hand on a copy of the File
   const fileHandles = new Map();
+  const fileSources = new Map();
   const handleKey = (file) => `${file.name}|${fileStamp(file)}`;
 
   // Browsers limit a canvas's size and don't say so: past it, it stays blank. iPhones and
@@ -15495,6 +15496,13 @@
     fileStamp,
     rememberHandle(file, handle) {
       fileHandles.set(handleKey(file), handle);
+      ops.rememberSource(file.name, handle);
+    },
+    fileHandle(file) {
+      return fileHandles.get(handleKey(file)) || null;
+    },
+    rememberSource(name, handle) {
+      fileSources.set("web-file://" + name, handle);
     },
     registerFile(file) {
       const key = "web-file://" + file.name;
@@ -16564,6 +16572,8 @@
     },
     openFile(path, autoClose = false) {
       const raw = String(path);
+      const pages = window.TypeRApp && window.TypeRApp.pagesComing && window.TypeRApp.pagesComing();
+      if (pages) return pages.then(() => host.openFile(raw, autoClose));
       const previous = app.doc;
       const known = app.docs.find((doc) => doc.path === raw);
       const done = async (doc) => {
@@ -16590,9 +16600,10 @@
       // At startup, the page may be among the documents still coming back from last time
       const restoring = window.TypeRSession && window.TypeRSession.restoring();
       if (restoring) return restoring.catch(() => null).then(() => host.openFile(raw, autoClose));
-      // So may be the chapter's pages, read again from their files (restoreChapter in app.js)
-      const pages = window.TypeRApp && window.TypeRApp.pagesComing && window.TypeRApp.pagesComing();
-      if (pages) return pages.then(() => host.openFile(raw, autoClose));
+      // A last-session chapter holds handles, not eagerly loaded Files. Read just
+      // the requested page, after any unsaved document with this path is restored.
+      const source = fileSources.get(raw);
+      if (source) return source.getFile().then((file) => ops.openBlob(file, name, raw, source)).then(done, fail);
       // The tutorial's practice pages aren't kept after a reload: they are drawn again
       const practice = window.TypeRGuide && window.TypeRGuide.practiceFile && window.TypeRGuide.practiceFile(raw);
       if (practice) return practice.then((drawn) => ops.openBlob(drawn, name)).then(done, fail);
@@ -16602,10 +16613,11 @@
     },
     // A document already open is read as it is now, unsaved work included, as in Photoshop
     async scanPsdFonts(path) {
-      const file = app.files.get(path);
-      if (!file) return JSON.stringify({ error: "notFound", file: path });
-      const open = app.docs.find((doc) => doc.path === path && doc.stamp === fileStamp(file));
       try {
+        const source = fileSources.get(path);
+        const file = app.files.get(path) || (source && await source.getFile());
+        if (!file) return JSON.stringify({ error: "notFound", file: path });
+        const open = app.docs.find((doc) => doc.path === path && doc.stamp === fileStamp(file));
         const { resolution, layers } = open
           ? { resolution: open.resolution, layers: open.state.layers.filter((layer) => layer.kind === "text") }
           : await window.TypeRPSD.readText(await file.arrayBuffer());
