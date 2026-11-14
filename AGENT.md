@@ -1,0 +1,213 @@
+# Local TypeR Studio maintenance
+
+This file documents this Windows checkout and installation. Keep these changes local:
+the user chose not to open a PR or maintain a public fork. Do not push or publish
+unless explicitly requested. Never edit or replace the user's manga pages for testing.
+
+## Repository and branches
+
+Repository: `D:\Software\TypeR-Studio`.
+Upstream remote: `origin`, `https://github.com/ScanR/TypeR-Studio.git`.
+Default upstream branch: `origin/main`.
+
+Snapshot on 2026-11-14: **2 local branches**:
+
+| Local branch | Purpose / snapshot tip |
+| --- | --- |
+| `main` | Local upstream baseline, `407a97e`; tracks `origin/main`. |
+| `fix/chapter-page-save-handles` | Active branch for both page fixes; code tip `28f7739` before this document. |
+
+There are **3 cached remote-tracking branches**: `origin/main`,
+`origin/feat/whats-new-highlights`, and `origin/text-masking-and-stuff`.
+`origin/HEAD -> origin/main` is a symbolic reference, not another branch.
+These are the locally cached references, not a fresh inventory from GitHub.
+Recheck with `git branch -vv` and `git branch -r`; backup branches created later
+will increase the count.
+
+## Local fixes to retain
+
+1. `b09ba2c` — **Save destination for chapter pages**.
+   `web/app.js` registers each chapter file's writable handle in `setPages` via
+   `ops.rememberHandle`. The panel receives File copies and needs that registry
+   when it opens subsequent pages. Without it, Save falls back to Save As.
+   Regression checks: `desktop/scripts/test-page-handles.js`.
+2. `28f7739` — **Auto close PSD during script page changes**.
+   `web/photoshop.js` honors `openFile(path, autoClose)`. Only after the next page
+   opens successfully, it closes the previous page through
+   `window.TypeRApp.closeDoc`, respecting pending saves and unsaved-change prompts.
+   Cancelled/failed saves keep the old page open. The newly opened page remains
+   selected. The flag is also forwarded after session restoration.
+   Regression checks: `desktop/scripts/test-page-auto-close.js`.
+
+Commit hashes will change after rebasing. Identify patches by purpose and diff,
+not by assuming these hashes are permanent. Keep fixes in separate commits.
+
+## Installed app and updates
+
+Installed directory:
+`C:\Users\AKBAR\AppData\Local\Programs\typer-studio`.
+Executable: `TypeR Studio.exe`.
+
+Both fixes were built and copied into that installation on 2026-11-14. Its
+version remains `0.1.4`; the version number alone does not prove the fixes are
+installed. Verify packaged content or behavior.
+
+**Official automatic updates must remain enabled**, per the user's explicit
+choice. They may replace the local fixes. When the user requests a refresh,
+fetch upstream, rebase this branch, rebuild, and reinstall. Do not introduce an
+update blocker, notification-only mode, alternate feed, version inflation, or
+`TYPER_NO_UPDATE=1` for the normal installed app. That environment flag is fine
+for isolated tests only. Preserve the official `resources/app-update.yml` feed.
+
+Launch the app through its normal executable or shortcut. Generative Fill uses
+its standard prompt behavior; do not add prompt injection or custom launch wrappers.
+
+Do not delete or reset the real profile under
+`C:\Users\AKBAR\AppData\Roaming\TypeR Studio` or the app's other user data.
+Do not disable or clear signed content updates merely to pin a local build.
+
+Backup of the installation immediately before the two fixes were installed:
+`D:\Software\TypeR-Studio\desktop\dist\local-backups\2026-11-14-before-page-fixes\typer-studio`.
+Other backups already existed; preserve them.
+
+## Fetch and rebase
+
+Run in PowerShell. Stop on any failed Git command; do not run subsequent steps
+against a failed rebase or a dirty working tree.
+
+```powershell
+Set-Location -LiteralPath 'D:\Software\TypeR-Studio'
+git status --short
+git branch -vv
+git remote -v
+```
+
+If there are uncommitted changes, inspect them and preserve them in an appropriate
+commit or explicitly managed stash before continuing. Never discard them.
+
+```powershell
+git switch fix/chapter-page-save-handles
+if ($LASTEXITCODE -ne 0) { throw 'Branch switch failed' }
+$backupBranch = 'backup/page-fixes-' + (Get-Date -Format 'yyyyMMdd-HHmmssfff')
+git branch $backupBranch
+if ($LASTEXITCODE -ne 0) { throw 'Backup branch failed' }
+git fetch --prune origin
+if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
+git log --oneline HEAD..origin/main
+git log --oneline origin/main..HEAD
+git rebase origin/main
+if ($LASTEXITCODE -ne 0) { throw 'Resolve or abort the rebase before proceeding' }
+```
+
+Rebasing directly onto `origin/main` does not require moving the local `main`.
+Rebase only the active fix branch as part of this workflow.
+
+For conflicts, inspect both implementations, retain upstream improvements, and
+preserve the intended local behavior. Stage only resolved files and run
+`git rebase --continue`. Use `git rebase --abort` to return to the starting state
+if necessary. Skip a commit only after confirming its entire change is already
+provided upstream. If upstream has fixed a bug, remove the redundant patch and
+keep meaningful regression coverage. The tests extract actual source functions;
+upstream renaming/refactoring can require updating their extraction boundaries.
+
+Review `git diff origin/main...HEAD` and update this document's state as needed.
+Do not force-push: this is a local workflow.
+
+## Validate and rebuild Windows x64
+
+Save the user's work and close the real app before replacing installed files.
+Build and test first; do not force-kill a session containing unsaved work.
+
+```powershell
+Set-Location -LiteralPath 'D:\Software\TypeR-Studio'
+node --test desktop/scripts/test-page-auto-close.js desktop/scripts/test-page-handles.js
+if ($LASTEXITCODE -ne 0) { throw 'Regression tests failed' }
+node --check web/app.js
+if ($LASTEXITCODE -ne 0) { throw 'app.js syntax check failed' }
+node --check web/photoshop.js
+if ($LASTEXITCODE -ne 0) { throw 'photoshop.js syntax check failed' }
+git diff --check
+if ($LASTEXITCODE -ne 0) { throw 'Diff check failed' }
+Set-Location -LiteralPath 'D:\Software\TypeR-Studio\desktop'
+npm run content
+if ($LASTEXITCODE -ne 0) { throw 'Content build failed' }
+node node_modules/electron-builder/out/cli/cli.js --win --x64 --dir --publish never '--config.directories.output=dist/local-page-fixes'
+if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
+```
+
+If upstream changed dependencies, review `package.json` and its lockfile and
+install the locked dependencies (normally `npm ci` in `desktop`) before building.
+Do not upgrade dependencies arbitrarily. Required Electron/build downloads may
+need network approval. Keep the output-option argument quoted in PowerShell;
+the unquoted shorthand `-c.directories.output=...` failed in this environment.
+`--publish never` is intentional: do not sign or publish a web update, or run
+`publish-web`, for this local installation.
+
+Packaged output:
+`D:\Software\TypeR-Studio\desktop\dist\local-page-fixes\win-unpacked`.
+Keep ordinary official update configuration intact. No local-build marker or
+updater changes are needed for this workflow.
+
+## Back up and install the tested build
+
+These commands copy the packaged build over the existing installation while
+preserving unrelated files. Files outside the
+workspace, including this install directory, may require sandbox approval.
+
+```powershell
+$installRoot = 'C:\Users\AKBAR\AppData\Local\Programs\typer-studio'
+$buildRoot = 'D:\Software\TypeR-Studio\desktop\dist\local-page-fixes\win-unpacked'
+$backupRoot = Join-Path 'D:\Software\TypeR-Studio\desktop\dist\local-backups' (Get-Date -Format 'yyyyMMdd-HHmmssfff')
+if (@(Get-Process -Name 'TypeR Studio' -ErrorAction SilentlyContinue).Count) {
+    throw 'Save your work and close TypeR Studio first'
+}
+if (-not (Test-Path -LiteralPath (Join-Path $buildRoot 'resources\app.asar'))) {
+    throw 'Packaged app is missing'
+}
+if (Test-Path -LiteralPath $backupRoot) { throw 'Backup destination already exists' }
+New-Item -ItemType Directory -Path $backupRoot -ErrorAction Stop | Out-Null
+Copy-Item -LiteralPath $installRoot -Destination $backupRoot -Recurse -ErrorAction Stop
+Get-ChildItem -LiteralPath $buildRoot -ErrorAction Stop | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination $installRoot -Recurse -Force -ErrorAction Stop
+}
+if ((Get-FileHash -LiteralPath (Join-Path $installRoot 'resources\app.asar')).Hash -ne
+    (Get-FileHash -LiteralPath (Join-Path $buildRoot 'resources\app.asar')).Hash) {
+    throw 'Installed package does not match the build'
+}
+```
+
+If a future Electron upgrade requires removing obsolete installation files,
+review the exact paths and preserve unrelated user files first. Never recursively
+delete or move a computed directory without checking its resolved absolute path.
+
+## Live verification and delivery
+
+Use a separate profile and temporary PSDs for automated checks, never the real
+profile or working manga. In isolated launches use `TYPER_TEST=1`,
+`TYPER_TEST_API=1`, `TYPER_USER_DATA=<temporary profile>`, and `TYPER_NO_UPDATE=1`.
+Do not set these globally or persist them in the normal launcher.
+
+Before and after installation, verify:
+
+- A multi-page folder opens; a later page opened by the panel retains a real
+  writable file handle, and Save writes over that same PSD without Save As.
+- With Auto close PSD on, a script-driven page change closes the saved previous
+  page; with it off, the old page stays open.
+- Unsaved work gets the existing close/save handling. Cancellation or a failed
+  save retains the old document; a failed next-page open does not close it.
+- Official updater feed and automatic download/install behavior remain enabled.
+
+On 2026-11-14, all **14 focused tests passed**. A packaged-app smoke test passed
+both before and after installation using real temporary PSDs and file handles:
+startup, auto-close enabled, Save overwriting the original PSD, and auto-close
+disabled. Unsaved-choice cases were covered by isolated handler tests, not by
+clicking every live dialog. Repeat checks appropriate to any new upstream changes.
+
+The previous smoke helper and its temporary profile are ignored build artifacts
+under `desktop/dist/local-page-fixes`, not durable source dependencies. Do not
+assume they survive packaging or cleanup. Distinguish isolated test results from
+the user's normal-session confirmation when reporting completion.
+
+Report the branch and commits, build/install outcome, verification performed,
+backup location, and whether any work remains. Keep Git commits local and leave
+the working tree clean after authorized changes are committed.
