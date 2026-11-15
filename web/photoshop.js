@@ -7619,7 +7619,6 @@
   // The file on disk behind a file the panel picked (bridge.js): Save writes over it. Told
   // by name, size and date, since the panel's input may hand on a copy of the File
   const fileHandles = new Map();
-  const fileSources = new Map();
   const handleKey = (file) => `${file.name}|${fileStamp(file)}`;
 
   // Browsers limit a canvas's size and don't say so: past it, it stays blank. iPhones and
@@ -15391,6 +15390,7 @@
     // setAside)
     async openBlob(file, name, path, handle, aside = false) {
       handle = handle || fileHandles.get(handleKey(file)) || null;
+      if (handle) ops.rememberHandle(file, handle);
       const named = path || "web-file://" + file.name;
       // The same name isn't the same file: every chapter has its 01.psd, and a file can
       // change on disk while its document is kept in the browser
@@ -15481,6 +15481,9 @@
         app.files.set(doc.path, file);
       } else doc.path = ops.registerFile(file);
       doc.stamp = fileStamp(file);
+      // Saving changes the fingerprint used by the panel's File-copy lookup.
+      // A later auto-close/reopen must find the handle for this new snapshot.
+      if (doc.handle) ops.rememberHandle(file, doc.handle);
     },
     // Every chapter has its 01.psd, 02.psd…: an open document of the name of a page of another
     // chapter would be taken for that page (the pager, Flow, the script). Set aside, it keeps a
@@ -15496,13 +15499,9 @@
     fileStamp,
     rememberHandle(file, handle) {
       fileHandles.set(handleKey(file), handle);
-      ops.rememberSource(file.name, handle);
     },
     fileHandle(file) {
       return fileHandles.get(handleKey(file)) || null;
-    },
-    rememberSource(name, handle) {
-      fileSources.set("web-file://" + name, handle);
     },
     registerFile(file) {
       const key = "web-file://" + file.name;
@@ -16591,19 +16590,17 @@
         return done(known);
       }
       const name = raw.split(/[\\/]/).pop();
-      const file = app.files.get(raw);
       const fail = (error) => JSON.stringify({ ok: false, path: raw, error: String((error && error.message) || error) });
+      // Restore any unsaved document before reading a chapter page from disk.
+      const restoring = window.TypeRSession && window.TypeRSession.restoring();
+      if (restoring) return restoring.catch(() => null).then(() => host.openFile(raw, autoClose));
+      const source = window.TypeRApp?.chapterHandle?.(raw);
+      if (source) return source.getFile().then((file) => ops.openBlob(file, name, raw, source)).then(done, fail);
+      const file = app.files.get(raw);
       if (file) return ops.openBlob(file, name, raw).then(done, fail);
       if (raw.indexOf("/typer/app/assets/") === 0) {
         return ops.loadImage((window.TypeRPhotoshop.panelBase || "panel/") + "assets/" + raw.split("/").pop(), name, raw).then(done, fail);
       }
-      // At startup, the page may be among the documents still coming back from last time
-      const restoring = window.TypeRSession && window.TypeRSession.restoring();
-      if (restoring) return restoring.catch(() => null).then(() => host.openFile(raw, autoClose));
-      // A last-session chapter holds handles, not eagerly loaded Files. Read just
-      // the requested page, after any unsaved document with this path is restored.
-      const source = fileSources.get(raw);
-      if (source) return source.getFile().then((file) => ops.openBlob(file, name, raw, source)).then(done, fail);
       // The tutorial's practice pages aren't kept after a reload: they are drawn again
       const practice = window.TypeRGuide && window.TypeRGuide.practiceFile && window.TypeRGuide.practiceFile(raw);
       if (practice) return practice.then((drawn) => ops.openBlob(drawn, name)).then(done, fail);
@@ -16614,8 +16611,8 @@
     // A document already open is read as it is now, unsaved work included, as in Photoshop
     async scanPsdFonts(path) {
       try {
-        const source = fileSources.get(path);
-        const file = app.files.get(path) || (source && await source.getFile());
+        const source = window.TypeRApp?.chapterHandle?.(path);
+        const file = source ? await source.getFile() : app.files.get(path);
         if (!file) return JSON.stringify({ error: "notFound", file: path });
         const open = app.docs.find((doc) => doc.path === path && doc.stamp === fileStamp(file));
         const { resolution, layers } = open

@@ -68,6 +68,17 @@ const snapshot = () => page.evaluate(() => ({
   await app.evaluate((_, folder) => global.typerTest.openPaths([folder]), folder);
   await page.waitForFunction(() => window.TypeRApp.chapter()?.pages.length === 3);
   await page.waitForFunction(() => window.TypeRPhotoshop.app.doc?.name === "01.psd");
+  // Saving changes the cached File's size/date. Repeated automatic closes and
+  // script reopens must retain the handle for that new snapshot, too.
+  for (let cycle = 0; cycle < 6; cycle++) {
+    await page.evaluate(cycle => window.TypeRPhotoshop.ops.newLayer("Switch cycle " + cycle), cycle);
+    assert.equal(await page.evaluate(() => window.TypeRApp.save()), true);
+    await open("02.psd", true);
+    await open("01.psd", true);
+    assert.equal(await page.evaluate(() => !!window.TypeRPhotoshop.app.doc.handle), true,
+      "saved page lost its writable handle after auto-close and panel reopen");
+  }
+  console.log("ok six Save/auto-close/page-return cycles retain the original Save destination");
   await open("02.psd", true);
   await page.evaluate(() => window.TypeRPhotoshop.ops.newLayer("Unsaved session layer"));
   await exit();

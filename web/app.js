@@ -14632,11 +14632,8 @@
     }
     // The panel receives File copies and opens them by path. Keep their handles where
     // openBlob can recover them, as with the panel's own Import pages picker.
-    for (const page of pages) {
-      if (page.handle) {
-        if (restoring) ops.rememberSource(page.file.name, page.handle);
-        else ops.rememberHandle(page.file, page.handle);
-      }
+    if (!restoring) for (const page of pages) {
+      if (page.handle) ops.rememberHandle(page.file, page.handle);
     }
     const had = Boolean(chapter);
     chapter = pages.length > 1 ? { pages, at: 0 } : null;
@@ -14722,7 +14719,7 @@
     const entries = [];
     for (const { name, handle } of kept.pages) {
       if (chapter) return;
-      if (!handle || handle.kind !== "file") continue;
+      if (typeof name !== "string" || handle?.kind !== "file") continue;
       try {
         // Never asked for here: a browser only asks at a click. A page moved or deleted since
         // may still have a handle, so check it when that page is requested.
@@ -23024,6 +23021,7 @@
     setPages,
     linkPages,
     pagesComing: () => pagesComing,
+    chapterHandle: (path) => chapter?.pages.find((page) => pageKey(page) === path)?.handle,
     openChapter,
     openPages,
     goToPage,

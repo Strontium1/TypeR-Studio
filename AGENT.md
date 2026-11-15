@@ -50,6 +50,13 @@ will increase the count.
    reconnecting the folder/files. Existing document database schema stays at v1
    for compatibility with official builds.
    Multi-launch checks: `desktop/scripts/test-chapter-session.js`.
+4. **Keep writable handles after saving and automatically closing a page**.
+   A PSD write changes the file's size/date fingerprint. `fileWritten` must
+   register the newly written File with `doc.handle`, and `openBlob` must register
+   fresh File/handle pairs. Otherwise, returning to a saved page after Auto close
+   loses its handle and Save falls back to Save As. This was reproduced in the
+   installed app on 2026-11-15 without needing rapid switching. Regression coverage
+   includes repeated Save/auto-close/panel-reopen cycles in both test scripts.
 
 Commit hashes will change after rebasing. Identify patches by purpose and diff,
 not by assuming these hashes are permanent. Keep fixes in separate commits.
@@ -84,6 +91,8 @@ Backup of the installation immediately before the two fixes were installed:
 Other backups already existed; preserve them.
 The installation before last-session restoration is backed up at
 `D:\Software\TypeR-Studio\desktop\dist\local-backups\2026-11-15-before-chapter-session\typer-studio`.
+The installation before the save-fingerprint fix is backed up at
+`D:\Software\TypeR-Studio\desktop\dist\local-backups\2026-11-15-before-save-fingerprint-fix\typer-studio`.
 
 ## Fetch and rebase
 
@@ -235,6 +244,9 @@ The multi-launch checks passed on the source app, packaged Windows build, and
 installed executable, each using a separate test profile and temporary PSDs.
 They verified no unopened chapter Files were loaded during restoration, and
 only the requested file's handle was read when navigating to an unopened page.
+The subsequent save-fingerprint regression brings the focused count to **18**;
+the integration test now performs six Save/auto-close/page-return cycles before
+checking restart behavior. Re-run these cycles when changing handle lookup.
 
 The previous smoke helper and its temporary profile are ignored build artifacts
 under `desktop/dist/local-page-fixes`, not durable source dependencies. Do not

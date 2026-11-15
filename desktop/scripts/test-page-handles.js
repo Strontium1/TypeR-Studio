@@ -16,7 +16,8 @@ const between = (source, start, end) => {
   return source.slice(at, stop).trim().replace(/,$/, "");
 };
 const methods = [
-  between(photoshop, "async openBlob(file, name, path, handle) {", "// A file read for Batch Save"),
+  between(photoshop, "async openBlob(file, name, path, handle,", "// A file read for Batch Save"),
+  between(photoshop, "fileWritten(doc, file) {", "    fileStamp,"),
   between(photoshop, "rememberHandle(file, handle) {", "fontsReady() {"),
   between(photoshop, "openFile(path, autoClose = false) {", "// A document already open is read"),
 ].join(",\n");
@@ -24,15 +25,13 @@ const setup = () => vm.runInNewContext(`
   const app = { docs: [], files: new Map() };
   ${between(photoshop, "const fileStamp = (file) =>", "\n")}
   ${between(photoshop, "const fileHandles = new Map();", "\n")}
-  ${between(photoshop, "const fileSources = new Map();", "\n")}
   ${between(photoshop, "const handleKey = (file) =>", "\n")}
   const setDoc = doc => { app.doc = doc; };
   const emit = () => {};
   const refuseIfTooLarge = () => {};
   const window = { TypeRPSD: { read: async () => ({}) } };
-  const ops = { ${methods} };
+  const ops = { fileStamp, ${methods} };
   ops.addDoc = doc => { app.docs.push(doc); setDoc(doc); return doc; };
-  ops.fileWritten = () => {};
   ops.markSaved = () => {};
   const host = ops;
   let chapter = null;
@@ -46,6 +45,9 @@ const setup = () => vm.runInNewContext(`
   const T = text => text;
   const fill = text => text;
   const pageOf = () => -1;
+  const pageKey = page => "web-file://" + page.file.name;
+  const Flow = null;
+  const keepChapter = () => {};
   ${between(editor, "const setPages = (entries, fromPanel,", "const goToPage =")}
   const ui = { editor: { hidden: true } };
   const changedOnDisk = async () => false;
@@ -95,4 +97,21 @@ test("read-only chapter files still use Save As", async () => {
   await run.saveNow(run.app.doc);
   assert.equal(run.saveAsCount(), 1);
   assert.equal(run.writes.length, 0);
+});
+
+test("Save followed by close and panel reopen retains the handle for the new file stamp", async () => {
+  const run = setup();
+  let file = pageFile("01.psd");
+  const handle = { getFile: async () => file };
+  run.setPages([{ file, handle }, { file: pageFile("02.psd"), handle: null }]);
+  await run.ops.openBlob(file, file.name, undefined, handle);
+  for (let i = 0; i < 3; i++) {
+    // A real PSD write changes its size and modification time.
+    file = new File([file, new Uint8Array(1)], file.name, { lastModified: file.lastModified + 1 });
+    assert.equal(await run.saveNow(run.app.doc), true);
+    run.app.docs.length = 0; // Auto close removes the saved tab.
+    await run.ops.openFile("web-file://01.psd");
+    assert.equal(run.app.doc.handle, handle, "reopening the saved file must retain its handle");
+  }
+  assert.equal(run.saveAsCount(), 0);
 });

@@ -42,7 +42,7 @@ const setup = () => vm.runInNewContext(`
     }
   };
   ${close}
-  const window = { TypeRApp: { closeDoc } };
+  const window = { TypeRApp: { closeDoc, chapterHandle: path => fileSources.get(path) } };
   const host = { ${open} };
   ({app, previous, host, window, savingDocs, fileSources,
     answer: value => { answer = value; }, saveOK: value => { saveOK = value; },
