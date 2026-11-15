@@ -85,8 +85,14 @@ The source and packaged Windows app passed this check, and all 58 focused tests
 (levels, Adobe transport/credits, page handles and auto-close) passed. The tested
 build is `desktop/dist/genfill-alignment-toggle/win-unpacked/TypeR Studio.exe`.
 Its `resources/app-update.yml` was copied unchanged from the normal installation
-to retain the official updater configuration. The normal installation was not
-replaced for this step; use the separate build to try the new controls.
+to retain the official updater configuration.
+
+On 2026-11-16 the branch was rebuilt and installed into the normal app directory
+at the user's request. The installed executable and `app.asar` matched the build,
+and the official updater configuration remained identical. The installed app
+passed the same isolated controls/pixel-preservation test; no real generation
+was performed. The previous installation is backed up at
+`desktop/dist/local-backups/2026-11-16-before-genfill-alignment-toggle-011530327/typer-studio`.
 
 ## Installed app and updates
 
