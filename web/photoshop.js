@@ -14249,7 +14249,9 @@
     // `folder`: { name, id }, for Remove Text: the layer goes in that folder, made under the
     // texts the first time (its id kept in `folder.id`) and made again if it was deleted.
     // `matchTones`: the inside then brought to the brightness of the page that borders it.
-    async generativeFill({ draw, ratios, name, settle, doc: wanted, selection: chosen, activeIds, hide, fixed, inPlace: drawnInPlace, longest, context, folder, matchTones: tones }, progress = () => {}) {
+    // `align`: off skips both registration methods. With tones off too, keep the returned
+    // colors and contrast while fitting the result to the crop and clipping it to the selection.
+    async generativeFill({ draw, ratios, name, settle, doc: wanted, selection: chosen, activeIds, hide, fixed, inPlace: drawnInPlace, longest, context, folder, align: shouldAlign = true, matchTones: tones }, progress = () => {}) {
       const doc = wanted || app.doc;
       if (!doc || !app.docs.includes(doc)) return { outcome: "gone" };
       const selection = chosen || doc.state.selection;
@@ -14258,7 +14260,8 @@
       // each step's picture kept for it
       const run = window.TypeRGenDebug ? window.TypeRGenDebug.begin({ selection: [selection.bounds.width, selection.bounds.height] }) : null;
       const tuned = run ? run.options : null;
-      const inPlace = Boolean(fixed || drawnInPlace || (tuned && !tuned.align));
+      const inPlace = Boolean(fixed || drawnInPlace || !shouldAlign || (tuned && !tuned.align));
+      const preserveResult = !shouldAlign && !tones;
       const b = selection.bounds;
       const activeAtStart = (activeIds || doc.state.activeIds).slice();
       const sizeAtStart = [doc.width, doc.height];
@@ -14444,7 +14447,7 @@
       // Then a screentone's dots given back the contrast they have around the selection: brought
       // down from the model's size, they come back grey on light grey (see restoreDetail).
       if (run) run.stage("aligned", laid);
-      if (tones || !fixed) {
+      if (!preserveResult && (!fixed || tones)) {
         const laidData = lctx.getImageData(0, 0, width, height);
         const pageData = actx.getImageData(0, 0, width, height).data;
         if (tuned && tuned.histogram && !fixed) matchLevels(laidData.data, pageData, holeData);

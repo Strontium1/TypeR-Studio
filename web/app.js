@@ -6111,6 +6111,20 @@
     const tonesCard = document.createElement("div");
     tonesCard.className = "set__card";
     tonesCard.appendChild(tonesRow);
+    const alignmentSwitch = document.createElement("input");
+    alignmentSwitch.type = "checkbox";
+    alignmentSwitch.className = "set__switch";
+    alignmentSwitch.checked = saved.alignResult !== false;
+    const alignmentRow = document.createElement("label");
+    alignmentRow.className = "set__row";
+    const alignmentText = document.createElement("span");
+    alignmentText.className = "set__text";
+    const alignmentName = document.createElement("span");
+    alignmentName.className = "set__label";
+    alignmentName.textContent = T("Align generated results");
+    alignmentText.append(alignmentName, hint(T("Aligns generated artwork with the surrounding image. Turn this and tone matching off to keep the result without alignment or color correction. The result still fits your selection.")));
+    alignmentRow.append(alignmentText, alignmentSwitch);
+    tonesCard.appendChild(alignmentRow);
     pane.appendChild(tonesCard);
     // The keys, one per service
     const keysCard = card();
@@ -6228,7 +6242,7 @@
       save: () => {
         Object.keys(keyInputs).forEach((name) => { keys[name] = keyInputs[name].value.trim(); });
         models[service] = modelSelect.value;
-        if (!Gen.save({ service, keys, models, custom, quality, matchTones: tonesSwitch.checked })) toast(keyNotKeptText(), true);
+        if (!Gen.save({ service, keys, models, custom, quality, matchTones: tonesSwitch.checked, alignResult: alignmentSwitch.checked })) toast(keyNotKeptText(), true);
       },
     };
   };
@@ -6327,6 +6341,7 @@
         ratios: Gen.ratiosFor(model),
         fixed: Gen.fixedSize(job.account),
         inPlace: Gen.drawsInPlace(job.account),
+        align: job.account.alignResult !== false,
         matchTones: job.account.matchTones !== false,
         longest: Gen.longestFor(job.account),
         context: Gen.contextFor(job.account),

@@ -17,6 +17,10 @@ Snapshot on 2026-11-14: **2 local branches**:
 | `main` | Local upstream baseline, `407a97e`; tracks `origin/main`. |
 | `fix/chapter-page-save-handles` | Active branch for page saving, auto-close, and last-session chapter restoration. |
 
+The Generative Fill controls work continues on `feat/genfill-alignment-toggle`,
+branched from `fix/chapter-page-save-handles` at `3eb6d94` on 2026-11-16. It retains
+all four local page/session fixes. The branch table above remains a historical snapshot.
+
 There are **3 cached remote-tracking branches**: `origin/main`,
 `origin/feat/whats-new-highlights`, and `origin/text-masking-and-stuff`.
 `origin/HEAD -> origin/main` is a symbolic reference, not another branch.
@@ -60,6 +64,29 @@ will increase the count.
 
 Commit hashes will change after rebasing. Identify patches by purpose and diff,
 not by assuming these hashes are permanent. Keep fixes in separate commits.
+
+### Generative Fill alignment control (2026-11-16)
+
+Settings > Generative Fill adds **Align generated results**, enabled by default
+for existing profiles. Its saved `alignResult` setting follows each queued job.
+Turning it off bypasses the registration search and alignment worker. Turning
+both it and **Match the page's tones** off also bypasses histogram/level and
+boundary brightness correction. Returned pixels still fit the source crop and
+are clipped to the selection. Other toggle combinations retain prior behavior.
+This step does not change blank-prompt background classification or model prompts.
+
+Regression check: `node scripts/test-generative-controls-e2e.js` from `desktop`,
+after `npm run content`. An optional executable-path argument checks a packaged
+build. It uses synthetic generation and a separate temporary profile, verifies
+settings persistence, exact returned colors and placement with both switches off,
+unchanged pixels outside the selection, and existing alignment when re-enabled.
+
+The source and packaged Windows app passed this check, and all 58 focused tests
+(levels, Adobe transport/credits, page handles and auto-close) passed. The tested
+build is `desktop/dist/genfill-alignment-toggle/win-unpacked/TypeR Studio.exe`.
+Its `resources/app-update.yml` was copied unchanged from the normal installation
+to retain the official updater configuration. The normal installation was not
+replaced for this step; use the separate build to try the new controls.
 
 ## Installed app and updates
 
