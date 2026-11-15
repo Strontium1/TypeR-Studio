@@ -89,6 +89,17 @@ const snapshot = () => page.evaluate(() => ({
   assert.deepEqual(restored.docs, [{ name: "02.psd", dirty: true }]);
   assert.equal(restored.files, 0, "unopened chapter pages must not be loaded at startup");
   console.log("ok folder restored with unsaved document; no chapter Files loaded at startup", { startupMs });
+  await page.waitForFunction(() => document.querySelector('iframe')?.contentDocument?.querySelector('[data-tour="import-pages-input"]'));
+  const relinked = await page.evaluate(async () => {
+    const input = document.querySelector("iframe").contentDocument.querySelector('[data-tour="import-pages-input"]');
+    const paths = new Promise(resolve => input.addEventListener("change", () => {
+      resolve(Array.from(input.files, file => file.path));
+    }, { capture: true, once: true }));
+    window.TypeRApp.linkPages();
+    return paths;
+  });
+  assert.deepEqual(relinked, restored.chapter.map(name => "web-file://" + name));
+  assert.equal((await snapshot()).files, 0, "relinking script pages must not cache empty Files");
   await page.evaluate(() => {
     window.chapterReads = 0;
     const getFile = FileSystemFileHandle.prototype.getFile;

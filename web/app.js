@@ -14671,7 +14671,10 @@
       chapter.at = target;
       // Kept open: a page with changes to save, or saved only as a download
       if (left && left !== app.doc && app.docs.includes(left) && !savingDocs.has(left) && !PS.isDirty(left) && (left.handle || left.historyIndex === 0)) {
-        if (left.handle) chapter.pages[at].handle = left.handle;
+        if (left.handle && chapter.pages[at].handle !== left.handle) {
+          chapter.pages[at].handle = left.handle;
+          keepChapter();
+        }
         ops.closeDoc(left);
       }
     } catch (error) {
@@ -14680,7 +14683,6 @@
       paging = false;
       renderStatus();
       if (window.TypeRTouch) window.TypeRTouch.chapterChanged();
-      if (chapter && window.TypeRSession) window.TypeRSession.chapterPage(chapter.pages[chapter.at]?.file.name);
     }
   };
   const stepPage = (direction) => {
@@ -22272,7 +22274,11 @@
     else if (type === "confirm") {
       dialog({ title: "TypeR", body: detail.text }).then((answer) => detail.answer(Boolean(answer)));
     } else if (type === "document") {
-      if (chapter && pageOf(detail) >= 0 && window.TypeRSession) window.TypeRSession.chapterPage(detail.name);
+      const at = pageOf(detail);
+      if (at >= 0) {
+        chapter.at = at;
+        if (window.TypeRSession) window.TypeRSession.chapterPage(chapter.pages[at].file.name);
+      }
       layersKey = "";
       historyKey = "";
       characterKey = "";

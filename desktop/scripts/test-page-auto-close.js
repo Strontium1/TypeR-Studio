@@ -14,12 +14,13 @@ const between = (source, start, end) => {
   return source.slice(at, stop).trim().replace(/,$/, "");
 };
 const open = between(read("photoshop.js"), "openFile(path, autoClose = false) {", "// A document already open is read");
-const close = between(read("app.js"), "const closeDoc = async (doc = app.doc) => {", "// A picture on the clipboard");
+const close = between(read("app.js"), "const closeDoc = async (doc = app.doc, batch = null) => {", "// A picture on the clipboard");
 const setup = () => vm.runInNewContext(`
   const previous = { id: 1, path: 'web-file://01.psd', name: '01.psd' };
   const app = { docs: [previous], doc: previous, files: new Map() };
   const fileSources = new Map();
   const setDoc = doc => { app.doc = doc; };
+  const emit = () => {};
   let answer = { also: true }, saveOK = true, saves = 0, questions = 0;
   const PS = { isDirty: doc => !!doc.dirty, setActiveDoc: setDoc };
   const ui = { editor: { hidden: true } };

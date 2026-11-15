@@ -256,3 +256,23 @@ the user's normal-session confirmation when reporting completion.
 Report the branch and commits, build/install outcome, verification performed,
 backup location, and whether any work remains. Keep Git commits local and leave
 the working tree clean after authorized changes are committed.
+
+## Upstream refresh on 2026-11-15
+
+Rebased `fix/chapter-page-save-handles` onto upstream `c18f184` (42 new upstream
+commits since `407a97e`). The original local branch is preserved at
+`backup/page-fixes-20261115-231350451`.
+Two conflicts in `web/app.js` were resolved by keeping upstream's raw/PSD page
+deduplication together with local writable-handle registration and lazy chapter
+restoration. All four local behavior fixes remain. The auto-close test extraction
+now matches upstream's optional `batch` argument on `closeDoc`.
+
+The 18 focused tests, syntax checks, source and packaged chapter restart tests,
+and packaged smoke checks passed. An old smoke helper initially waited on its
+reused profile; giving each smoke run a new temporary profile resolved that.
+The Windows x64 build was copied over the existing installation with the official
+`app-update.yml` preserved byte for byte. Installation backup:
+`desktop/dist/local-backups/2026-11-15-upstream-231725672/typer-studio`.
+The installed executable also passed the chapter restart suite and smoke checks
+for startup, original PSD saving, and auto-close enabled/disabled, using isolated
+profiles and temporary PSDs.
