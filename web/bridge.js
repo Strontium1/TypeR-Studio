@@ -881,6 +881,7 @@
   });
 
   window.__typerWeb = {
+    connectScriptStore: (store) => window.TypeRScriptSync.connect(store),
     importPages: pagesFromApp.importPages,
     unlinkPages: pagesFromApp.unlinkPages,
     getFile: (path) => files[path],

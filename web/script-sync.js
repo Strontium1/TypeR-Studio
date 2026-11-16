@@ -1,0 +1,150 @@
+// Local TXT sources are read-only. Each script tab owns its own persistent handle;
+// the panel's small store adapter keeps imports on its normal setText path.
+(function () {
+  "use strict";
+  const normalize = (text) => String(text).replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  let database;
+  const record = async (key, value) => {
+    if (!database) database = new Promise((resolve, reject) => {
+      const request = indexedDB.open("typer-script-sources", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("sources");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const db = await database;
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction("sources", value === undefined ? "readonly" : "readwrite");
+      const store = tx.objectStore("sources");
+      const request = value === undefined ? store.get(key) : value === null ? store.delete(key) : store.put(value, key);
+      tx.oncomplete = () => resolve(request.result);
+      tx.onabort = tx.onerror = () => reject(tx.error);
+    });
+  };
+
+  const connect = (store) => {
+    if (typeof window.showOpenFilePicker !== "function") return;
+    const sources = new Map();
+    const loading = new Set();
+    let disposed = false, busy = false, dialog = null;
+    const storagePath = window.parent.TypeRKit.activeStoragePath();
+    const key = (id) => storagePath + ":" + id;
+    const notice = (text) => store.dispatch({ type: "showNotice", text, kind: "warning" });
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "footer-icon-button";
+    button.dataset.tour = "sync-txt";
+    // Keep this readable even when the footer compresses its other controls.
+    button.style.cssText = "width:auto;padding:0 6px;font-size:11px;white-space:nowrap;max-width:120px;overflow:hidden;text-overflow:ellipsis";
+    const update = () => {
+      if (disposed) return;
+      const footer = document.querySelector(".footer-actions");
+      if (footer && !button.isConnected) footer.appendChild(button);
+      const id = store.getState().currentTabId;
+      const source = sources.get(id);
+      const label = source ? (source.paused ? "TXT paused" : source.handle.name) : "Sync TXT";
+      if (button.textContent !== label) button.textContent = label;
+      button.classList.toggle("is-active", !!source && !source.paused);
+      button.title = source ? `${source.handle.name}: ${source.paused || "saved changes sync into this tab"}. Click to manage TXT sync.` : "Choose a TXT file to sync into this script tab";
+      button.setAttribute("aria-label", button.title);
+      if (!sources.has(id) && !loading.has(id)) {
+        loading.add(id);
+        record(key(id)).then((saved) => {
+          if (!disposed && !sources.has(id)) sources.set(id, saved || null);
+          update();
+        }).catch(() => { sources.set(id, null); notice("Could not restore TXT sync. Choose the TXT file again."); });
+      }
+    };
+    const persist = async (id, source) => {
+      // Queueing is provided by IndexedDB's transactions on this single store.
+      await record(key(id), source && { handle: source.handle, text: source.text });
+    };
+    const apply = async (id, source, force = false) => {
+      const before = store.getState();
+      if (disposed || before.currentTabId !== id || sources.get(id) !== source) return;
+      const textBefore = normalize(before.text || "");
+      if (!force && textBefore !== source.text) {
+        source.paused = "script edited in TypeR; reload explicitly to replace it";
+        update();
+        return;
+      }
+      const file = await source.handle.getFile();
+      const text = normalize(await file.text());
+      const now = store.getState();
+      // A file read can finish after a tab switch, unlink, or an editor keystroke.
+      if (disposed || now.currentTabId !== id || sources.get(id) !== source || normalize(now.text || "") !== textBefore) return;
+      if (text !== textBefore) store.dispatch({ type: "setText", text });
+      source.paused = null;
+      if (source.text !== text) {
+        source.text = text;
+        await persist(id, source);
+      }
+      update();
+    };
+    const read = async (id, source, force = false) => {
+      try {
+        if (force && await source.handle.requestPermission({ mode: "read" }) !== "granted") throw new Error("file access is needed; choose the TXT file again");
+        if (!force && await source.handle.queryPermission({ mode: "read" }) !== "granted") throw new Error("file access is needed; click to reconnect");
+        await apply(id, source, force);
+      } catch (error) {
+        source.paused = error.message || "could not read the file";
+        update();
+        if (force) notice("TXT sync: " + source.paused);
+      }
+    };
+    const choose = async (id) => {
+      try {
+        const [handle] = await window.showOpenFilePicker({ multiple: false, excludeAcceptAllOption: true, types: [{ description: "Translation script", accept: { "text/plain": [".txt"] } }] });
+        if (disposed || store.getState().currentTabId !== id) return;
+        const source = { handle, text: normalize(store.getState().text || "") };
+        sources.set(id, source);
+        await read(id, source);
+        if (sources.get(id) === source) await persist(id, source);
+      } catch (error) {
+        if (error.name !== "AbortError") notice("Could not link TXT: " + error.message);
+      }
+      update();
+    };
+    button.onclick = () => {
+      if (dialog) return;
+      const id = store.getState().currentTabId;
+      const source = sources.get(id);
+      dialog = document.createElement("dialog");
+      dialog.style.cssText = "background:#302e2e;color:#eee;border:1px solid #777;border-radius:6px;padding:18px;max-width:320px;font:13px sans-serif";
+      const title = document.createElement("strong"); title.textContent = "Sync TXT";
+      const description = document.createElement("p");
+      description.textContent = source ? `${source.handle.name}: ${source.paused || "watching saved changes"}. Reload replaces this tab's text with the file.` : "Choose en.txt or another TXT file. Its contents replace this tab's script; saved file changes then sync automatically. The source file is never modified.";
+      dialog.append(title, description);
+      const close = () => { dialog?.remove(); dialog = null; };
+      const action = (label, run) => {
+        const control = document.createElement("button");
+        control.textContent = label; control.style.cssText = "margin:4px;padding:5px 8px";
+        control.onclick = () => { close(); if (store.getState().currentTabId === id) run(); };
+        dialog.appendChild(control);
+      };
+      action(source ? "Choose another TXT…" : "Choose TXT…", () => choose(id));
+      if (source) {
+        action("Reload from file", () => read(id, source, true));
+        action("Disconnect", () => { sources.set(id, null); update(); persist(id, null).catch(() => notice("Could not save TXT disconnection.")); });
+      }
+      action("Close", () => {});
+      dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
+      document.body.appendChild(dialog);
+      dialog.showModal();
+    };
+    const unsubscribe = store.subscribe(update);
+    const observer = new MutationObserver(update);
+    observer.observe(document.body, { childList: true, subtree: true });
+    const timer = setInterval(async () => {
+      if (busy || disposed) return;
+      const id = store.getState().currentTabId, source = sources.get(id);
+      if (!source || source.paused) return;
+      busy = true;
+      try { await read(id, source); } finally { busy = false; }
+    }, 1000);
+    update();
+    const dispose = () => { disposed = true; clearInterval(timer); observer.disconnect(); unsubscribe(); button.remove(); dialog?.remove(); };
+    window.addEventListener("pagehide", dispose, { once: true });
+    return dispose;
+  };
+  window.TypeRScriptSync = { connect };
+})();

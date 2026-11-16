@@ -96,6 +96,42 @@ was performed. The previous installation is backed up at
 
 ## Installed app and updates
 
+### TXT script sync (2026-11-16)
+
+`feat/txt-script-sync` branches from `feat/genfill-alignment-toggle` and retains
+the page/session and Generative Fill fixes. `web/script-sync.js` adds a **Sync TXT**
+button alongside the panel's PSD link. Choose `en.txt` or any `.txt` script for
+the active tab; saved changes are read once per second while that tab is active.
+The source is never written. Each tab/profile has its own handle and last imported
+text in the separate `typer-script-sources` IndexedDB database. Links survive
+panel reloads and app restarts. Changes made in TypeR pause syncing; **Reload from
+file** explicitly replaces those changes. Missing files and lost permissions
+pause safely. **Disconnect** preserves the script and clears its persistent link.
+
+The shipped panel has no source in this checkout. A single guarded store adapter
+in `web/panel/modern.index.js` calls `window.__typerWeb.connectScriptStore(i)`
+from its provider's layout effect, returning its cleanup. All feature logic
+lives in readable `web/script-sync.js`; `bridge.js` connects it. When replacing
+the upstream panel bundle, port this small adapter to the actual store provider
+and rerun the integration check. Do not patch the bundle via broad replacements.
+
+Run `node scripts/test-script-sync.js` from `desktop` after `npm run content`.
+An optional executable path checks packaged/installed builds. It uses temporary
+TXT files, real local file handles, the real panel reducer, and a separate profile.
+It checks UTF-8 BOM/CRLF import, live edits, selected-line preservation, protection
+of panel edits, tab isolation, restart restoration, atomic saves, picker cancellation,
+missing-file recovery, disconnect persistence, and no writes to the source file.
+Never use the user's manga files or real profile for these tests.
+
+The source, packaged Windows build, and installed executable passed the TXT
+sync integration check with isolated profiles and temporary files.
+The 18 page-handle/auto-close tests and packaged chapter-session and synthetic
+Generative Fill integration checks also passed. The build is
+`desktop/dist/txt-script-sync/win-unpacked`. It was installed over the normal
+installation on 2026-11-16; executable and `app.asar` hashes match, and official
+`app-update.yml` is unchanged. Previous installation backup:
+`desktop/dist/local-backups/2026-11-16-before-txt-sync-070850966/typer-studio`.
+
 Installed directory:
 `C:\Users\AKBAR\AppData\Local\Programs\typer-studio`.
 Executable: `TypeR Studio.exe`.
