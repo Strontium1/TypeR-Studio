@@ -378,3 +378,25 @@ matching executable/app.asar hashes and the official updater config unchanged.
 Backup: `desktop/dist/local-backups/2026-11-17-before-txt-two-way-210726803/typer-studio`.
 The user subsequently requested a fresh upstream rebase/rebuild; see the next
 refresh entry for its final state.
+
+## Upstream refresh and two-way TXT installation (2026-11-17)
+
+Fetched `origin` again and rebased `feat/txt-script-sync` onto `43de3d1`, with no
+conflicts. This includes upstream's fixed-box last-line visibility and updated
+Sharp/Faux Bold/stroke/black-text-opacity rendering. All ten local commits were
+retained; two-way TXT sync is now `aae6f69`. Pre-rebase branch:
+`backup/txt-two-way-before-rebase-20261117-210826915`.
+
+The 18 page-handle/auto-close tests, syntax checks, and diff checks passed after
+rebasing. The rebuilt Windows package passed the full TXT sync and chapter
+restoration suites, plus synthetic Generative Fill controls/pixel-preservation
+checks. The installed app subsequently passed the full TXT sync and chapter
+restoration suites, using isolated profiles and temporary files throughout.
+No real provider generation or visual comparison against Photoshop was done.
+
+Build: `desktop/dist/txt-two-way-sync/win-unpacked`. Installed executable and
+`resources/app.asar` hashes match this build. The official `app-update.yml` is
+byte-for-byte unchanged and automatic updates remain enabled. Installation
+backup: `desktop/dist/local-backups/2026-11-17-before-upstream-two-way-211037466/typer-studio`.
+The real app was closed by the user before installation; no user profile or
+working manga files were used in tests. No commits were pushed or published.
