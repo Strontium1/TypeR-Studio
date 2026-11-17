@@ -212,6 +212,66 @@
     return out;
   };
 
+  // Close narrow channels between substantial parallel text runs. Both sides must
+  // already be detected: unlike extra dilation this cannot expand the outside edge.
+  // Local run widths let ruby spacing follow the lettering. Sustained support along
+  // the writing direction keeps isolated tips and staggered captions apart.
+  const bridge = (mask, rgba, w, h) => {
+    const out = mask.slice();
+    const size = Math.min(Math.max(w, h), 1.45 * Math.min(w, h));
+    const limit = Math.max(2, Math.round(size * 0.02));
+    for (const vertical of [true, false]) {
+      const across = vertical ? w : h;
+      const along = vertical ? h : w;
+      const index = (x, y) => vertical ? y * w + x : x * w + y;
+      const gaps = new Uint8Array(w * h);
+      for (let y = 0; y < along; y++) {
+        let previous = null;
+        for (let x = 0; x < across;) {
+          if (!mask[index(x, y)]) { x++; continue; }
+          const start = x;
+          while (x < across && mask[index(x, y)]) x++;
+          const length = x - start;
+          if (previous) {
+            const gap = start - previous.end;
+            const narrow = Math.min(length, previous.length);
+            if (gap > 0 && gap <= limit && gap <= narrow * 1.25 &&
+                Math.max(length, previous.length) <= narrow * 3) {
+              for (let k = previous.end; k < start; k++) gaps[index(k, y)] = 1;
+            }
+          }
+          previous = { end: x, length };
+        }
+      }
+      for (const area of split(gaps, w, h, 0, 1)) {
+        const breadth = vertical ? area.width : area.height;
+        const length = vertical ? area.height : area.width;
+        if (length < Math.max(6, breadth * 2)) continue;
+        // A long connected dark stroke in the channel may be a balloon outline
+        // or panel rule. Ruby consists of small separate glyphs. Keep such art.
+        if (rgba) {
+          const ink = new Uint8Array(area.data.length);
+          for (let y = 0; y < area.height; y++) {
+            for (let x = 0; x < area.width; x++) {
+              const j = y * area.width + x;
+              const i = ((area.top + y) * w + area.left + x) * 4;
+              if (area.data[j] && rgba[i + 3] >= 128 &&
+                  rgba[i] * 0.299 + rgba[i + 1] * 0.587 + rgba[i + 2] * 0.114 < 100) ink[j] = 1;
+            }
+          }
+          const strokes = split(ink, area.width, area.height, 0, 1);
+          if (strokes.some(stroke => (vertical ? stroke.height : stroke.width) >= Math.max(12, breadth * 3))) continue;
+        }
+        for (let y = 0; y < area.height; y++) {
+          for (let x = 0; x < area.width; x++) {
+            if (area.data[y * area.width + x]) out[(area.top + y) * w + area.left + x] = 1;
+          }
+        }
+      }
+    }
+    return out;
+  };
+
   // The areas of `mask`: the parts no further than `link` pixels apart go together (the letters
   // of a balloon, of a sound effect). Each is { left, top, width, height, data, count }, its
   // `data` one byte a pixel over its bounds, from `mask` only. Parts of fewer than `least`
@@ -1140,5 +1200,5 @@
   // False only once the service has missed several times in a row
   const available = () => health !== "down";
 
-  window.TypeRTextMask = { API, load, enabled, available, watch, detect, dilate, split, textAreas, plainOf, areasOf, TextMaskError };
+  window.TypeRTextMask = { API, load, enabled, available, watch, detect, dilate, bridge, split, textAreas, plainOf, areasOf, TextMaskError };
 })();

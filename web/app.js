@@ -6626,7 +6626,7 @@
       toast(fill(T("The text of {name} is found: choose Detect Text again on it."), { name: doc.name }));
       return;
     }
-    const grown = TextMask.dilate(mask, doc.width, doc.height, textGrow(doc));
+    const grown = TextMask.dilate(TextMask.bridge(mask, page.data, doc.width, doc.height), doc.width, doc.height, textGrow(doc));
     const areas = selectionAreas(doc, grown, page);
     if (!areas.length) {
       toast(T("No text found on this page."));
@@ -7662,7 +7662,7 @@
         if (textBatch !== batch) return;
         // Skipped meanwhile, or closed
         if (page.state !== "finding") continue;
-        page.mask = TextMask.dilate(found.mask, pixels.width, pixels.height, textGrow(doc));
+        page.mask = TextMask.dilate(TextMask.bridge(found.mask, pixels.data, pixels.width, pixels.height), pixels.width, pixels.height, textGrow(doc));
         page.cores = found.mask;
         page.state = "found";
         if (!batch.review) await removeFoundText(batch, page);

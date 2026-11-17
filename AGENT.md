@@ -1,5 +1,38 @@
 # Local TypeR Studio maintenance
 
+## Text detection channel repair (2026-11-17)
+
+`fix/text-detection-furigana-gaps` branches from `feat/txt-script-sync` and
+retains the preceding local changes. `web/textmask.js` adds `bridge`: a local
+postprocess that closes narrow channels bounded by detected text on both sides.
+It checks local run widths, sustained support along the writing direction,
+and long dark strokes inside the channel, supporting vertical and horizontal
+writing. It does not expand the outer contour or infer isolated missing text.
+Single-page detection and batch removal/review apply it before the existing
+margin. Original service masks remain the cores used for background separation.
+
+Detect Text still sends a flattened page image to Temizle. This change does not
+replace the remote model or make detection offline. With the user's explicit
+approval, the rendered Chapter 13 `008.psd` was sent once to the normal service;
+the returned mask reproduced the reported channels. Applying the new algorithm
+to that saved reply closed the channels in the example. Full-page visual review
+of the added selection found additions only between those text columns. The
+source PSD was opened read-only through a File copy and never saved or changed.
+
+Validation: 24 focused tests passed (six bridge tests plus the 18 page handle and
+auto-close tests), along with syntax and diff checks. The source and packaged
+app passed `node scripts/test-text-mask-e2e.js` from `desktop` (optional executable
+argument). This uses synthetic images and intercepted service replies, checking
+the real Detect Text command and batch review with isolated temporary profiles;
+it does not contact the detector or generate fills. Run after `npm run content`.
+
+Separate test build: `desktop/dist/text-detection-furigana-gaps/win-unpacked`.
+Its official `resources/app-update.yml` was copied unchanged from the normal
+installation. No installation, real-profile changes, or publication was done.
+The normal installed app remains the preceding TXT-sync build. Local visual
+comparison: `desktop/dist/text-audit-comparison.png` (before left, after right,
+blue selection overlay). The build/test data under dist are not source fixtures.
+
 This file documents this Windows checkout and installation. Keep these changes local:
 the user chose not to open a PR or maintain a public fork. Do not push or publish
 unless explicitly requested. Never edit or replace the user's manga pages for testing.
