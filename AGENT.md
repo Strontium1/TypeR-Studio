@@ -26,10 +26,11 @@ argument). This uses synthetic images and intercepted service replies, checking
 the real Detect Text command and batch review with isolated temporary profiles;
 it does not contact the detector or generate fills. Run after `npm run content`.
 
-Separate test build: `desktop/dist/text-detection-furigana-gaps/win-unpacked`.
+Initial separate test build: `desktop/dist/text-detection-furigana-gaps/win-unpacked`.
 Its official `resources/app-update.yml` was copied unchanged from the normal
 installation. No installation, real-profile changes, or publication was done.
-The normal installed app remains the preceding TXT-sync build. Local visual
+At that point the normal installed app remained the preceding TXT-sync build;
+the subsequent installation is recorded below. Local visual
 comparison: `desktop/dist/text-audit-comparison.png` (before left, after right,
 blue selection overlay). The build/test data under dist are not source fixtures.
 
@@ -433,3 +434,29 @@ byte-for-byte unchanged and automatic updates remain enabled. Installation
 backup: `desktop/dist/local-backups/2026-11-17-before-upstream-two-way-211037466/typer-studio`.
 The real app was closed by the user before installation; no user profile or
 working manga files were used in tests. No commits were pushed or published.
+
+## Text detection branch refresh and installation (2026-11-17)
+
+At the user's request, fetched upstream and rebased
+`fix/text-detection-furigana-gaps` onto `origin/main`. Upstream remained at
+`43de3d1`, so the branch was already up to date and no commits changed. The
+algorithm remains `b609ca4`; all earlier page/session, Generative Fill, and
+two-way TXT sync changes remain. Pre-rebase branch:
+`backup/text-detection-before-rebase-20261117-232221467`.
+
+Rebuilt Windows x64 at
+`desktop/dist/text-detection-furigana-gaps-refreshed/win-unpacked`.
+All 24 focused tests and syntax/diff checks passed. The packaged build passed
+the text detection and batch review, full two-way TXT sync, chapter restoration,
+and synthetic Generative Fill controls suites. The installed app then passed
+the text detection/batch review, full TXT sync, and chapter restoration suites.
+All integration checks used isolated profiles and temporary/synthetic files;
+no new real-page upload or paid generation was performed during this refresh.
+
+Installed into the normal TypeR directory after verifying the real app was
+closed. Installed executable and app.asar hashes match the tested build.
+Official app-update.yml is byte-for-byte unchanged; automatic download/install
+remain enabled. The real user profile and manga files were not modified.
+Installation backup:
+`desktop/dist/local-backups/2026-11-17-before-text-gap-refresh-232458476/typer-studio`.
+No changes were pushed or published.
