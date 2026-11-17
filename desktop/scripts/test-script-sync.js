@@ -31,6 +31,7 @@ const launch = async () => {
   await page.waitForFunction(() => document.querySelector("iframe")?.contentWindow?.testStore);
   frame = page.frames().find(f => /\/panel\/index.html/.test(f.url()));
   await frame.waitForSelector('[data-tour="sync-txt"]');
+  if (await page.locator("dialog.modal--flow-offer[open]").isVisible()) await page.keyboard.press("Escape");
 };
 const exit = async () => {
   await page.waitForTimeout(800); // panel's normal settings persistence
@@ -40,6 +41,13 @@ const exit = async () => {
 };
 const text = () => frame.evaluate(() => window.testStore.getState().text);
 const waitText = expected => frame.waitForFunction(expected => window.testStore.getState().text === expected, expected);
+const waitFile = async expected => {
+  const deadline = Date.now() + 15000;
+  while (fs.readFileSync(file, "utf8") !== expected) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for TXT write-back: " + await frame.locator('[data-tour="sync-txt"]').getAttribute("title") + "; disk=" + JSON.stringify(fs.readFileSync(file, "utf8")));
+    await page.waitForTimeout(100);
+  }
+};
 const manage = async label => {
   await frame.click('[data-tour="sync-txt"]');
   await frame.getByRole("button", { name: label, exact: true }).click();
@@ -59,6 +67,16 @@ const manage = async label => {
   await waitText(original);
   assert.equal(await frame.locator('[data-tour="sync-txt"]').textContent(), "en.txt");
   console.log("ok file picker imports UTF-8 BOM/CRLF en.txt through the real panel reducer");
+  await manage("Enable two-way sync");
+  const panelEdit = original.replace("Hello!", "Edited in TypeR!");
+  await frame.evaluate(text => window.testStore.dispatch({ type: "setText", text }), panelEdit);
+  await waitFile("\uFEFF" + panelEdit.replace(/\n/g, "\r\n"));
+  await page.waitForTimeout(1200);
+  assert.equal(await text(), panelEdit);
+  assert.equal(await frame.locator('[data-tour="sync-txt"]').textContent(), "en.txt");
+  console.log("ok two-way sync writes real files, preserves BOM/CRLF, and avoids feedback loops");
+  fs.writeFileSync(file, original);
+  await waitText(original);
   await frame.evaluate(() => window.testStore.dispatch({ type: "setCurrentLineIndex", index: 4 }));
   const changed = original.replace("Hello!", "Saved outside TypeR!");
   fs.writeFileSync(file, changed);
@@ -69,9 +87,76 @@ const manage = async label => {
   fs.writeFileSync(file, original);
   await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "TXT paused");
   assert.equal(await text(), "My unsaved panel edit");
+  assert.equal(fs.readFileSync(file, "utf8"), original);
   await manage("Reload from file");
   await waitText(original);
-  console.log("ok panel edits pause sync until explicit reload; source stays read-only");
+  console.log("ok simultaneous edits preserve both copies until explicit reload");
+  await frame.evaluate(() => window.testStore.dispatch({ type: "setText", text: "Keep the TypeR version" }));
+  fs.writeFileSync(file, changed);
+  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "TXT paused");
+  await manage("Save TypeR to file");
+  await waitFile("Keep the TypeR version");
+  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "en.txt");
+  fs.writeFileSync(file, original);
+  await waitText(original);
+  console.log("ok conflict can also be resolved explicitly by keeping TypeR's text");
+  // Delay a real writable stream before commit to exercise races, not just
+  // changes discovered by the next polling tick.
+  const holdWrites = () => frame.evaluate(() => {
+    window.writerPrototype = Object.getPrototypeOf(window.parent.testHandle);
+    window.originalCreateWritable = window.writerPrototype.createWritable;
+    window.writePending = false;
+    window.writerPrototype.createWritable = async function (...args) {
+      const writer = await window.originalCreateWritable.apply(this, args);
+      return {
+        write: async data => { await writer.write(data); window.writePending = true; await new Promise(resolve => { window.releaseWrite = resolve; }); },
+        close: () => writer.close(), abort: () => writer.abort()
+      };
+    };
+  });
+  const releaseWrite = () => frame.evaluate(() => {
+    window.writerPrototype.createWritable = window.originalCreateWritable;
+    window.releaseWrite();
+  });
+  await holdWrites();
+  await frame.evaluate(() => window.testStore.dispatch({ type: "setText", text: "A pending write" }));
+  await frame.waitForFunction(() => window.writePending, null, { timeout: 15000 });
+  fs.writeFileSync(file, changed);
+  await releaseWrite();
+  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "TXT paused");
+  assert.equal(fs.readFileSync(file, "utf8"), changed);
+  assert.equal(await text(), "A pending write");
+  await manage("Reload from file");
+  await waitText(changed);
+  console.log("ok an external edit during write-back aborts the temporary write");
+  await holdWrites();
+  await frame.evaluate(() => window.testStore.dispatch({ type: "setText", text: "A write across a tab switch" }));
+  await frame.waitForFunction(() => window.writePending, null, { timeout: 15000 });
+  await frame.evaluate(() => { window.raceTab = window.testStore.getState().currentTabId; window.testStore.dispatch({ type: "addTab" }); });
+  await releaseWrite();
+  await page.waitForTimeout(1400);
+  assert.equal(fs.readFileSync(file, "utf8"), changed);
+  assert.equal(await text(), "");
+  await frame.evaluate(() => window.testStore.dispatch({ type: "switchTab", id: window.raceTab }));
+  await waitFile("A write across a tab switch");
+  fs.writeFileSync(file, original);
+  await waitText(original);
+  console.log("ok a tab switch aborts an in-flight write and resuming saves the correct tab");
+  await frame.evaluate(() => {
+    const prototype = Object.getPrototypeOf(window.parent.testHandle);
+    window.originalCreateWritable = prototype.createWritable;
+    prototype.createWritable = async () => { throw new DOMException("Test write denied", "NotAllowedError"); };
+    window.testStore.dispatch({ type: "setText", text: "Preserve this failed save" });
+  });
+  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "TXT paused");
+  assert.equal(fs.readFileSync(file, "utf8"), original);
+  assert.equal(await text(), "Preserve this failed save");
+  await frame.evaluate(() => { Object.getPrototypeOf(window.parent.testHandle).createWritable = window.originalCreateWritable; });
+  await manage("Save TypeR to file");
+  await waitFile("Preserve this failed save");
+  fs.writeFileSync(file, original);
+  await waitText(original);
+  console.log("ok a refused write preserves both copies and can be retried explicitly");
   await frame.evaluate(() => { window.firstTab = window.testStore.getState().currentTabId; window.testStore.dispatch({ type: "addTab" }); });
   await frame.waitForFunction(() => window.testStore.getState().currentTabId !== window.firstTab);
   fs.writeFileSync(file, changed);
@@ -83,9 +168,11 @@ const manage = async label => {
   await exit();
   await launch();
   await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "en.txt");
+  await frame.evaluate(() => window.testStore.dispatch({ type: "setText", text: "Two-way after restart" }));
+  await waitFile("Two-way after restart");
   fs.writeFileSync(file, original);
   await waitText(original);
-  console.log("ok real TXT handle and sync survive restart");
+  console.log("ok real TXT handle and two-way mode survive restart");
   // Atomic replacement is the common save behavior of external editors.
   fs.writeFileSync(file + ".new", changed);
   fs.renameSync(file + ".new", file);
@@ -102,6 +189,13 @@ const manage = async label => {
   await manage("Reload from file");
   await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "en.txt");
   console.log("ok cancelled picker keeps the link; missing file pauses safely and reconnects");
+  await manage("Disable two-way sync");
+  await frame.evaluate(() => window.testStore.dispatch({ type: "setText", text: "Read-only panel edit" }));
+  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "TXT paused");
+  assert.equal(fs.readFileSync(file, "utf8"), changed);
+  await manage("Reload from file");
+  await waitText(changed);
+  console.log("ok read-only mode still protects the source file");
   await frame.click('[data-tour="sync-txt"]');
   await page.screenshot({ path: path.join(DESKTOP, "dist", "script-sync-preview.png") });
   await frame.getByRole("button", { name: "Close", exact: true }).click();

@@ -96,7 +96,7 @@ was performed. The previous installation is backed up at
 
 ## Installed app and updates
 
-### TXT script sync (2026-11-16)
+### TXT script sync (2026-11-16; original read-only version)
 
 `feat/txt-script-sync` branches from `feat/genfill-alignment-toggle` and retains
 the page/session and Generative Fill fixes. `web/script-sync.js` adds a **Sync TXT**
@@ -345,3 +345,36 @@ The Windows x64 build was copied over the existing installation with the officia
 The installed executable also passed the chapter restart suite and smoke checks
 for startup, original PSD saving, and auto-close enabled/disabled, using isolated
 profiles and temporary PSDs.
+
+## Two-way TXT sync (2026-11-17)
+
+`feat/txt-script-sync` now supports optional per-tab write-back. Open the TXT
+sync menu and select **Enable two-way sync** to grant read/write permission.
+Existing and newly selected links begin read-only until enabled. The setting
+survives restarts. Active-tab edits save on the one-second polling cycle;
+**TXT pending** indicates changes waiting to save. Wait for the filename to
+return before closing the app or leaving the tab if immediate disk persistence
+is needed. Inactive tabs resume syncing when selected.
+
+The last common text is compared with both the file and panel. If both changed
+to different text, syncing pauses without replacing either copy. **Reload from
+file** keeps the file; **Save TypeR to file** explicitly keeps the panel text.
+The latter is also available for a one-off save in read-only mode. UTF-8 BOM
+and newline conventions are retained; invalid UTF-8 pauses instead of being
+silently rewritten. Writes use a temporary writable stream and recheck the file,
+tab, link, and panel text before commit. External edits during writing abort
+the write; write/permission failures pause and preserve the panel text.
+
+The expanded `desktop/scripts/test-script-sync.js` integration suite passed on
+the packaged app using real temporary files and isolated profiles.
+It covers write-back, BOM/CRLF preservation, conflict resolution in both
+directions, external edits and tab switches during a held real write, refused
+writes and retry, two-way persistence across restart, and previous import,
+atomic replacement, tab isolation, missing-file, and disconnect checks.
+The 18 page-handle/auto-close regression tests and syntax/diff checks passed.
+
+Initial build: `desktop/dist/txt-two-way-sync/win-unpacked`. Installed with
+matching executable/app.asar hashes and the official updater config unchanged.
+Backup: `desktop/dist/local-backups/2026-11-17-before-txt-two-way-210726803/typer-studio`.
+The user subsequently requested a fresh upstream rebase/rebuild; see the next
+refresh entry for its final state.

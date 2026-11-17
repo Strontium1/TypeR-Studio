@@ -1,8 +1,11 @@
-// Local TXT sources are read-only. Each script tab owns its own persistent handle;
+// Each script tab owns its own persistent TXT handle and optional write-back;
 // the panel's small store adapter keeps imports on its normal setText path.
 (function () {
   "use strict";
   const normalize = (text) => String(text).replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  // Blob.text() strips the BOM. Keep it for write-back, and reject non-UTF-8
+  // bytes instead of replacing them and later saving a corrupted script.
+  const fileText = async (file) => new TextDecoder("utf-8", { ignoreBOM: true, fatal: true }).decode(await file.arrayBuffer());
   let database;
   const record = async (key, value) => {
     if (!database) database = new Promise((resolve, reject) => {
@@ -41,10 +44,11 @@
       if (footer && !button.isConnected) footer.appendChild(button);
       const id = store.getState().currentTabId;
       const source = sources.get(id);
-      const label = source ? (source.paused ? "TXT paused" : source.handle.name) : "Sync TXT";
+      const pending = source?.twoWay && normalize(store.getState().text || "") !== source.text;
+      const label = source ? (source.paused ? "TXT paused" : pending ? "TXT pending" : source.handle.name) : "Sync TXT";
       if (button.textContent !== label) button.textContent = label;
       button.classList.toggle("is-active", !!source && !source.paused);
-      button.title = source ? `${source.handle.name}: ${source.paused || "saved changes sync into this tab"}. Click to manage TXT sync.` : "Choose a TXT file to sync into this script tab";
+      button.title = source ? `${source.handle.name}: ${source.paused || (pending ? "TypeR edits waiting to save" : source.twoWay ? "two-way sync; edits save automatically" : "read-only sync")}. Click to manage TXT sync.` : "Choose a TXT file to sync into this script tab";
       button.setAttribute("aria-label", button.title);
       if (!sources.has(id) && !loading.has(id)) {
         loading.add(id);
@@ -56,22 +60,51 @@
     };
     const persist = async (id, source) => {
       // Queueing is provided by IndexedDB's transactions on this single store.
-      await record(key(id), source && { handle: source.handle, text: source.text });
+      await record(key(id), source && { handle: source.handle, text: source.text, twoWay: !!source.twoWay });
     };
-    const apply = async (id, source, force = false) => {
+    const current = (id, source) => !disposed && store.getState().currentTabId === id && sources.get(id) === source;
+    const apply = async (id, source, force = false, save = false) => {
       const before = store.getState();
-      if (disposed || before.currentTabId !== id || sources.get(id) !== source) return;
+      if (!current(id, source)) return;
       const textBefore = normalize(before.text || "");
-      if (!force && textBefore !== source.text) {
+      if (!force && !save && !source.twoWay && textBefore !== source.text) {
         source.paused = "script edited in TypeR; reload explicitly to replace it";
         update();
         return;
       }
       const file = await source.handle.getFile();
-      const text = normalize(await file.text());
+      const raw = await fileText(file);
+      let text = normalize(raw);
       const now = store.getState();
       // A file read can finish after a tab switch, unlink, or an editor keystroke.
       if (disposed || now.currentTabId !== id || sources.get(id) !== source || normalize(now.text || "") !== textBefore) return;
+      // Three-way comparison against the last common text: never silently choose a
+      // winner when the file and panel have both changed.
+      if (!force && textBefore !== source.text && text !== source.text && text !== textBefore && !save) {
+        source.paused = "file and TypeR both changed; choose Reload from file or Save TypeR to file";
+        update();
+        return;
+      }
+      if (save || (!force && source.twoWay && textBefore !== source.text && text !== textBefore)) {
+        // Retain the file's UTF-8 BOM and newline convention. createWritable uses
+        // a temporary file, committing only on close; recheck before that commit.
+        const output = (raw.startsWith("\uFEFF") ? "\uFEFF" : "") + textBefore.replace(/\n/g, raw.includes("\r\n") ? "\r\n" : raw.includes("\r") ? "\r" : "\n");
+        const writer = await source.handle.createWritable();
+        try {
+          await writer.write(output);
+          const latest = await source.handle.getFile();
+          if (await fileText(latest) !== raw) throw new Error("file changed while saving; choose Reload from file or Save TypeR to file");
+          if (!current(id, source) || normalize(store.getState().text || "") !== textBefore) {
+            await writer.abort();
+            return;
+          }
+          await writer.close();
+        } catch (error) {
+          await writer.abort().catch(() => {});
+          throw error;
+        }
+        text = textBefore;
+      }
       if (text !== textBefore) store.dispatch({ type: "setText", text });
       source.paused = null;
       if (source.text !== text) {
@@ -80,15 +113,20 @@
       }
       update();
     };
-    const read = async (id, source, force = false) => {
+    const read = async (id, source, force = false, save = false) => {
+      if (source.running) return;
+      source.running = true;
       try {
-        if (force && await source.handle.requestPermission({ mode: "read" }) !== "granted") throw new Error("file access is needed; choose the TXT file again");
-        if (!force && await source.handle.queryPermission({ mode: "read" }) !== "granted") throw new Error("file access is needed; click to reconnect");
-        await apply(id, source, force);
+        const mode = save || (source.twoWay && !force) ? "readwrite" : "read";
+        if ((force || save) && await source.handle.requestPermission({ mode }) !== "granted") throw new Error("file access is needed; choose the TXT file again");
+        if (!force && !save && await source.handle.queryPermission({ mode }) !== "granted") throw new Error("file access is needed; click to reconnect");
+        await apply(id, source, force, save);
       } catch (error) {
         source.paused = error.message || "could not read the file";
         update();
-        if (force) notice("TXT sync: " + source.paused);
+        if (force || save) notice("TXT sync: " + source.paused);
+      } finally {
+        source.running = false;
       }
     };
     const choose = async (id) => {
@@ -112,7 +150,7 @@
       dialog.style.cssText = "background:#302e2e;color:#eee;border:1px solid #777;border-radius:6px;padding:18px;max-width:320px;font:13px sans-serif";
       const title = document.createElement("strong"); title.textContent = "Sync TXT";
       const description = document.createElement("p");
-      description.textContent = source ? `${source.handle.name}: ${source.paused || "watching saved changes"}. Reload replaces this tab's text with the file.` : "Choose en.txt or another TXT file. Its contents replace this tab's script; saved file changes then sync automatically. The source file is never modified.";
+      description.textContent = source ? `${source.handle.name}: ${source.paused || (source.twoWay ? "two-way sync; TypeR edits save automatically" : "read-only sync")}. Reload replaces this tab's text with the file. Save TypeR to file replaces the file with this tab's text.` : "Choose en.txt or another TXT file. Its contents replace this tab's script. Enable two-way sync to save TypeR edits back automatically; if both copies change, sync pauses so you can choose which to keep.";
       dialog.append(title, description);
       const close = () => { dialog?.remove(); dialog = null; };
       const action = (label, run) => {
@@ -124,6 +162,19 @@
       action(source ? "Choose another TXT…" : "Choose TXT…", () => choose(id));
       if (source) {
         action("Reload from file", () => read(id, source, true));
+        action("Save TypeR to file", () => read(id, source, false, true));
+        action(source.twoWay ? "Disable two-way sync" : "Enable two-way sync", async () => {
+          try {
+            const enabled = !source.twoWay;
+            if (enabled && await source.handle.requestPermission({ mode: "readwrite" }) !== "granted") throw new Error("write access was not granted");
+            if (!current(id, source) || source.running) return;
+            source.twoWay = enabled;
+            source.paused = null;
+            await persist(id, source);
+            await read(id, source);
+          } catch (error) { notice("TXT sync: " + error.message); }
+          update();
+        });
         action("Disconnect", () => { sources.set(id, null); update(); persist(id, null).catch(() => notice("Could not save TXT disconnection.")); });
       }
       action("Close", () => {});
