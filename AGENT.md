@@ -2,9 +2,11 @@
 
 ## Local manga text detection
 
-`feat/local-manga-text-detection` replaces Temizle with the offline Comic Text
-Detector in a separate Windows build. See [LOCAL-TEXT-DETECTION.md](LOCAL-TEXT-DETECTION.md)
-for benchmarks, model setup, build instructions, and verification.
+`feat/local-manga-text-detection` contains the chapter, Generative Fill, TXT sync,
+and furigana gap fixes, and replaces Temizle with the offline Comic Text Detector.
+Build content with `npm run content -- --regular-install` for the usual
+installation and profile. Use `npm run content` for the standalone test build.
+See [LOCAL-TEXT-DETECTION.md](LOCAL-TEXT-DETECTION.md) for setup and verification.
 
 ## Text detection channel repair (2026-11-17)
 
@@ -234,6 +236,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Resolve or abort the rebase before proceeding'
 
 Rebasing directly onto `origin/main` does not require moving the local `main`.
 Rebase only the active fix branch as part of this workflow.
+
+Compare the active branch against the other local fix branches by patch and
+verify the resulting executable. A signed content download can take precedence
+over the installed app's bundled files. When fixes appear to disappear, compare
+the bundled manifest and the content selected by the regular profile before
+reapplying patches.
 
 For conflicts, inspect both implementations, retain upstream improvements, and
 preserve the intended local behavior. Stage only resolved files and run

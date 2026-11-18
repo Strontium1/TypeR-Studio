@@ -19,11 +19,11 @@ const START_LIMIT = 30 * 1000;
 const BAR_HEIGHT = 30;
 const isMac = process.platform === "darwin";
 const isTest = process.env.TYPER_TEST === "1";
-const isLocalTextBuild = content.localTextBuild();
+const isStandaloneTextBuild = content.standaloneTextBuild();
 
 // Keeps a test's data apart from the real app's. Must be set before anything reads it.
 if (process.env.TYPER_USER_DATA) app.setPath("userData", process.env.TYPER_USER_DATA);
-else if (isLocalTextBuild) app.setPath("userData", app.getPath("userData") + "-local-text");
+else if (isStandaloneTextBuild) app.setPath("userData", app.getPath("userData") + "-local-text");
 
 /* -------------------------------------- the log ------------------------------------- */
 
@@ -516,7 +516,7 @@ let shellCheck = null;
 const shellFound = new Set();
 const checkShell = (found) => {
   if (shellReady) return Promise.resolve("ready");
-  if (!app.isPackaged || isTest || isLocalTextBuild) return Promise.resolve("none");
+  if (!app.isPackaged || isTest || isStandaloneTextBuild) return Promise.resolve("none");
   if (found) shellFound.add(found);
   if (shellCheck) return shellCheck;
   shellCheck = (async () => {
@@ -654,7 +654,7 @@ ipcMain.on("page-ready", () => {
   openPaths(waitingPaths.splice(0));
   deliverScript(waitingScript);
   waitingScript = null;
-  if (process.env.TYPER_NO_UPDATE === "1" || isLocalTextBuild) return;
+  if (process.env.TYPER_NO_UPDATE === "1" || isStandaloneTextBuild) return;
   // A page loaded again after the note came up: it comes back
   if (updatePending) updateReady();
   setTimeout(() => {
@@ -1358,9 +1358,9 @@ app.whenReady().then(() => {
   openLinks(process.argv.slice(app.isPackaged ? 1 : 2));
   // typer-studio:// leads here. The installers declare it too (package.json, installer.nsh):
   // this keeps it pointing at this copy of the app.
-  if (app.isPackaged && !isTest && !isLocalTextBuild) {
+  if (app.isPackaged && !isTest && !isStandaloneTextBuild) {
     app.setAsDefaultProtocolClient(LINK_SCHEME);
     noteWhereStudioIs();
   }
-  if (process.env.TYPER_NO_UPDATE !== "1" && !isLocalTextBuild) setInterval(checkContent, CHECK_EVERY);
+  if (process.env.TYPER_NO_UPDATE !== "1" && !isStandaloneTextBuild) setInterval(checkContent, CHECK_EVERY);
 });

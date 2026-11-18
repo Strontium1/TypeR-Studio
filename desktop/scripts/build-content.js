@@ -8,6 +8,12 @@ const { REPO, describe } = require("./site-files");
 const pkg = require("../package.json");
 const textModel = require("./text-model");
 
+const standaloneText = !process.argv.includes("--regular-install");
+const hasModel = fs.existsSync(textModel.model);
+if (!standaloneText && !hasModel) {
+  throw new Error("Run npm run text-model before building TypeR for the regular installation.");
+}
+
 const target = path.resolve(__dirname, "..", "content");
 fs.rmSync(target, { recursive: true, force: true });
 
@@ -19,7 +25,7 @@ for (const file of Object.keys(files)) {
 }
 
 // The detector loads all its assets from the desktop's own content directory.
-if (fs.existsSync(textModel.model)) {
+if (hasModel) {
   const runtime = path.dirname(require.resolve("onnxruntime-web/webgpu"));
   const notices = path.resolve(__dirname, "../third-party/onnxruntime");
   const assets = new Map([
@@ -42,7 +48,7 @@ if (fs.existsSync(textModel.model)) {
 }
 const id = crypto.createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 16);
 fs.writeFileSync(path.join(target, "content.json"), JSON.stringify({
-  id, builtAt: Date.now(), minShell: pkg.minContentShell, localTextDetection: true, files,
+  id, builtAt: Date.now(), minShell: pkg.minContentShell, localTextDetection: true, standaloneText, files,
 }));
 
 const bytes = Object.values(files).reduce((total, file) => total + file.size, 0);

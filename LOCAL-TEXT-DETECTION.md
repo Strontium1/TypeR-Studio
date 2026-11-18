@@ -32,6 +32,8 @@ node scripts/test-text-mask-e2e.js
 
 The separate Windows build uses its own profile and bundled content. Its official shell and content updaters are disabled so an upstream update cannot restore the remote detector. The ONNX Runtime license and notices ship with the build. The published model is an ignored local build input. Confirm its redistribution terms before sharing build binaries.
 
+For the regular Windows installation, run `npm run content -- --regular-install` before packaging. This variant bundles the same offline detector and uses the regular profile and official updater. A later official shell or content update can replace the local fixes, including the offline detector.
+
 ```powershell
 .\node_modules\.bin\electron-builder.cmd --dir --win --x64 --publish never '-c.electronDist=node_modules/electron/dist' '-c.directories.output=dist/local-manga-text-detection' '-c.win.signAndEditExecutable=false'
 node scripts/test-text-mask-e2e.js 'dist/local-manga-text-detection/win-unpacked/TypeR Studio.exe'
@@ -53,3 +55,11 @@ Rebased `feat/local-manga-text-detection` onto upstream `0c44345`. All 14 local 
 The refreshed Windows x64 build is under `desktop/dist/local-manga-text-detection-0.1.5/win-unpacked`. The packaged model hash matched the pinned weights. The build passed offline WebGPU detection and batch review, cancellation, missing-model recovery, chapter restart, TXT sync, and synthetic Generative Fill controls. All 64 focused tests passed. Two additional Photoshop Actions tests failed on a missing motion-blur distance in their test fixture. The same failures reproduced using the pre-rebase source and test files.
 
 The packaged CPU-only check was stopped after more than five minutes of inference and remains unverified on 0.1.5.
+
+## Regular installation restored
+
+The regular app had selected confirmed upstream content `bf52d19fb04ae2d9` over its older local seed `15c035dc59c30b09`. The downloaded bundle lacked the chapter fixes, TXT sync, Generative Fill alignment control, and mask gap repair. Comparing the local branch patches confirmed that their rebased equivalents were present in the standalone 0.1.5 build.
+
+Built the regular-install variant under `desktop/dist/local-manga-text-detection-0.1.5-regular/win-unpacked` and installed it in the usual TypeR directory with the existing profile and updater feed. The previous executable and app archive are backed up under `desktop/dist/local-backups/2026-11-18-before-offline-regular-075857039/typer-studio`. The installed executable and archive matched the tested package, and the updater feed matched the backup.
+
+The installed executable passed GPU detection and batch review with external requests blocked, chapter restart and Save checks, and the full TXT sync suite. An isolated profile seeded with the older upstream manifest selected the local bundled fixes and successfully reached the test updater endpoint. The packaged build also passed the Generative Fill controls suite.
