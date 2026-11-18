@@ -1,10 +1,12 @@
-// Offline service replay through the real Detect Text command and batch review.
-// No real profile, external requests, or writes to source pages. Run after content.
+// Run the real local detector through Detect Text and batch review. Run after npm run content.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { _electron } = require("playwright-core");
 const desktop = path.resolve(__dirname, "..");
+const args = process.argv.slice(2);
+const executable = args.find(arg => arg !== "--cpu");
+const cpuOnly = args.includes("--cpu");
 const profile = fs.mkdtempSync(path.join(desktop, "dist/text-mask-test-"));
 
 async function main() {
@@ -12,75 +14,163 @@ async function main() {
   delete env.ELECTRON_RUN_AS_NODE;
   let electron, child;
   try {
-    electron = await _electron.launch({ executablePath: process.argv[2] || require("electron"), args: process.argv[2] ? [] : [desktop], env });
+    const switches = ["--host-resolver-rules=MAP * ~NOTFOUND", "--no-proxy-server"];
+    if (cpuOnly) switches.push("--disable-gpu");
+    electron = await _electron.launch({ executablePath: executable || require("electron"), args: executable ? switches : [desktop, ...switches], env });
     child = electron.process();
-    await electron.evaluate(({ BrowserWindow }) => {
+    await electron.evaluate(({ BrowserWindow, protocol, session }) => {
       BrowserWindow.prototype.show = function () {};
       BrowserWindow.prototype.showInactive = function () {};
-      BrowserWindow.getAllWindows().forEach(win => win.hide());
+      BrowserWindow.getAllWindows().forEach(win => {
+        win.webContents.setBackgroundThrottling(false);
+        win.hide();
+      });
+      global.textTest = { outside: [], missing: false, model: 0 };
+      protocol.unhandle("typer");
+      protocol.handle("typer", request => {
+        if (request.url.endsWith("/comictextdetector.pt.onnx")) {
+          global.textTest.model++;
+          if (global.textTest.missing) return new Response("", { status: 404 });
+        }
+        return global.typerTest.serve(request);
+      });
+      session.defaultSession.webRequest.onBeforeRequest((details, reply) => {
+        if (/^https?:/.test(details.url)) {
+          global.textTest.outside.push(details.url);
+          reply({ cancel: true });
+          return;
+        }
+        reply({});
+      });
     });
     const page = await electron.firstWindow();
-    page.setDefaultTimeout(20000);
+    page.setDefaultTimeout(cpuOnly ? 600000 : 180000);
     const errors = [];
+    let failure;
+    let device;
     page.on("pageerror", error => errors.push(error.message));
-    await page.route("https://**/*", route => route.abort());
-    await page.waitForFunction(() => window.TypeRApp?.booted || document.querySelector("dialog.onboard[open]"));
+    page.on("console", event => {
+      if (event.text().includes("Detect Text failed")) failure = event.text();
+      const completed = event.text().match(/local text detection finished.*\((WebGPU|CPU)\)/);
+      if (completed) device = completed[1];
+      if (event.text().includes("local text detection") || failure === event.text()) console.log(event.text());
+    });
+    const poll = { polling: 100 };
+    await page.waitForFunction(() => window.TypeRApp?.booted || document.querySelector("dialog.onboard[open]"), null, poll);
     await page.evaluate(() => document.querySelector("dialog.onboard .onboard__skip")?.click());
-    await page.waitForFunction(() => window.TypeRApp?.booted);
-    const png = await page.evaluate(async () => {
-      localStorage.setItem("typer.web.textmask", JSON.stringify({ url: "http://127.0.0.1:18790" }));
-      const canvas = document.createElement("canvas"); canvas.width = canvas.height = 800;
+    await page.waitForFunction(() => window.TypeRApp?.booted, null, poll);
+    console.log("TypeR started with external requests blocked");
+    await page.evaluate(async () => {
+      // Simulate an older configuration and ensure its remote URL is ignored.
+      localStorage.setItem("typer.web.textmask", JSON.stringify({ url: "http://127.0.0.1:18790", confidence: 0.2 }));
+      const canvas = document.createElement("canvas");
+      canvas.width = 900;
+      canvas.height = 1100;
       const ctx = canvas.getContext("2d");
-      ctx.fillStyle = "white"; ctx.fillRect(0, 0, 800, 800);
+      ctx.fillStyle = "white";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.fillStyle = "black";
-      for (let y = 100; y < 300; y += 25) {
-        ctx.fillRect(100, y, 22, 18); ctx.fillRect(138, y, 22, 18);
-        ctx.fillRect(128, y, 3, 7); // missed ruby
+      ctx.font = "42px Yu Gothic, sans-serif";
+      ctx.fillText("今日もいい天気ですね。", 110, 325);
+      const vertical = ["日本語の漫画", "縦書きの文章"];
+      for (let col = 0; col < vertical.length; col++) {
+        [...vertical[col]].forEach((letter, row) => ctx.fillText(letter, 700 - col * 52, 520 + 46 * row));
       }
       const blob = await new Promise(resolve => canvas.toBlob(resolve));
-      await TypeRApp.openFiles([new File([blob], "Synthetic text.png", { type: "image/png" })]);
-      ctx.fillStyle = "black"; ctx.fillRect(0, 0, 800, 800);
-      ctx.fillStyle = "white"; ctx.fillRect(96, 96, 30, 210); ctx.fillRect(136, 96, 30, 210);
-      return canvas.toDataURL("image/png").split(",")[1];
+      await TypeRApp.openFiles([new File([blob], "Japanese detector fixture.png", { type: "image/png" })]);
     });
-    let requests = 0;
-    await page.route("http://127.0.0.1:18790/v1/mask?**", async route => {
-      requests++;
-      assert.equal(route.request().method(), "POST");
-      await route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from(png, "base64"), headers: { "x-detections": "2" } });
-    });
-    await page.evaluate(() => {
+    const detect = () => page.evaluate(() => {
       TypeRApp.MENUS.flatMap(entry => entry[1] || []).find(entry => entry?.id === "Select: Text").action();
     });
-    await page.waitForFunction(() => TypeRPhotoshop.app.doc.state.selection);
     const check = async () => {
-      const result = await page.evaluate(() => {
+      await page.waitForFunction(() => TypeRPhotoshop.app.doc.state.selection, null, poll);
+      assert(!failure, failure);
+      const totals = await page.evaluate(() => {
         const { ops, app } = TypeRPhotoshop;
+        const source = ops.reshapePage();
         const mask = ops.selectionFullMask(app.doc.state.selection);
-        return { ruby: mask[100 * 800 + 129], channel: mask[200 * 800 + 130], outside: mask[200 * 800 + 180] };
+        const counts = (x0, x1, y0, y1) => {
+          let ink = 0;
+          let selected = 0;
+          for (let y = y0; y < y1; y++) {
+            for (let x = x0; x < x1; x++) {
+              const index = y * source.width + x;
+              if (source.data[index * 4] > 100) continue;
+              ink++;
+              if (mask[index]) selected++;
+            }
+          }
+          return selected / ink;
+        };
+        return {
+          horizontal: counts(100, 680, 260, 350),
+          vertical: counts(620, 770, 465, 790),
+          outside: mask.slice(0, source.width * 150).some(Boolean)
+        };
       });
-      assert.deepEqual(result, { ruby: 1, channel: 1, outside: 0 });
+      assert(totals.horizontal > 0.90, JSON.stringify(totals));
+      assert(totals.vertical > 0.90, JSON.stringify(totals));
+      assert.equal(totals.outside, false);
+      console.log("Text ink coverage", totals);
     };
+
+    await detect();
     await check();
-    assert.equal(requests, 1);
-    console.log("ok Detect Text: service reply decoded, missed ruby and inter-column channel selected, outside unchanged");
+    console.log("ok Select > Text with local inference");
+    if (cpuOnly) {
+      assert.equal(device, "CPU");
+      assert.deepEqual(errors, []);
+      return;
+    }
+
     await page.evaluate(() => {
       localStorage.setItem("typer.web.textBatch", JSON.stringify({ which: "plain" }));
-      TypeRPhotoshop.ops.quietSelection(null, "Clear"); TypeRApp.startTextBatch();
+      TypeRPhotoshop.ops.quietSelection(null, "Clear");
+      TypeRApp.startTextBatch();
     });
     await page.waitForSelector(".tbatch");
-    await page.evaluate(() => {
-      [...document.querySelectorAll(".modal__foot button")].find(button => button.textContent.includes("Review Page by Page")).click();
-    });
-    await page.waitForFunction(() => TypeRPhotoshop.app.doc.state.selection);
+    await page.getByRole("button", { name: "Review Page by Page" }).click();
+    await page.locator(".reviewbar .btn--main").waitFor();
     await check();
-    assert.equal(requests, 2);
-    console.log("ok batch review: same gap completion applied to the service reply");
+    await page.locator(".reviewbar [title='Stop']").click();
+    await page.waitForSelector(".reviewbar", { state: "hidden" });
+    console.log("ok batch review uses the same offline mask");
+
+    // Cancel while the worker is active, then verify a cold worker reports missing assets.
+    const abort = await page.evaluate(async () => {
+      const controller = new AbortController();
+      const job = TypeRTextMask.detect(TypeRPhotoshop.ops.reshapePage(), { signal: controller.signal });
+      setTimeout(() => controller.abort(), 40);
+      try {
+        await job;
+        return "completed";
+      } catch (error) {
+        return error.name;
+      }
+    });
+    assert.equal(abort, "AbortError");
+    await electron.evaluate(() => { global.textTest.missing = true; });
+    await page.evaluate(() => {
+      TypeRPhotoshop.ops.quietSelection(null, "Clear");
+      localStorage.setItem("typer.web.textmask", JSON.stringify({ localConfidence: 0.51 }));
+    });
+    await detect();
+    await page.getByText(/The text detection didn't go through/).first().waitFor();
+    assert.match(failure, /Couldn't read the local Comic Text Detector model/);
+    assert.equal(await page.evaluate(() => TypeRPhotoshop.app.doc.state.selection), null);
+    await electron.evaluate(() => { global.textTest.missing = false; });
+    failure = undefined;
+    await detect();
+    await check();
+    const { outside, model } = await electron.evaluate(() => global.textTest);
+    assert(model >= 2, "expected the original and restarted workers to load the local model");
+    assert(!outside.some(url => /temizle|127\.0\.0\.1:18790/.test(url)), outside.join("\n"));
     assert.deepEqual(errors, []);
+    console.log("ok cancellation, missing model, recovery, and zero detector network requests");
   } finally {
     if (electron && child?.exitCode === null) {
       const exited = new Promise(resolve => child.once("exit", resolve));
-      await electron.evaluate(({ app }) => app.exit(0)).catch(() => {});
+      await electron.evaluate(({ app }) => app.exit(0)).catch(() => child.kill());
       await exited;
     }
     fs.rmSync(profile, { recursive: true, force: true });

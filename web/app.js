@@ -6548,9 +6548,8 @@
 
   /* --------------------------- Detect Text, Remove Text --------------------------- */
 
-  // Select > Text: the page, without its texts, goes to the text detection model; where it
-  // finds letters becomes the selection, a little grown so their edges and outlines go too. Its
-  // answer is kept while the page's pixels don't change: asking again costs nothing.
+  // Select > Text: find letters on the page locally and grow the mask over their edges.
+  // Cache the answer while the composite is unchanged.
   const textFind = { running: false, landing: false, doc: null, data: null, confidence: null, mask: null };
   // Where the detection found a page's letters, before they were grown: what tells apart two
   // texts the selection joins, so a click leaves out only the one under it
@@ -6567,14 +6566,7 @@
   // sound effect beside a balloon, two sound effects across a panel's border.
   const textLink = (doc) => Math.max(1, Math.round(textGrow(doc) / 2));
   const textMaskMessage = (error) => {
-    const detail = error && error.detail ? ` (${error.detail})` : "";
-    switch (error && error.kind) {
-      case "network": return T("The text detection couldn't be reached.");
-      case "key": return T("The text detection refused the request.") + detail;
-      case "quota": return error.retry ? fill(T("Too many pages sent to the text detection for now. Try again in {seconds} s."), { seconds: error.retry }) : T("Too many pages sent to the text detection for now. Try again in a moment.");
-      case "big": return T("This page is too large for the text detection.");
-      default: return T("The text detection didn't go through.") + (detail || ` (${String((error && error.message) || error)})`);
-    }
+    return T("The text detection didn't go through.") + ` (${error?.message || error})`;
   };
   // The selection's areas, each told whether it lies on a plain background (one colour or a
   // smooth shading), which TypeR paints over itself, without the model
@@ -6582,10 +6574,6 @@
   // While the text is looked for, a small note at the bottom left of the page: nothing waits on it
   const selectText = async () => {
     if (!TextMask || textFind.running || textFind.landing || pixelsOnly()) return;
-    if (!TextMask.available()) {
-      toast(T("Detect Text isn't available for the moment. Try again later."));
-      return;
-    }
     const doc = app.doc;
     if (!doc || doc.state.quickMask) return;
     const page = ops.reshapePage();
@@ -6601,7 +6589,7 @@
         const found = await TextMask.detect(page, { confidence });
         mask = found.mask;
         Object.assign(textFind, { doc, data: page.data, confidence, mask });
-        console.info(`TypeR web: the text detection found ${found.count === null ? "?" : found.count} texts in ${found.seconds === null ? "?" : found.seconds} s`);
+        console.info(`TypeR web: local text detection finished in ${found.seconds.toFixed(2)} s (${found.device})`);
       } catch (error) {
         if (!error || error.name !== "AbortError") {
           console.warn("TypeR web: Detect Text failed", error);
@@ -6900,10 +6888,9 @@
     genTray.hidden = false;
     genTray.textContent = "";
     // Remove Text on several pages, above its generations
-    const batchStatus = textBatch ? textBatchRow() : null;
-    if (batchStatus && !genJobs.length) {
-      tickTextBatch(batchStatus);
-      return;
+    if (textBatch) {
+      textBatchRow();
+      if (!genJobs.length) return;
     }
     const running = genJobs.filter((job) => job.state === "drawing" || job.state === "aligning" || job.state === "settling").length;
     const waiting = genJobs.filter((job) => job.state === "waiting").length;
@@ -6983,9 +6970,8 @@
       });
       genTray.appendChild(list);
       // Seconds and bars move on their own while something is under way
-      if ((batchStatus && textBatch.waitUntil > Date.now()) || bars.some(({ job }) => job.state === "drawing" || job.state === "aligning" || (job.state === "waiting" && genWaitLeft(job)))) {
+      if (bars.some(({ job }) => job.state === "drawing" || job.state === "aligning" || (job.state === "waiting" && genWaitLeft(job)))) {
         genTicker = setInterval(() => {
-          if (batchStatus && textBatch) batchStatus.textContent = textBatchStatus(textBatch);
           bars.forEach(({ job, filled, status }) => {
             filled.style.width = `${Math.round(genFraction(job) * 100)}%`;
             status.textContent = app.docs.length > 1 ? `${job.doc.name} · ${genStatus(job)}` : genStatus(job);
@@ -6993,11 +6979,6 @@
         }, 500);
       }
     }
-    if (batchStatus && !genTicker) tickTextBatch(batchStatus);
-  };
-  // The seconds left before the text detection is asked again, counted down
-  const tickTextBatch = (status) => {
-    if (textBatch && textBatch.waitUntil > Date.now()) genTicker = setInterval(() => { status.textContent = textBatch ? textBatchStatus(textBatch) : ""; }, 1000);
   };
   // On the page: where each generation of this page goes, until it lands
   const genAreas = document.createElementNS("http://www.w3.org/2000/svg", "g");
@@ -7132,7 +7113,7 @@
   const placeSelectionBar = () => {
     const doc = app.doc;
     const selection = doc && doc.state.selection;
-    if (!selection && TextMask && TextMask.available() && TEXT_BAR_TOOLS.has(app.tool) && doc && !doc.state.quickMask && !gesture && !polygon && !transformOf() && !cropOf() && !warpedLayer() && !pixelsOnly()) {
+    if (!selection && TextMask && TEXT_BAR_TOOLS.has(app.tool) && doc && !doc.state.quickMask && !gesture && !polygon && !transformOf() && !cropOf() && !warpedLayer() && !pixelsOnly()) {
       placeTextBar(doc);
       return;
     }
@@ -7162,40 +7143,22 @@
   };
 
   // Detect Text in the options bar of the Bubble Cleaner and the marquees, one search at a time
-  // Greyed while the text detection doesn't answer: a click says why
   const selectTextButton = () => {
     const find = document.createElement("button");
     find.type = "button";
     find.className = "btn btn--small";
     find.textContent = textFind.running ? T("Finding the text…") : T("Detect Text");
     find.disabled = textFind.running;
-    if (!TextMask.available()) {
-      find.classList.add("is-unavailable");
-      find.setAttribute("aria-disabled", "true");
-      find.title = T("Detect Text isn't available for the moment. Try again later.");
-    }
     find.addEventListener("click", () => selectText());
     return find;
   };
-  // The text detection gone or back: the bars follow
-  if (TextMask) {
-    TextMask.watch(() => {
-      taskBarKey = "";
-      renderOptions();
-      schedule(false);
-    });
-  }
-
   /* ----------------------- Remove Text on several pages ----------------------- */
 
-  // Detect Text then Remove Text, page after page, alongside the work. The text detection reads
-  // one page at a time and, told too many pages, waits and asks again; the art goes to
-  // Generative Fill, whose tray follows it all. Start Now removes the text of each page as soon
+  // Detect Text then Remove Text, page after page. The detector reads one page at a time.
+  // The art goes to Generative Fill. Start Now removes the text of each page as soon
   // as it's found. Review Page by Page brings the pages forward one at a time, their text
   // selected, to correct the selection before Remove Text, Next Page hands it over.
   const TEXT_BATCH_STORE = "typer.web.textBatch";
-  // How many times a page is asked again when the text detection is busy or out of reach
-  const TEXT_BATCH_TRIES = 8;
   let textBatch = null;
   const textBatchSaved = () => {
     try {
@@ -7391,10 +7354,6 @@
       return;
     }
     if (!app.docs.length) return;
-    if (!TextMask.available()) {
-      toast(T("Detect Text isn't available for the moment. Try again later."));
-      return;
-    }
     const choice = await askTextBatch(preset.length ? preset : null);
     if (!choice || textBatch) return;
     // The chapter's pages are saved where they are: asked now, while the click that started it
@@ -7420,13 +7379,11 @@
     const batch = {
       // `ref`: a page of the chapter no tab showed, opened by the batch (`opened`) when its turn
       // comes, saved and closed once done
-      pages: items.map((item) => ({ doc: item.doc || null, ref: item.ref || null, opened: false, state: "waiting", tries: 0, mask: null, message: "" })),
+      pages: items.map((item) => ({ doc: item.doc || null, ref: item.ref || null, opened: false, state: "waiting", mask: null, message: "" })),
       review: choice.review,
       which: choice.which,
       account,
       at: 0,
-      waitUntil: 0,
-      waitKind: "",
       controller: new AbortController(),
       // While reviewing, a drawn selection adds to the text found rather than replacing it, and a
       // click on a text leaves it out: with a selection tool, given back at the end
@@ -7670,19 +7627,6 @@
         if (detached) ops.dropDetached(detached);
         if (textBatch !== batch || (error && error.name === "AbortError")) return;
         if (page.state !== "finding") continue;
-        const kind = error && error.kind;
-        if ((kind === "quota" || kind === "network") && page.tries < TEXT_BATCH_TRIES) {
-          page.tries += 1;
-          page.state = "waiting";
-          const wait = Math.min(300, error.retry || 20 * 2 ** (page.tries - 1));
-          batch.waitUntil = Date.now() + wait * 1000;
-          batch.waitKind = kind;
-          renderGenTray();
-          schedule(false);
-          await batchSleep(wait * 1000, batch.controller.signal);
-          batch.waitUntil = 0;
-          continue;
-        }
         console.warn("TypeR web: Detect Text failed on a page", error);
         page.state = "failed";
         page.message = textMaskMessage(error);
@@ -7745,8 +7689,6 @@
   };
   // The tray's row: how far it got, what it's doing, and Stop
   const textBatchStatus = (batch) => {
-    const left = Math.ceil((batch.waitUntil - Date.now()) / 1000);
-    if (left > 0) return fill(T(batch.waitKind === "network" ? "The text detection couldn't be reached: trying again in {seconds} s" : "Too many pages sent to the text detection: trying again in {seconds} s"), { seconds: left });
     if (batch.review) {
       const page = batch.pages[batch.at];
       return page && app.doc !== page.doc ? fill(T("Page {number} of {count} waits for your review"), { number: batch.at + 1, count: batch.pages.length }) : fill(T("Reviewing page {number} of {count}"), { number: batch.at + 1, count: batch.pages.length });
@@ -7779,7 +7721,6 @@
     actions.appendChild(iconButton("close", T("Stop"), false, () => finishTextBatch(batch, true)));
     row.append(text, actions);
     genTray.appendChild(row);
-    return status;
   };
 
   /* ---- Review Page by Page ---- */
@@ -7895,7 +7836,6 @@
   ui.stage.appendChild(reviewBar);
   ["pointerdown", "dblclick", "wheel", "contextmenu"].forEach((type) => reviewBar.addEventListener(type, (event) => event.stopPropagation()));
   let reviewBarKey = "";
-  let reviewTick = 0;
   // Add and Subtract: the selection tools draw on the text found, the lasso when none is held
   const reviewMode = (mode) => {
     app.selectionMode = mode;
@@ -7904,7 +7844,7 @@
     reviewBarKey = "";
     schedule(false);
   };
-  const buildReviewBar = (batch, page, left) => {
+  const buildReviewBar = (batch, page) => {
     reviewBar.textContent = "";
     const separator = () => {
       const line = document.createElement("span");
@@ -7925,7 +7865,7 @@
     } else {
       const state = document.createElement("span");
       state.className = "reviewbar__hint";
-      state.textContent = left > 0 ? textBatchStatus(batch) : page.state === "failed" ? page.message : T("Finding the text…");
+      state.textContent = page.state === "failed" ? page.message : T("Finding the text…");
       state.title = state.textContent;
       reviewBar.append(state);
     }
@@ -7954,18 +7894,12 @@
       return;
     }
     const batch = textBatch;
-    const left = Math.max(0, Math.ceil((batch.waitUntil - Date.now()) / 1000));
-    const key = JSON.stringify([batch.at, page.state, app.selectionMode, left, page.message]);
+    const key = JSON.stringify([batch.at, page.state, app.selectionMode, page.message]);
     if (key !== reviewBarKey) {
       reviewBarKey = key;
-      buildReviewBar(batch, page, left);
+      buildReviewBar(batch, page);
     }
     reviewBar.hidden = false;
-    // Its countdown, while the text detection makes it wait
-    if (left > 0 && !reviewTick) reviewTick = setTimeout(() => {
-      reviewTick = 0;
-      schedule(false);
-    }, 1000);
   };
 
   // Over a selection made by Detect Text, in the review or not: the text a click would leave out,
@@ -20214,7 +20148,7 @@
       { label: "Inverse", keys: "Shift+Cmd+I", enabled: hasSelection, action: () => ops.invert() },
       null,
       { label: "Color Range…", enabled: hasDoc, action: () => openColorRange() },
-      ...(TextMask ? [{ label: "Text", id: "Select: Text", enabled: () => hasDoc() && !textFind.running && TextMask.available(), action: () => selectText() }] : []),
+      ...(TextMask ? [{ label: "Text", id: "Select: Text", enabled: () => hasDoc() && !textFind.running, action: () => selectText() }] : []),
       null,
       { label: "Expand…", enabled: hasSelection, action: () => askRadius(T("Expand selection"), (r) => ops.grow(r)) },
       { label: "Contract…", enabled: hasSelection, action: () => askRadius(T("Contract selection"), (r) => ops.grow(-r)) },

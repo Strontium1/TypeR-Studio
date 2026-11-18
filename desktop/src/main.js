@@ -19,9 +19,11 @@ const START_LIMIT = 30 * 1000;
 const BAR_HEIGHT = 30;
 const isMac = process.platform === "darwin";
 const isTest = process.env.TYPER_TEST === "1";
+const isLocalTextBuild = content.localTextBuild();
 
 // Keeps a test's data apart from the real app's. Must be set before anything reads it.
 if (process.env.TYPER_USER_DATA) app.setPath("userData", process.env.TYPER_USER_DATA);
+else if (isLocalTextBuild) app.setPath("userData", app.getPath("userData") + "-local-text");
 
 /* -------------------------------------- the log ------------------------------------- */
 
@@ -514,7 +516,7 @@ let shellCheck = null;
 const shellFound = new Set();
 const checkShell = (found) => {
   if (shellReady) return Promise.resolve("ready");
-  if (!app.isPackaged || isTest) return Promise.resolve("none");
+  if (!app.isPackaged || isTest || isLocalTextBuild) return Promise.resolve("none");
   if (found) shellFound.add(found);
   if (shellCheck) return shellCheck;
   shellCheck = (async () => {
@@ -652,7 +654,7 @@ ipcMain.on("page-ready", () => {
   openPaths(waitingPaths.splice(0));
   deliverScript(waitingScript);
   waitingScript = null;
-  if (process.env.TYPER_NO_UPDATE === "1") return;
+  if (process.env.TYPER_NO_UPDATE === "1" || isLocalTextBuild) return;
   // A page loaded again after the note came up: it comes back
   if (updatePending) updateReady();
   setTimeout(() => {
@@ -1350,15 +1352,15 @@ app.whenReady().then(() => {
   if (isMac) app.setAboutPanelOptions({ applicationName: app.getName(), applicationVersion: app.getVersion(), version: content.current().info.id, copyright: "ScanR" });
   // Until the page brings its menus: Electron's default one would offer Reload
   Menu.setApplicationMenu(isMac ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }]) : null);
-  if (process.env.TYPER_TEST_API === "1") global.typerTest = { content, openPaths, openLinks };
+  if (process.env.TYPER_TEST_API === "1") global.typerTest = { content, openPaths, openLinks, serve };
   createWindow();
   openPaths(openablePaths(process.argv.slice(app.isPackaged ? 1 : 2)));
   openLinks(process.argv.slice(app.isPackaged ? 1 : 2));
   // typer-studio:// leads here. The installers declare it too (package.json, installer.nsh):
   // this keeps it pointing at this copy of the app.
-  if (app.isPackaged && !isTest) {
+  if (app.isPackaged && !isTest && !isLocalTextBuild) {
     app.setAsDefaultProtocolClient(LINK_SCHEME);
     noteWhereStudioIs();
   }
-  if (process.env.TYPER_NO_UPDATE !== "1") setInterval(checkContent, CHECK_EVERY);
+  if (process.env.TYPER_NO_UPDATE !== "1" && !isLocalTextBuild) setInterval(checkContent, CHECK_EVERY);
 });

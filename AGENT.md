@@ -1,5 +1,11 @@
 # Local TypeR Studio maintenance
 
+## Local manga text detection
+
+`feat/local-manga-text-detection` replaces Temizle with the offline Comic Text
+Detector in a separate Windows build. See [LOCAL-TEXT-DETECTION.md](LOCAL-TEXT-DETECTION.md)
+for benchmarks, model setup, build instructions, and verification.
+
 ## Text detection channel repair (2026-11-17)
 
 `fix/text-detection-furigana-gaps` branches from `feat/txt-script-sync` and

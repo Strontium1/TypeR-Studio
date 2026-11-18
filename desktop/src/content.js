@@ -32,6 +32,7 @@ const writeState = (state) => {
 };
 
 const seedInfo = () => readJson(path.join(SEED, "content.json"));
+const localTextBuild = () => seedInfo()?.localTextDetection === true;
 const folderOf = (id) => path.join(store(), id);
 const infoOf = (id) => readJson(path.join(folderOf(id), "content.json"));
 
@@ -49,6 +50,11 @@ let active = null;
 // Called once, before the window opens. A newer installer's own copy beats an older download.
 const choose = () => {
   const seed = seedInfo();
+  // Official content updates may use a remote detector. Keep the local build on its bundled content.
+  if (seed?.localTextDetection) {
+    active = { root: SEED, info: seed };
+    return active;
+  }
   const state = readState();
   if (state.id && !state.confirmed && state.tries >= 1) {
     state.refused = [...new Set([...(state.refused || []), state.id])];
@@ -76,6 +82,7 @@ const isDownloaded = () => active.root !== SEED;
 
 // The page came up: this version is good
 const confirm = () => {
+  if (active.info.localTextDetection) return;
   const state = readState();
   if (state.confirmed && !state.tries) return;
   state.confirmed = true;
@@ -108,6 +115,7 @@ const inside = (root, file) => {
 // this app, "failed" when the site couldn't be reached. Two checks at once are the same check.
 let checking = null;
 const update = () => {
+  if (active.info.localTextDetection) return Promise.resolve("none");
   if (!checking) checking = download().finally(() => { checking = null; });
   return checking;
 };
@@ -171,4 +179,4 @@ const download = async () => {
   }
 };
 
-module.exports = { choose, current, isDownloaded, confirm, check, update };
+module.exports = { choose, current, isDownloaded, localTextBuild, confirm, check, update };

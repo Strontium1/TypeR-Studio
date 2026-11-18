@@ -1,22 +1,10 @@
-// Detect Text and Remove Text: the page, without its texts, goes to a text detection model
-// (Temizle, by Safi Çizgi), which answers with where the letters are. That becomes a selection;
-// Remove Text then splits it into its areas, paints those on a plain background (one colour or a
-// smooth shading) back itself and has Generative Fill redraw only those over the art (app.js does
-// the asking and the showing).
-//
-// No key: each install gets its own anonymous token from the service (/v1/device), so each
-// person has their own limit. On for everyone: `typer.web.textmask` in localStorage can hold
-// { on: false } to hide it on a device, and { confidence } (0.05 to 0.95, lower catches more). For
-// tests, { url } sends the pages through a relay instead (scripts/text-mask-proxy.js).
+// Detect Text finds letter pixels locally. Remove Text uses the mask to paint over
+// plain backgrounds or send the selected areas to the chosen Generative Fill provider.
 (function () {
   "use strict";
 
   const STORE = "typer.web.textmask";
-  const STORE_DEVICE = "typer.web.textmask.device";
-  const API = "https://temizle.saficizgi.com";
-  // The service takes up to 15 MB a page
-  const MAX_BYTES = 14.5e6;
-  const DEFAULT_CONFIDENCE = 0.2;
+  const DEFAULT_CONFIDENCE = 0.50;
 
   const load = () => {
     let saved = {};
@@ -25,162 +13,60 @@
     } catch (error) {
       saved = {};
     }
-    const url = typeof saved.url === "string" && /^https?:\/\//.test(saved.url.trim()) ? saved.url.trim().replace(/\/+$/, "") : "";
-    const confidence = Number.isFinite(saved.confidence) ? Math.min(0.95, Math.max(0.05, saved.confidence)) : DEFAULT_CONFIDENCE;
-    return { on: saved.on !== false || Boolean(url), url: url || API, relay: Boolean(url) && url !== API, confidence };
+    const confidence = Number.isFinite(saved.localConfidence)
+      ? Math.min(0.95, Math.max(0.05, saved.localConfidence))
+      : DEFAULT_CONFIDENCE;
+    return { on: saved.on !== false, confidence };
   };
   const enabled = () => load().on;
 
-  /* -------------------------- this install's token -------------------------- */
-
-  const readDevice = () => {
-    try {
-      const saved = JSON.parse(window.localStorage.getItem(STORE_DEVICE));
-      if (saved && typeof saved.install === "string") return saved;
-    } catch (error) {
-      // A new install id, then
-    }
-    return null;
-  };
-  const newInstall = () => (window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) => (c ^ (window.crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16)));
-  // Asked once, then kept until a day before it ends (about a month); asked again when refused
-  let asking = null;
-  const tokenOf = async (renew, signal) => {
-    let device = readDevice();
-    if (!renew && device && device.token && device.expires * 1000 - Date.now() > 864e5) return device.token;
-    if (asking) return asking;
-    asking = (async () => {
-      const install = device ? device.install : newInstall();
-      let response;
-      try {
-        response = await fetch(`${API}/v1/device`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ install_id: install }), signal });
-      } catch (error) {
-        if (error && error.name === "AbortError") throw error;
-        throw new TextMaskError("network", String((error && error.message) || error));
+  let worker = null;
+  let queue = Promise.resolve();
+  const detect = (page, { signal, confidence = load().confidence } = {}) => {
+    const task = queue.then(() => new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason);
+        return;
       }
-      if (!response.ok) await readError(response);
-      const answer = await response.json();
-      if (!answer || typeof answer.token !== "string") throw new TextMaskError("other", "No token came back.");
-      device = { install, token: answer.token, expires: Number(answer.expires_at) || Date.now() / 1000 + 864e3 };
+      const thread = worker ||= new Worker("text-detection-worker.js");
+      const cleanup = () => {
+        signal?.removeEventListener("abort", abort);
+        thread.onmessage = null;
+        thread.onerror = null;
+        thread.onmessageerror = null;
+      };
+      const fail = (error) => {
+        cleanup();
+        thread.terminate();
+        worker = null;
+        reject(error);
+      };
+      const abort = () => fail(signal.reason);
+      thread.onerror = () => fail(new Error("The local detection worker could not start."));
+      thread.onmessageerror = () => fail(new Error("The local detection worker returned an unreadable result."));
+      thread.onmessage = ({ data }) => {
+        if (data.error) {
+          fail(new Error(data.error));
+          return;
+        }
+        if (!(data.mask instanceof ArrayBuffer) || data.mask.byteLength !== page.width * page.height) {
+          fail(new Error("The local detector returned a mask of the wrong size."));
+          return;
+        }
+        cleanup();
+        resolve({ mask: new Uint8Array(data.mask), device: data.device, seconds: data.seconds });
+      };
+      signal?.addEventListener("abort", abort, { once: true });
       try {
-        window.localStorage.setItem(STORE_DEVICE, JSON.stringify(device));
+        // The editor still needs this composite for selection and background separation.
+        const rgba = new Uint8ClampedArray(page.data).buffer;
+        thread.postMessage({ rgba, width: page.width, height: page.height, confidence }, [rgba]);
       } catch (error) {
-        // Kept for this session only
+        fail(error);
       }
-      return device.token;
-    })();
-    try {
-      return await asking;
-    } finally {
-      asking = null;
-    }
-  };
-
-  class TextMaskError extends Error {
-    constructor(kind, detail, retry) {
-      super(detail || kind);
-      this.kind = kind;
-      this.detail = detail || "";
-      this.retry = retry || 0;
-    }
-  }
-
-  const blobOf = (canvas, type, quality) => new Promise((resolve) => canvas.toBlob(resolve, type, quality));
-  // The page as the service takes it: PNG, or JPEG when too heavy, or smaller as a last resort
-  const encode = async (page) => {
-    const canvas = document.createElement("canvas");
-    canvas.width = page.width;
-    canvas.height = page.height;
-    canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(page.data), page.width, page.height), 0, 0);
-    let blob = await blobOf(canvas, "image/png");
-    if (blob && blob.size <= MAX_BYTES) return blob;
-    blob = await blobOf(canvas, "image/jpeg", 0.92);
-    if (blob && blob.size <= MAX_BYTES) return blob;
-    const scale = Math.sqrt(MAX_BYTES / ((blob && blob.size) || MAX_BYTES * 2)) * 0.9;
-    const small = document.createElement("canvas");
-    small.width = Math.max(1, Math.round(page.width * scale));
-    small.height = Math.max(1, Math.round(page.height * scale));
-    const sctx = small.getContext("2d");
-    sctx.imageSmoothingQuality = "high";
-    sctx.drawImage(canvas, 0, 0, small.width, small.height);
-    blob = await blobOf(small, "image/jpeg", 0.9);
-    if (!blob || blob.size > MAX_BYTES) throw new TextMaskError("big");
-    return blob;
-  };
-
-  const readError = async (response) => {
-    let detail = "";
-    try {
-      const text = await response.text();
-      try {
-        const json = JSON.parse(text);
-        detail = typeof json.detail === "string" ? json.detail : Array.isArray(json.detail) ? json.detail.map((one) => one.msg || "").join("; ") : text;
-      } catch (error) {
-        detail = text;
-      }
-    } catch (error) {
-      detail = "";
-    }
-    detail = String(detail || response.statusText || response.status).slice(0, 200);
-    const status = response.status;
-    const retry = Number(response.headers.get("retry-after")) || 0;
-    if (status === 401 || status === 403) throw new TextMaskError("key", detail);
-    if (status === 429 || /rate limit|too many|quota/i.test(detail)) throw new TextMaskError("quota", detail, retry);
-    if (status === 413) throw new TextMaskError("big", detail);
-    throw new TextMaskError("other", detail);
-  };
-
-  // Where the letters are on `page` ({ data: RGBA, width, height }): one byte a pixel over the
-  // page, 1 on a letter. Resolves with { mask, count, seconds }.
-  const detect = async (page, { signal, confidence } = {}) => {
-    const config = load();
-    const blob = await encode(page);
-    const wanted = Number.isFinite(confidence) ? confidence : config.confidence;
-    // A relay adds its own key; the service itself takes this install's token
-    const send = async (renew) => {
-      const form = new FormData();
-      form.append("file", blob, blob.type === "image/png" ? "page.png" : "page.jpg");
-      const headers = config.relay ? {} : { Authorization: `Bearer ${await tokenOf(renew, signal)}` };
-      try {
-        return await fetch(`${config.url}/v1/mask?confidence=${wanted.toFixed(2)}`, { method: "POST", headers, body: form, signal });
-      } catch (error) {
-        if (error && error.name === "AbortError") throw error;
-        throw new TextMaskError("network", String((error && error.message) || error));
-      }
-    };
-    let response;
-    try {
-      response = await send(false);
-    } catch (error) {
-      if (error && error.kind === "network") checkHealth();
-      throw error;
-    }
-    // A token refused (ended, or the service's keys changed): a new one, once
-    if ((response.status === 401 || response.status === 403) && !config.relay) response = await send(true);
-    if (!response.ok) await readError(response);
-    misses = 0;
-    setHealth("up");
-    let bitmap;
-    try {
-      bitmap = await createImageBitmap(await response.blob());
-    } catch (error) {
-      throw new TextMaskError("other", "The mask that came back could not be read.");
-    }
-    // Same size as the page, unless it was sent smaller: drawn back at the page's size
-    const canvas = document.createElement("canvas");
-    canvas.width = page.width;
-    canvas.height = page.height;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    ctx.fillStyle = "#000";
-    ctx.fillRect(0, 0, page.width, page.height);
-    ctx.drawImage(bitmap, 0, 0, page.width, page.height);
-    if (bitmap.close) bitmap.close();
-    const data = ctx.getImageData(0, 0, page.width, page.height).data;
-    const mask = new Uint8Array(page.width * page.height);
-    for (let i = 0; i < mask.length; i++) mask[i] = data[i * 4] >= 128 ? 1 : 0;
-    const count = response.headers.get("x-detections");
-    const seconds = response.headers.get("x-seg-seconds");
-    return { mask, count: count === null ? null : Number(count), seconds: seconds === null ? null : Number(seconds) };
+    }));
+    queue = task.catch(() => {});
+    return task;
   };
 
   /* ------------------------------ the mask's areas ------------------------------ */
@@ -1127,78 +1013,5 @@
     return areas;
   };
 
-  /* ------------------------- whether the service is up ------------------------- */
-
-  // Asked at /health now and then. Taken as down only after several misses in a row, so one
-  // slow answer doesn't hide anything; back up at the first good answer.
-  const MISSES = 3;
-  const HEALTH_TIMEOUT = 10e3;
-  const AGAIN_UP = 5 * 60e3;
-  const AGAIN_MISSED = 15e3;
-  const AGAIN_DOWN = 60e3;
-  let health = "unknown";
-  let misses = 0;
-  let healthTimer = 0;
-  let healthAsking = null;
-  const healthListeners = new Set();
-  const setHealth = (next) => {
-    if (next === health) return;
-    health = next;
-    healthListeners.forEach((listener) => {
-      try {
-        listener(health);
-      } catch (error) {
-        console.warn("TypeR web: text detection status listener failed", error);
-      }
-    });
-  };
-  const askHealth = async () => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), HEALTH_TIMEOUT);
-    try {
-      const response = await fetch(`${load().url}/health`, { cache: "no-store", signal: controller.signal });
-      if (!response.ok) return false;
-      const answer = await response.json().catch(() => null);
-      return Boolean(answer) && answer.status === "ok" && answer.models_loaded !== false;
-    } catch (error) {
-      return false;
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-  const checkHealth = () => {
-    if (healthAsking) return healthAsking;
-    clearTimeout(healthTimer);
-    healthAsking = (async () => {
-      const ok = await askHealth();
-      if (ok) {
-        misses = 0;
-        setHealth("up");
-      } else {
-        misses += 1;
-        if (misses >= MISSES) setHealth("down");
-      }
-      healthTimer = setTimeout(checkHealth, ok ? AGAIN_UP : health === "down" ? AGAIN_DOWN : AGAIN_MISSED);
-    })();
-    return healthAsking.finally(() => {
-      healthAsking = null;
-    });
-  };
-  let watching = false;
-  // Starts the checks (once); `listener` hears each change, "up" or "down"
-  const watch = (listener) => {
-    if (listener) healthListeners.add(listener);
-    if (watching || !enabled()) return;
-    watching = true;
-    checkHealth();
-    // Back online, or back on the page after a long while: asked again at once
-    window.addEventListener("online", () => checkHealth());
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && health !== "up") checkHealth();
-    });
-  };
-  // False only once the service has missed several times in a row
-  const available = () => health !== "down";
-
-  window.TypeRTextMask = { API, load, enabled, available, watch, detect, dilate, bridge, split, textAreas, plainOf, areasOf, TextMaskError };
+  window.TypeRTextMask = { load, enabled, detect, dilate, bridge, split, textAreas, plainOf, areasOf };
 })();

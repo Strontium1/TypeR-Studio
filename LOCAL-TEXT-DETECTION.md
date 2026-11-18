@@ -1,0 +1,47 @@
+# Local manga text detection
+
+1. Establish a local benchmark. Run Comic Text Detector on the saved Chapter 13 page 008 regression composite and pages from other series. Keep manga inputs and generated masks in ignored build output. Record runtime and inspect coverage of main lettering, furigana, text over art, and false selections. Compare the regression against the existing saved Temizle mask.
+2. Pick the mask processing based on the benchmark. Compare a whole-page pass with overlapping crops if small lettering drops out. Keep the mask at page resolution and retain separate letter cores and selection margins. Evaluate changes against both the regression and pages from other series.
+3. Replace the detection transport. Run inference in a worker using local model and runtime files. Route Detect Text, batch review, and batch removal detection through the same backend. Surface initialization failures locally and honor cancellation. Remove Temizle uploads, tokens, and health probes.
+4. Package an isolated Windows build and exercise the real commands with external requests blocked. Check actual masks, review behavior, cancellation, and missing assets. The fill provider is a separate step. LaMa can fill locally once its assets are installed.
+5. Record the verified results, build location, reproduction commands, and remaining limitations.
+
+## Benchmark
+
+The local benchmark used the published Comic Text Detector ONNX weights with OpenCV preprocessing and ONNX Runtime on the CPU. It used the saved Chapter 13 page 008 PSD composite and one raw each from Koi wa Nail ja Kakusenai, Munou Saijo wa Akujo ni Naritai, and Shindou Yuusha to Maid Onee-san. All four comparisons are under `desktop/dist/local-text-benchmark`. The model ran on the whole page at 1024 pixels on the long edge and on overlapping higher-resolution crops. The overlays compare the whole-page threshold of 0.50 with crop thresholds of 0.50 and 0.65. [Model source and release](https://github.com/dmMaze/comic-text-detector)
+
+| Mask on the Chapter 13 regression | Main ink pixels selected | Furigana ink pixels selected |
+| --- | ---: | ---: |
+| Whole page, 0.50 | 14,584 / 14,584 | 730 / 730 |
+| Overlapping crops, 0.50 | 14,584 / 14,584 | 730 / 730 |
+| Saved Temizle response | 14,507 / 14,584 | 617 / 730 |
+
+These counts cover dark pixels in five hand-marked main-text regions and seven furigana regions, before TypeR's gap repair or selection margin. They quantify the regression crop only. The whole-page pass is the default. It covered the printed lettering in the sample and avoided some false selections from cropping, including a belt buckle and a ribbon. The Shindou page still had partial masks on large SFX over artwork and false selections on several motion strokes. The Koi page also had some balloon-edge marks selected. Review is useful before batch removal on pages like these.
+
+## Build and test
+
+Run from `desktop` after installing the repository's npm dependencies.
+
+```powershell
+npm run text-model
+npm run content
+node scripts/test-text-mask-e2e.js
+```
+
+`npm run text-model` downloads and verifies the published weights. Pass `-- path-to-model.onnx` to use a local copy. Builds with the model available include it and the ONNX Runtime files. The model download is a build step. Detect Text and the detection stage of Remove Text read those files locally. They share the same mask pipeline, including the branch's gap repair and selection margin. The worker prefers WebGPU and falls back to WebAssembly on the CPU.
+
+The separate Windows build uses its own profile and bundled content. Its official shell and content updaters are disabled so an upstream update cannot restore the remote detector. The ONNX Runtime license and notices ship with the build. The published model is an ignored local build input. Confirm its redistribution terms before sharing build binaries.
+
+```powershell
+.\node_modules\.bin\electron-builder.cmd --dir --win --x64 --publish never '-c.electronDist=node_modules/electron/dist' '-c.directories.output=dist/local-manga-text-detection' '-c.win.signAndEditExecutable=false'
+node scripts/test-text-mask-e2e.js 'dist/local-manga-text-detection/win-unpacked/TypeR Studio.exe'
+```
+
+The test blocks external requests and exercises Select > Text, batch review, worker cancellation, a missing-model error, and recovery. Pass `--cpu` to exercise single-page detection with hardware acceleration disabled. Plain-background removal runs locally. Artwork removal follows the user's selected fill provider. Local LaMa can fill offline once its assets are present.
+
+## Verification
+
+- The isolated Windows executable passed the offline integration test. The fixture's horizontal and vertical lettering was selected, and the blank area stayed clear. TypeR reported about 1 second for the first WebGPU inference and 0.23 seconds on a later run. These times exclude model initialization.
+- The packaged app selected the lettering on the original 1741 × 2476 Chapter 13 raw in 1.23 seconds of model inference. The current PSD composite was already cleaned and yielded an empty selection. Both were opened from read-only file copies. The raw overlay is `desktop/dist/local-text-benchmark/packaged-008-raw-selection.png`.
+- The source app passed the CPU-only single-page test with networking blocked. Inference on the same fixture took 65 seconds on this machine.
+- All 24 focused tests for gap repair, chapter page handles, and automatic page closing passed.

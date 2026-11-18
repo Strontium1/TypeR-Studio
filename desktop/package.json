@@ -12,6 +12,7 @@
   "main": "src/main.js",
   "scripts": {
     "content": "node scripts/build-content.js",
+    "text-model": "node scripts/text-model.js",
     "start": "npm run content && node scripts/start.js",
     "test": "npm run content && node scripts/test-e2e.js",
     "update-key": "node scripts/generate-update-key.js",
@@ -27,6 +28,7 @@
   "devDependencies": {
     "electron": "45.2.1",
     "electron-builder": "^26.0.12",
+    "onnxruntime-web": "1.30.0",
     "playwright-core": "^1.56.0"
   },
   "build": {

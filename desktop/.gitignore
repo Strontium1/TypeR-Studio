@@ -2,4 +2,5 @@ node_modules/
 dist/
 # Made from the site's files by scripts/build-content.js
 content/
+text-model/
 test-output/
