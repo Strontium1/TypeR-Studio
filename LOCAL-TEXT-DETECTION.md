@@ -45,3 +45,11 @@ The test blocks external requests and exercises Select > Text, batch review, wor
 - The packaged app selected the lettering on the original 1741 × 2476 Chapter 13 raw in 1.23 seconds of model inference. The current PSD composite was already cleaned and yielded an empty selection. Both were opened from read-only file copies. The raw overlay is `desktop/dist/local-text-benchmark/packaged-008-raw-selection.png`.
 - The source app passed the CPU-only single-page test with networking blocked. Inference on the same fixture took 65 seconds on this machine.
 - All 24 focused tests for gap repair, chapter page handles, and automatic page closing passed.
+
+## TypeR 0.1.5 refresh
+
+Rebased `feat/local-manga-text-detection` onto upstream `0c44345`. All 14 local patches reapplied without conflicts. The rebased detector commit is `9203ed1` and the previous tip is available at `backup/local-text-before-rebase-20261118-072713529`.
+
+The refreshed Windows x64 build is under `desktop/dist/local-manga-text-detection-0.1.5/win-unpacked`. The packaged model hash matched the pinned weights. The build passed offline WebGPU detection and batch review, cancellation, missing-model recovery, chapter restart, TXT sync, and synthetic Generative Fill controls. All 64 focused tests passed. Two additional Photoshop Actions tests failed on a missing motion-blur distance in their test fixture. The same failures reproduced using the pre-rebase source and test files.
+
+The packaged CPU-only check was stopped after more than five minutes of inference and remains unverified on 0.1.5.
