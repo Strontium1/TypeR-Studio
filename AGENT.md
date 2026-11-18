@@ -474,3 +474,26 @@ remain enabled. The real user profile and manga files were not modified.
 Installation backup:
 `desktop/dist/local-backups/2026-11-17-before-text-gap-refresh-232458476/typer-studio`.
 No changes were pushed or published.
+
+## TypeR 0.1.6 upstream refresh (2026-11-19)
+
+`main` advanced to `a35fc10` and all five working branches were rebased as a
+stack. The pre-refresh tips are tagged under
+`typeR-before-upstream-20261119-000247367/`. The installed build comes from
+`feat/local-manga-text-detection` at `ffb9791`.
+
+The chapter patches retain lazy restore and writable Save handles alongside
+upstream's same-name page handling and Flow controls. The new panel bundle
+carries the TXT store hook. The Windows x64 regular package is at
+`desktop/dist/upstream-a35fc10-regular/win-unpacked`, with content
+`3f93f89f0a86e535`.
+
+All 64 focused tests passed. The package passed chapter restoration, two-way TXT,
+offline WebGPU text detection, and synthetic Generative Fill controls. The
+installed executable passed the chapter, TXT, and offline text detection suites
+using isolated profiles. An isolated profile with cached official content
+selected the bundled refresh and checked the signed update feed.
+
+The installed executable and archive match the tested package. The official
+update feed is byte-for-byte identical to the prior installation. The rollback
+copy is at `desktop/dist/local-backups/2026-11-19-001525563-before-0.1.6-refresh/typer-studio`.
