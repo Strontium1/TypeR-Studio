@@ -2353,14 +2353,18 @@
     const xmp = xmpWithList(xmpWithList(xmpWithList(xmpWithList(xmpWithList(xmpWithSfx(imageResources.xmpMetadata, sfx), "warps", warpsForSave(doc)), "surfaces", surfacesForSave(doc)), "offsurface", offSurfaceForSave(doc)), "across", acrossForSave(doc)), "letters", lettersForSave(doc));
     if (xmp === undefined) delete imageResources.xmpMetadata;
     else imageResources.xmpMetadata = xmp;
-    const root = Object.assign({}, source, { width: doc.width, height: doc.height, bitsPerChannel: 8, canvas: composite, children, imageResources });
-    if (!root.colorMode) root.colorMode = 3;
+    const colorMode = engine.colorModeOf(doc) || engine.RGB;
+    const root = Object.assign({}, source, { width: doc.width, height: doc.height, colorMode, bitsPerChannel: 8, canvas: composite, children, imageResources });
     // A greyscale file given colour here (a Gradient, a coloured text, a pasted picture…) goes
     // on in RGB, as Photoshop's Image > Mode > RGB Color would: in greyscale it would get only
     // the greys. Its grey profile can't describe RGB: Photoshop takes its own instead.
-    if (root.colorMode === 1 && (nodesHaveColour(children, readPixels) || canvasHasColour(composite, readPixels))) {
-      root.colorMode = 3;
+    if (root.colorMode === engine.GRAYSCALE && (nodesHaveColour(children, readPixels) || canvasHasColour(composite, readPixels))) {
+      root.colorMode = engine.RGB;
+    }
+    if (root.colorMode !== (source.colorMode ?? engine.RGB)) {
       delete imageResources.iccProfile;
+      delete imageResources.transparencyIndex;
+      delete root.filterEffectsMasks;
     }
     // A smart text made here: the PSD it holds, encoded as this one is, joins the files inside
     const smarts = [];
@@ -2382,6 +2386,7 @@
     for (const node of smarts) {
       const { root: inner, options: innerOptions, file, unfiltered } = node.typerSmart;
       delete node.typerSmart;
+      if (inner.imageResources && (inner.colorMode ?? engine.RGB) !== root.colorMode) delete inner.imageResources.iccProfile;
       inner.colorMode = root.colorMode;
       file.data = await encode(inner, innerOptions, null);
       root.linkedFiles = (root.linkedFiles || []).concat(file);

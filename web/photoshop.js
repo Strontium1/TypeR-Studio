@@ -7516,6 +7516,88 @@
 
   /* ============================ documents ============================ */
 
+  const GRAYSCALE = 1;
+  const RGB = 3;
+  const colorModeOf = (doc) => doc.state.colorMode ?? doc.psd?.source?.colorMode ?? RGB;
+
+  const grayValue = (r, g, b) => Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+
+  const grayCanvas = (picture) => {
+    const canvas = asCanvas(picture);
+    if (!canvas.width || !canvas.height) return picture;
+    const ctx = canvas.getContext("2d");
+    let output;
+    let gray;
+    // Bound the pixel buffer even on tall pages, and share already gray pictures with Undo.
+    const rows = Math.max(1, Math.floor(262144 / canvas.width));
+    for (let y = 0; y < canvas.height; y += rows) {
+      const pixels = ctx.getImageData(0, y, canvas.width, Math.min(rows, canvas.height - y));
+      const data = pixels.data;
+      let changed = false;
+      for (let i = 0; i < data.length; i += 4) {
+        if (!data[i + 3] || (data[i] === data[i + 1] && data[i] === data[i + 2])) continue;
+        data[i] = data[i + 1] = data[i + 2] = grayValue(data[i], data[i + 1], data[i + 2]);
+        changed = true;
+      }
+      if (!changed) continue;
+      if (!output) {
+        output = newCanvas(canvas.width, canvas.height);
+        gray = output.getContext("2d");
+        gray.drawImage(canvas, 0, 0);
+      }
+      gray.putImageData(pixels, 0, y);
+    }
+    return output || picture;
+  };
+
+  const grayscaleLayers = (layers) => {
+    const converted = new WeakMap();
+    // Text styles, layer effects and paint use both long and short RGB channel names.
+    const convert = (value) => {
+      if (!value || typeof value !== "object") return value;
+      if (converted.has(value)) return converted.get(value);
+      let next = value;
+      if (typeof value.getContext === "function" || value instanceof ImageBitmap || value instanceof ImageData || value instanceof HTMLImageElement) next = grayCanvas(value);
+      else if (Array.isArray(value)) {
+        const items = value.map(convert);
+        if (items.some((item, index) => item !== value[index])) next = items;
+      } else if (Object.getPrototypeOf(value) === Object.prototype) {
+        const channels = [["red", "green", "blue"], ["r", "g", "b"], ["fr", "fg", "fb"]];
+        const keys = channels.find((names) => names.every((key) => Number.isFinite(value[key])));
+        if (keys) {
+          const [r, g, b] = keys.map((key) => value[key]);
+          if (r !== g || r !== b) {
+            const gray = keys[0] === "fr" ? grayValue(255 * r, 255 * g, 255 * b) / 255 : grayValue(r, g, b);
+            next = Object.assign({}, value, { [keys[0]]: gray, [keys[1]]: gray, [keys[2]]: gray });
+          }
+        } else next = fields(value, Object.keys(value));
+      }
+      converted.set(value, next);
+      return next;
+    };
+    const fields = (value, keys) => {
+      let next = value;
+      for (const key of keys) {
+        const result = convert(value[key]);
+        if (result !== value[key]) {
+          if (next === value) next = Object.assign({}, value);
+          next[key] = result;
+        }
+      }
+      return next;
+    };
+    return layers.map((layer) => {
+      // Masks, paths and embedded documents retain their own data and color space.
+      const next = fields(layer, ["bitmap", "raster", "params", "stroke", "effects"]);
+      const paint = (layer.paint || NONE).map((op) => fields(op, ["color", "spec", "canvas", "source", "pieces"]));
+      const raw = layer.raw && fields(layer.raw, ["canvas", "text", "effects", "vectorFill", "vectorStroke", "adjustment"]);
+      const changes = {};
+      if (paint.some((op, index) => op !== layer.paint[index])) changes.paint = paint;
+      if (raw !== layer.raw) changes.raw = raw;
+      return Object.keys(changes).length ? Object.assign({}, next, changes) : next;
+    });
+  };
+
   let nextId = 100;
   const newId = () => nextId++;
 
@@ -11756,6 +11838,13 @@
   };
 
   const ops = {
+    convertColorMode(mode) {
+      const doc = app.doc;
+      if (!doc || (mode !== GRAYSCALE && mode !== RGB)) return;
+      const layers = mode === GRAYSCALE ? grayscaleLayers(doc.state.layers) : doc.state.layers;
+      if (colorModeOf(doc) === mode && layers.every((layer, index) => layer === doc.state.layers[index])) return;
+      commitState(doc, mode === GRAYSCALE ? "Grayscale" : "RGB Color", { colorMode: mode, layers });
+    },
     // Image > Canvas Size: the page changes around an anchor, 0 to 1 on each side
     resizeCanvas(width, height, ax, ay, fill) {
       const doc = app.doc;
@@ -16842,6 +16931,9 @@
     evalScript,
     drawTextLayer,
     paintDoc,
+    colorModeOf,
+    GRAYSCALE,
+    RGB,
     offCard,
     canvasFits,
     visualOf,

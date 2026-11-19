@@ -20062,6 +20062,10 @@
       { label: "Levels…", keys: "Cmd+L", enabled: hasDoc, action: showLevels },
       // On a mask or the Quick Mask: black and white change places
       { label: "Invert", keys: "Cmd+I", enabled: () => Boolean(maskedTarget() || (app.doc && app.doc.state.quickMask)), action: invertTarget },
+      { label: "Mode", submenu: [
+        { label: "Grayscale", enabled: hasDoc, check: () => hasDoc() && PS.colorModeOf(app.doc) === PS.GRAYSCALE, action: () => ops.convertColorMode(PS.GRAYSCALE) },
+        { label: "RGB Color", enabled: hasDoc, check: () => hasDoc() && PS.colorModeOf(app.doc) === PS.RGB, action: () => ops.convertColorMode(PS.RGB) },
+      ] },
       null,
       { label: "Canvas Size…", keys: "Alt+Cmd+C", enabled: hasDoc, action: askCanvasSize },
       { label: "Image Size…", keys: "Alt+Cmd+I", enabled: hasDoc, action: askImageSize },
