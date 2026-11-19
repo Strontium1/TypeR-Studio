@@ -1,4 +1,4 @@
-// Run after npm run content. Uses the real Image menu and an isolated PSD and profile.
+// Run after npm run content. Pass a packaged executable to test it with an isolated PSD and profile.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -6,6 +6,7 @@ const { _electron } = require("playwright-core");
 
 const desktop = path.resolve(__dirname, "..");
 const work = path.join(desktop, "dist");
+const executable = process.argv[2];
 
 async function main() {
   fs.mkdirSync(work, { recursive: true });
@@ -14,7 +15,7 @@ async function main() {
   delete env.ELECTRON_RUN_AS_NODE;
   let electron;
   try {
-    electron = await _electron.launch({ executablePath: require("electron"), args: [desktop], env });
+    electron = await _electron.launch({ executablePath: executable || require("electron"), args: executable ? [] : [desktop], env });
     const page = await electron.firstWindow();
     page.setDefaultTimeout(10000);
     await page.route("https://**/*", (route) => route.abort());
