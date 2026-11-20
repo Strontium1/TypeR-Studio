@@ -8,6 +8,19 @@ Build content with `npm run content -- --regular-install` for the usual
 installation and profile. Use `npm run content` for the standalone test build.
 See [LOCAL-TEXT-DETECTION.md](LOCAL-TEXT-DETECTION.md) for setup and verification.
 
+## Batch Save: Prepare CLRD
+
+`feat/batch-save-clrd-action` adds **Prepare CLRD** to the Batch Save Action dropdown
+without changing recorded Actions. It requires PSD/PSB and processes detached copies:
+the normal white-backed flatten becomes `Base Image`, with an empty `CLRD` group above it.
+Text detection runs locally on the flattened pixels and applies the standard Detect Text
+margin. The group mask reveals the detected areas without altering `Base Image`. An empty
+detection leaves the group unmasked; a detector failure does the same and reports the page.
+Additional flat formats can be exported in the same batch.
+
+Run `node scripts/test-text-mask-e2e.js` from `desktop` after `npm run content` to check
+the action with synthetic lettering and an isolated profile.
+
 ## Text detection channel repair (2026-11-17)
 
 `fix/text-detection-furigana-gaps` branches from `feat/txt-script-sync` and

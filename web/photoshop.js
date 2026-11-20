@@ -7603,6 +7603,15 @@
 
   const newRaster = (name, fields) => Object.assign({ id: newId(), kind: "raster", name, visible: true, opacity: 1, blend: "normal", bitmap: null, left: 0, top: 0, dx: 0, dy: 0, paint: NONE, group: null }, fields);
 
+  const flattenedBitmap = (doc) => {
+    const canvas = newCanvas(doc.width, doc.height);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, doc.width, doc.height);
+    paintDoc(doc, ctx, { keep: true });
+    return canvas;
+  };
+
   const createDoc = ({ name, path, width, height, resolution, layers, handle, psd, stamp, idml, surfaces, workPath }) => {
     const doc = {
       id: newId(),
@@ -13017,13 +13026,7 @@
     flatten() {
       const doc = app.doc;
       if (!doc) return;
-      const background = newRaster((app.names && app.names.background) || "Background", { isBackground: true });
-      const canvas = newCanvas(doc.width, doc.height);
-      const ctx = canvas.getContext("2d");
-      ctx.fillStyle = "#fff";
-      ctx.fillRect(0, 0, doc.width, doc.height);
-      paintDoc(doc, ctx, { keep: true });
-      background.bitmap = canvas;
+      const background = newRaster((app.names && app.names.background) || "Background", { isBackground: true, bitmap: flattenedBitmap(doc) });
       commitState(doc, "Flatten Image", { layers: [background], activeIds: [background.id] });
     },
     rasterizeText(id) {
@@ -15518,6 +15521,47 @@
       } finally {
         URL.revokeObjectURL(url);
       }
+    },
+    // Batch Save's prepared copy never becomes a tab or shares its source's layers.
+    detachedFlattenedCopy(doc, layerName) {
+      const { name, width, height, resolution } = doc;
+      const layer = newRaster(layerName, { bitmap: flattenedBitmap(doc) });
+      const copy = createDoc({ name, width, height, resolution, path: "batch://" + newId(), layers: [layer] });
+      if (colorModeOf(doc) === GRAYSCALE) copy.state.colorMode = GRAYSCALE;
+      return copy;
+    },
+    // The mask is a page-sized binary selection. Store only its occupied bounds;
+    // the group hides its contents outside those bounds (black default color).
+    addDetachedGroup(doc, name, mask = null) {
+      const group = { id: newId(), kind: "group", name, visible: true, opacity: 1, blend: "pass through", open: true, group: null };
+      if (mask) {
+        const { width, height } = doc;
+        let left = width, top = height, right = 0, bottom = 0;
+        for (let y = 0, i = 0; y < height; y++) {
+          for (let x = 0; x < width; x++, i++) {
+            if (!mask[i]) continue;
+            if (x < left) left = x;
+            if (x >= right) right = x + 1;
+            if (y < top) top = y;
+            bottom = y + 1;
+          }
+        }
+        if (right > left) {
+          const canvas = newCanvas(right - left, bottom - top);
+          const ctx = canvas.getContext("2d");
+          const image = ctx.createImageData(canvas.width, canvas.height);
+          for (let y = top, i = 0; y < bottom; y++) {
+            for (let x = left; x < right; x++, i += 4) {
+              image.data[i] = image.data[i + 1] = image.data[i + 2] = mask[y * width + x] ? 255 : 0;
+              image.data[i + 3] = 255;
+            }
+          }
+          ctx.putImageData(image, 0, 0);
+          group.mask = { canvas, left, top, right, bottom, defaultColor: 0, paint: NONE };
+        }
+      }
+      doc.state.layers.push(group);
+      doc.state.activeIds = [group.id];
     },
     // A file read for Batch Save: a document that no tab shows, let go with dropDetached()
     async readDetached(file, name) {
