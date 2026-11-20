@@ -523,3 +523,19 @@ selected the bundled refresh and checked the signed update feed.
 The installed executable and archive match the tested package. The official
 update feed is byte-for-byte identical to the prior installation. The rollback
 copy is at `desktop/dist/local-backups/2026-11-19-001525563-before-0.1.6-refresh/typer-studio`.
+
+## Live Windows rebuild (2026-11-20)
+
+`origin/main` stayed at `a35fc10` when the `v0.1.6` tag was fetched. All eight
+working branches already descended from that tip; no branch history was rewritten.
+The regular Windows build uses `fix/startup-page-navigation-loop` at `dcb178f`
+(content `045ff14cce31a9f6`), including PSD color modes and Prepare CLRD.
+
+The package is at `desktop/dist/startup-page-navigation-regular/win-unpacked`.
+It passed the restart loop, chapter session, offline detection/Batch Save,
+detached CLRD, and PSD color-mode integration tests. Only the executable and
+`resources/app.asar` differed from the existing installation. They were copied
+and hash-verified; the official updater configuration and real profile were left
+untouched. The installed executable passed the startup-loop regression in an
+isolated profile. The full rollback copy is at
+`desktop/dist/local-backups/2026-11-20-143133606-before-startup-page-navigation/typer-studio`.
