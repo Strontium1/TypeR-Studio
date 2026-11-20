@@ -14665,6 +14665,39 @@
   // While the pages come back: a page TypeR asks for meanwhile waits for them (openFile in
   // photoshop.js)
   let pagesComing = null;
+  // The panel restores its own position. Keep the editor's restored chapter page in front
+  // until the panel acknowledges it, the document changes, or the user takes over.
+  let startupPage = null;
+  let startupAlignTimer = 0;
+  const disarmStartupArbitration = () => {
+    startupPage = null;
+    clearTimeout(startupAlignTimer);
+    startupAlignTimer = 0;
+  };
+  const reconcileStartupPage = (raw) => {
+    if (!startupPage) return { action: "proceed" };
+    if (raw === startupPage || app.doc?.path !== startupPage) {
+      disarmStartupArbitration();
+      return { action: "proceed" };
+    }
+    if (!chapter?.pages.some((page) => pageKey(page) === raw)) return { action: "proceed" };
+    // Coalesce stale requests, and don't call back into the panel while it's asking to open.
+    if (!startupAlignTimer) {
+      startupAlignTimer = setTimeout(() => {
+        startupAlignTimer = 0;
+        if (startupPage && app.doc?.path === startupPage) panelBridge()?.showPage?.(startupPage);
+      }, 0);
+    }
+    return { action: "skip", keep: startupPage };
+  };
+  // Listen in both documents: input in the panel doesn't bubble to the editor.
+  const trustedNavigationInput = (event) => {
+    if (startupPage && event.isTrusted) disarmStartupArbitration();
+  };
+  for (const type of ["pointerdown", "keydown"]) {
+    window.addEventListener(type, trustedNavigationInput, true);
+    ui.frame.addEventListener("load", () => ui.frame.contentDocument?.addEventListener(type, trustedNavigationInput, true));
+  }
   const restoreChapter = async () => {
     const kept = await window.TypeRSession.lastChapter(() => folderStore("readonly", (store) => store.get("chapter")));
     if (!kept || !Array.isArray(kept.pages)) return;
@@ -16712,7 +16745,12 @@
     if (PS.isDirty(doc)) {
       let answer = batch && batch.answer;
       if (!answer) {
-        PS.setActiveDoc(doc);
+        // A script's auto-close asks about a page that is not in front. Activating it just for
+        // the question echoes the temporary page into the panel and persists it as this
+        // session's page (the document listeners in session.js). save() is given the document
+        // explicitly and the dialog already names it, so nothing here needs it selected.
+        // Ordinary Close keeps selecting the page as before.
+        if (!batch || !batch.fromScript) PS.setActiveDoc(doc);
         let all = null;
         answer = await dialog({
           title: doc.name,
@@ -22293,6 +22331,7 @@
       dialog({ title: "TypeR", body: detail.text }).then((answer) => detail.answer(Boolean(answer)));
     } else if (type === "document") {
       const at = pageOf(detail);
+      if (startupPage && detail?.path !== startupPage) disarmStartupArbitration();
       if (at >= 0) {
         chapter.at = at;
         if (window.TypeRSession) window.TypeRSession.chapterPage(chapter.pages[at].file.name);
@@ -22915,6 +22954,7 @@
     // The chapter's pages after them: the documents that are its pages are found again
     pagesComing = documents.catch(() => null).then(restoreChapter).catch((error) => console.warn("TypeR web: the chapter", error)).finally(() => { pagesComing = null; });
     await pagesComing;
+    startupPage = pageOf(app.doc) >= 0 ? app.doc.path : null;
     renderStartRecent();
     registerWorker();
     window.TypeRApp.booted = true;
@@ -23066,6 +23106,11 @@
     startTextBatch,
     openInPhotoshop,
     closeDoc,
+    // A script's auto-close, via openFile(path, true) in photoshop.js: ask to save/discard the
+    // page being closed without selecting it first, so the question cannot change the page the
+    // panel and the session think is in front.
+    closeDocFromScript: (doc) => closeDoc(doc, { fromScript: true }),
+    reconcileStartupPage,
     switchDoc,
     newDocument,
     setTool,

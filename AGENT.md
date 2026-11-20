@@ -21,6 +21,19 @@ Additional flat formats can be exported in the same batch.
 Run `node scripts/test-text-mask-e2e.js` from `desktop` after `npm run content` to check
 the action with synthetic lettering and an isolated profile.
 
+## Startup page navigation loop
+
+The editor and script panel persist their starting pages independently. If the panel
+requests a stale chapter page while a different page with unsaved work is restored,
+Auto close PSD must not take that restored page out of the editor. Also, a script
+auto-close prompt must not activate the old page just to ask about saving: document
+activation drives panel navigation and can start a feedback loop. Ordinary Close
+can still activate the document it is closing.
+
+Run `node scripts/test-startup-page-loop.js` from `desktop` after `npm run content`.
+The regression uses synthetic PSDs and an isolated profile with conflicting saved
+editor and panel positions. Keep using a throwaway profile for startup tests.
+
 ## Text detection channel repair (2026-11-17)
 
 `fix/text-detection-furigana-gaps` branches from `feat/txt-script-sync` and

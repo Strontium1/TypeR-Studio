@@ -7,21 +7,24 @@ const vm = require("node:vm");
 // Run the actual host open and app close handlers. Dialog answers, PSD loading,
 // and saving are simulated; no working documents or files are touched.
 const read = name => fs.readFileSync(path.join(__dirname, "../../web", name), "utf8");
-const between = (source, start, end) => {
-  const at = source.indexOf(start);
-  const stop = source.indexOf(end, at);
+// Locate declarations by their head, not by their exact parameter list: the app's
+// closeDoc signature is free to change without breaking these tests.
+const extract = (source, start, end) => {
+  const at = typeof start === "string" ? source.indexOf(start) : source.search(start);
+  const stop = at < 0 ? -1 : source.indexOf(end, at);
   assert.ok(at >= 0 && stop > at, `source boundaries: ${start}`);
   return source.slice(at, stop).trim().replace(/,$/, "");
 };
-const open = between(read("photoshop.js"), "openFile(path, autoClose = false) {", "// A document already open is read");
-const close = between(read("app.js"), "const closeDoc = async (doc = app.doc, batch = null) => {", "// A picture on the clipboard");
+const open = extract(read("photoshop.js"), /openFile\(path, autoClose\b/, "// A document already open is read");
+const close = extract(read("app.js"), /(?:const\s+closeDoc\s*=\s*(?:async\s*)?|function\s+closeDoc\s*)\(/, "// A picture on the clipboard");
 const setup = () => vm.runInNewContext(`
   const previous = { id: 1, path: 'web-file://01.psd', name: '01.psd' };
   const app = { docs: [previous], doc: previous, files: new Map() };
   const fileSources = new Map();
-  const setDoc = doc => { app.doc = doc; };
+  const focusLog = [];
+  const setDoc = doc => { app.doc = doc; focusLog.push(doc && doc.path); };
   const emit = () => {};
-  let answer = { also: true }, saveOK = true, saves = 0, questions = 0;
+  let answer = { also: true }, saveOK = true, saves = 0, questions = 0, dialogOptions = null;
   const PS = { isDirty: doc => !!doc.dirty, setActiveDoc: setDoc };
   const ui = { editor: { hidden: true } };
   const settleTransform = () => true;
@@ -29,7 +32,7 @@ const setup = () => vm.runInNewContext(`
   const working = () => {};
   const T = text => text;
   const fill = text => text;
-  const dialog = async () => { questions++; return answer; };
+  const dialog = async (options) => { questions++; dialogOptions = options; return answer; };
   const save = async () => { saves++; return saveOK; };
   const ops = {
     closeDoc(doc) {
@@ -43,10 +46,16 @@ const setup = () => vm.runInNewContext(`
     }
   };
   ${close}
-  const window = { TypeRApp: { closeDoc, chapterHandle: path => fileSources.get(path) } };
+  // The app exports TypeRApp.closeDocFromScript as a call to closeDoc with
+  // { fromScript: true }; keep the harness faithful to that real branch.
+  const closeDocFromScript = (doc = app.doc) => closeDoc(doc, { fromScript: true });
+  const window = { TypeRApp: {
+    closeDoc, closeDocFromScript, chapterHandle: path => fileSources.get(path)
+  } };
   const host = { ${open} };
-  ({app, previous, host, window, savingDocs, fileSources,
+  ({app, previous, host, window, savingDocs, fileSources, focusLog,
     answer: value => { answer = value; }, saveOK: value => { saveOK = value; },
+    dialogOptions: () => dialogOptions,
     counts: () => ({ saves, questions }) });
 `, { console });
 
@@ -80,6 +89,61 @@ for (const choice of ["save", "discard", "cancel", "save failure"]) {
     assert.equal(run.counts().saves, ["save", "save failure"].includes(choice) ? 1 : 0);
   });
 }
+
+// A script has already brought the destination to the front and the old page is
+// dirty. Everything below exercises the explicit script-driven close in that
+// state, watching every setDoc so a flicker back to the old page is visible.
+const dirtyWithDestinationInFront = () => {
+  const run = setup();
+  const destination = { id: 2, path: "web-file://02.psd", name: "02.psd" };
+  run.app.docs.push(destination);
+  run.app.doc = destination;
+  run.previous.dirty = true;
+  run.focusFrom = run.focusLog.length;
+  return { run, destination };
+};
+
+for (const choice of ["save", "discard", "cancel", "save failure"]) {
+  test(`script-driven dirty auto-close (${choice}) keeps the destination in front`, async () => {
+    const { run, destination } = dirtyWithDestinationInFront();
+    run.answer(choice === "cancel" ? null : { also: choice === "discard" });
+    run.saveOK(choice !== "save failure");
+    await run.window.TypeRApp.closeDocFromScript(run.previous);
+    // The old page must never take the front, not even for the question.
+    const focusChanges = run.focusLog.slice(run.focusFrom);
+    assert.equal(focusChanges.length, 0, `script-driven close must not activate the previous page: ${focusChanges.join(", ")}`);
+    assert.equal(run.app.doc, destination);
+    assert.equal(run.app.docs.includes(run.previous), ["cancel", "save failure"].includes(choice));
+    assert.equal(run.counts().questions, 1);
+    assert.equal(run.counts().saves, ["save", "save failure"].includes(choice) ? 1 : 0);
+    // Still the same named prompt as an ordinary close.
+    const asked = run.dialogOptions();
+    assert.equal(asked.title, run.previous.name);
+    assert.equal(asked.ok, "Save");
+    assert.equal(asked.also, "Don't save");
+  });
+}
+
+test("user-initiated close still activates the dirty page for its prompt", async () => {
+  const { run, destination } = dirtyWithDestinationInFront();
+  await run.window.TypeRApp.closeDoc(run.previous);
+  assert.ok(run.focusLog.slice(run.focusFrom).includes(run.previous.path));
+  assert.equal(run.app.doc, destination);
+});
+
+// Regression for the host side: a script-driven auto-close must go through the
+// non-focusing close so the destination holds the front for the whole operation.
+test("script-driven auto-close through openFile keeps the destination in front", async () => {
+  const run = setup();
+  run.previous.dirty = true;
+  run.app.files.set("web-file://02.psd", {});
+  run.answer({ also: true }); // Don't save
+  assert.equal(JSON.parse(await run.host.openFile("web-file://02.psd", true)).ok, true);
+  assert.equal(run.app.doc.path, "web-file://02.psd");
+  assert.equal(run.app.docs.includes(run.previous), false);
+  const flickers = run.focusLog.filter(active => active === run.previous.path);
+  assert.equal(flickers.length, 0, "the previous page must never take the front during a script-driven close");
+});
 
 test("failed destination open and reopening the same page keep the previous page", async () => {
   const run = setup();

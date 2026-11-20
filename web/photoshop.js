@@ -16705,19 +16705,34 @@
       }
       return "none";
     },
-    openFile(path, autoClose = false) {
+    openFile(path, autoClose = false, fromPanel = false) {
       const raw = String(path);
-      const pages = window.TypeRApp && window.TypeRApp.pagesComing && window.TypeRApp.pagesComing();
-      if (pages) return pages.then(() => host.openFile(raw, autoClose));
+      const name = raw.split(/[\\/]/).pop();
+      const fail = (error) => JSON.stringify({ ok: false, path: raw, error: String((error && error.message) || error) });
+      const api = window.TypeRApp;
+      const pages = api && api.pagesComing && api.pagesComing();
+      if (pages) return pages.then(() => host.openFile(raw, autoClose, fromPanel));
+      // Restore any unsaved document before reading a chapter page from disk.
+      const restoring = window.TypeRSession && window.TypeRSession.restoring();
+      if (restoring) return restoring.catch(() => null).then(() => host.openFile(raw, autoClose, fromPanel));
+      // Only the bridge's panel requests carry the stale startup position: an editor command or a
+      // direct evalScript call is intentional and must never be arbitrated away. A skip answers
+      // with the document that really stayed in front, actual path and key, so the panel aligns.
+      if (fromPanel) {
+        const verdict = api && typeof api.reconcileStartupPage === "function" && api.reconcileStartupPage(raw);
+        if (verdict && verdict.action === "skip") {
+          return JSON.stringify({ ok: true, path: verdict.keep, documentKey: "web:" + app.doc.id });
+        }
+      }
       const previous = app.doc;
       const known = app.docs.find((doc) => doc.path === raw);
       const done = async (doc) => {
-        // Script-driven page changes use this host call, not the app's pager.
-        // Close through the app so pending saves and unsaved changes are respected.
+        // Script-driven page changes use this host call, not the app's pager. Close through the
+        // app so pending saves and unsaved changes are respected.
         if (autoClose && previous && previous !== doc && app.docs.includes(previous)) {
-          await window.TypeRApp.closeDoc(previous);
-          // A save/discard question activates the old page, even when cancelled.
-          if ((app.doc === previous || !app.docs.includes(previous)) && app.docs.includes(doc)) setDoc(doc);
+          // The script-aware close never pulls the old page into front for its save question, so
+          // the new page stays selected: no compensating setDoc, nothing stale to reactivate.
+          await api?.closeDocFromScript?.(previous);
         }
         return JSON.stringify({ ok: true, path: raw, documentKey: "web:" + doc.id });
       };
@@ -16725,12 +16740,7 @@
         setDoc(known);
         return done(known);
       }
-      const name = raw.split(/[\\/]/).pop();
-      const fail = (error) => JSON.stringify({ ok: false, path: raw, error: String((error && error.message) || error) });
-      // Restore any unsaved document before reading a chapter page from disk.
-      const restoring = window.TypeRSession && window.TypeRSession.restoring();
-      if (restoring) return restoring.catch(() => null).then(() => host.openFile(raw, autoClose));
-      const source = window.TypeRApp?.chapterHandle?.(raw);
+      const source = api?.chapterHandle?.(raw);
       if (source) return source.getFile().then((file) => ops.openBlob(file, name, raw, source)).then(done, fail);
       const file = app.files.get(raw);
       if (file) return ops.openBlob(file, name, raw).then(done, fail);
@@ -16930,8 +16940,9 @@
   // A smart paste doesn't hold clicks back: the panel queues the ones made meanwhile
   const SMART_PASTE_CALL = /^\s*(smartPasteCapture|smartPasteMeasure|smartPasteCommit|restoreHistoryState)\s*\(/;
 
-  // ExtendScript's evalScript: the panel sends a line of JavaScript
-  const evalScript = (script, callback) => {
+  // ExtendScript's evalScript: the panel sends a line of JavaScript. `fromPanel` is set by the
+  // bridge for the panel's own calls; direct editor/test calls leave it unset.
+  const evalScript = (script, callback, fromPanel) => {
     const source = String(script);
     const quiet = QUIET_CALL.test(source) || SMART_PASTE_CALL.test(source);
     if (!quiet) {
@@ -16940,8 +16951,15 @@
     }
     let result;
     try {
+      // Only a panel page request needs the marked call; other scripts keep the real host (and
+      // its `this`), so the override cannot change what they do.
+      let scope = host;
+      if (fromPanel && /^\s*openFile\s*\(/.test(source)) {
+        scope = Object.create(host);
+        scope.openFile = (path, autoClose = false) => host.openFile(path, autoClose, true);
+      }
       // eslint-disable-next-line no-new-func
-      result = new Function("host", "with (host) { return (" + source + "\n); }")(host);
+      result = new Function("host", "with (host) { return (" + source + "\n); }")(scope);
     } catch (error) {
       if (!(error instanceof ReferenceError)) console.warn("TypeR demo:", error, source.slice(0, 120));
       result = "";
