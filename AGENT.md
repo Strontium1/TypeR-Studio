@@ -93,8 +93,7 @@ There are **3 cached remote-tracking branches**: `origin/main`,
 `origin/feat/whats-new-highlights`, and `origin/text-masking-and-stuff`.
 `origin/HEAD -> origin/main` is a symbolic reference, not another branch.
 These are the locally cached references, not a fresh inventory from GitHub.
-Recheck with `git branch -vv` and `git branch -r`; backup branches created later
-will increase the count.
+Recheck with `git branch -vv` and `git branch -r`.
 
 ## Local fixes to retain
 
@@ -247,16 +246,11 @@ If there are uncommitted changes, inspect them and preserve them in an appropria
 commit or explicitly managed stash before continuing. Never discard them.
 
 ```powershell
-git switch fix/chapter-page-save-handles
-if ($LASTEXITCODE -ne 0) { throw 'Branch switch failed' }
-$backupBranch = 'backup/page-fixes-' + (Get-Date -Format 'yyyyMMdd-HHmmssfff')
-git branch $backupBranch
-if ($LASTEXITCODE -ne 0) { throw 'Backup branch failed' }
 git fetch --prune origin
 if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
 git log --oneline HEAD..origin/main
 git log --oneline origin/main..HEAD
-git rebase origin/main
+git rebase --no-update-refs origin/main
 if ($LASTEXITCODE -ne 0) { throw 'Resolve or abort the rebase before proceeding' }
 ```
 
@@ -403,8 +397,7 @@ the working tree clean after authorized changes are committed.
 ## Upstream refresh on 2026-11-15
 
 Rebased `fix/chapter-page-save-handles` onto upstream `c18f184` (42 new upstream
-commits since `407a97e`). The original local branch is preserved at
-`backup/page-fixes-20261115-231350451`.
+commits since `407a97e`).
 Two conflicts in `web/app.js` were resolved by keeping upstream's raw/PSD page
 deduplication together with local writable-handle registration and lazy chapter
 restoration. All four local behavior fixes remain. The auto-close test extraction
@@ -458,8 +451,7 @@ refresh entry for its final state.
 Fetched `origin` again and rebased `feat/txt-script-sync` onto `43de3d1`, with no
 conflicts. This includes upstream's fixed-box last-line visibility and updated
 Sharp/Faux Bold/stroke/black-text-opacity rendering. All ten local commits were
-retained; two-way TXT sync is now `aae6f69`. Pre-rebase branch:
-`backup/txt-two-way-before-rebase-20261117-210826915`.
+retained; two-way TXT sync is now `aae6f69`.
 
 The 18 page-handle/auto-close tests, syntax checks, and diff checks passed after
 rebasing. The rebuilt Windows package passed the full TXT sync and chapter
@@ -481,8 +473,7 @@ At the user's request, fetched upstream and rebased
 `fix/text-detection-furigana-gaps` onto `origin/main`. Upstream remained at
 `43de3d1`, so the branch was already up to date and no commits changed. The
 algorithm remains `b609ca4`; all earlier page/session, Generative Fill, and
-two-way TXT sync changes remain. Pre-rebase branch:
-`backup/text-detection-before-rebase-20261117-232221467`.
+two-way TXT sync changes remain.
 
 Rebuilt Windows x64 at
 `desktop/dist/text-detection-furigana-gaps-refreshed/win-unpacked`.

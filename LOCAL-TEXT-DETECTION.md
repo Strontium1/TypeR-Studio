@@ -50,7 +50,7 @@ The test blocks external requests and exercises Select > Text, batch review, wor
 
 ## TypeR 0.1.5 refresh
 
-Rebased `feat/local-manga-text-detection` onto upstream `0c44345`. All 14 local patches reapplied without conflicts. The rebased detector commit is `9203ed1` and the previous tip is available at `backup/local-text-before-rebase-20261118-072713529`.
+Rebased `feat/local-manga-text-detection` onto upstream `0c44345`. All 14 local patches reapplied without conflicts. The rebased detector commit is `9203ed1`.
 
 The refreshed Windows x64 build is under `desktop/dist/local-manga-text-detection-0.1.5/win-unpacked`. The packaged model hash matched the pinned weights. The build passed offline WebGPU detection and batch review, cancellation, missing-model recovery, chapter restart, TXT sync, and synthetic Generative Fill controls. All 64 focused tests passed. Two additional Photoshop Actions tests failed on a missing motion-blur distance in their test fixture. The same failures reproduced using the pre-rebase source and test files.
 
