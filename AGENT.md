@@ -530,3 +530,18 @@ and hash-verified; the official updater configuration and real profile were left
 untouched. The installed executable passed the startup-loop regression in an
 isolated profile. The full rollback copy is at
 `desktop/dist/local-backups/2026-11-20-143133606-before-startup-page-navigation/typer-studio`.
+
+## TypeR 0.1.7 upstream refresh (2026-11-22)
+
+Rebased only `fix/startup-page-navigation-loop` onto `origin/main` at `0de8ba3`.
+All 22 local patches reapplied unchanged; the other local branches were not moved.
+The regular Windows x64 package is at
+`desktop/dist/upstream-v0.1.7-regular/win-unpacked` (content `baae4a94c648754d`).
+
+All 70 focused tests passed. The package passed the startup-loop, chapter
+session, two-way TXT, PSD color mode, detached CLRD, offline text detection and
+Batch Save, and synthetic Generative Fill controls checks. The installed
+executable and `resources/app.asar` match the package; the installed executable
+also passed the startup-loop check in an isolated profile. The official update
+feed and real profile were left untouched. The prior installation is at
+`desktop/dist/local-backups/2026-11-22-105211804-before-v0.1.7-refresh/typer-studio`.
