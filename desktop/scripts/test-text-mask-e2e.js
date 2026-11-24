@@ -117,6 +117,34 @@ async function main() {
     await detect();
     await check();
     console.log("ok Select > Text with local inference");
+    // Optional private regression fixture: Joou Heika, chapter 16, raw page 026.
+    if (process.env.TYPER_TEST_JOOU_026) {
+      const bytes = fs.readFileSync(process.env.TYPER_TEST_JOOU_026).toString("base64");
+      const counts = await page.evaluate(async encoded => {
+        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))]));
+        const { width, height } = bitmap;
+        if (width !== 1740 || height !== 2476) throw Error("Expected the original 1740 x 2476 page 026");
+        const ctx = new OffscreenCanvas(width, height).getContext("2d");
+        ctx.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        const { mask } = await TypeRTextMask.detect(ctx.getImageData(0, 0, width, height));
+        // Hand-marked dialogue runs, in 1024-long-edge coordinates.
+        const boxes = [[580,285,665,485], [240,536,317,736], [130,670,228,878], [476,705,615,927]];
+        const hits = boxes.map(() => 0);
+        let outside = 0;
+        for (let i = 0; i < mask.length; i++) {
+          if (!mask[i]) continue;
+          const x = i % width * 1024 / height, y = Math.floor(i / width) * 1024 / height;
+          const k = boxes.findIndex(([l,t,r,b]) => x >= l && x < r && y >= t && y < b);
+          if (k < 0) outside++; else hits[k]++;
+        }
+        return { hits, outside };
+      }, bytes);
+      const baseline = [19351, 21942, 26752, 37917];
+      assert(counts.hits.every((n, i) => n >= baseline[i] * 0.99), JSON.stringify(counts));
+      assert(counts.outside < 100, JSON.stringify(counts));
+      console.log("ok page 026 dialogue and art", counts);
+    }
     if (cpuOnly) {
       assert.equal(device, "CPU");
       assert.deepEqual(errors, []);

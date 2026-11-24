@@ -20,6 +20,14 @@ These counts cover dark pixels in five hand-marked main-text regions and seven f
 
 ## Build and test
 
+### Text-line validation
+
+The worker now reads the `det` text-line map alongside `seg` in one inference. It keeps segmentation near confident line centers, with a margin proportional to the line thickness for furigana. Substantial connected lettering can also support a selection when the line map misses stylized SFX. Neither check writes new selection pixels. Small isolated lettering with no line support can still be missed; a large art detail can still pass the fallback.
+
+On Joou Heika chapter 16 raw page 026, the WebGPU worker at 0.50 kept all 105,962 previously selected pixels inside four marked dialogue regions. Outside them it went from 6,856 pixels across 46 connected components to none. Counts are at page resolution before gap repair and selection margins. The Munou comparison mask was unchanged. On the Chapter 13 regression, the only change was 71 pixels on a balloon edge. On Koi the large sound effects remained selected while small balloon-edge detections were suppressed. Before/after overlays are under `desktop/dist/local-text-benchmark`.
+
+Set `TYPER_TEST_JOOU_026` to the path of the private original PNG to include this page in `test-text-mask-e2e.js`. The test checks all four dialogue regions separately and counts false selections on the rest of the page.
+
 Run from `desktop` after installing the repository's npm dependencies.
 
 ```powershell

@@ -38,16 +38,16 @@ async function load() {
       try {
         let result;
         try {
-          result = await session.run({ images: input }, ["seg"]);
+          result = await session.run({ images: input }, ["seg", "det"]);
         } catch (error) {
           if (device === "CPU") throw error;
           console.warn("TypeR: retrying local text detection on the CPU", error);
           await session.release().catch(() => {});
           session = await cpu();
           device = "CPU";
-          result = await session.run({ images: input }, ["seg"]);
+          result = await session.run({ images: input }, ["seg", "det"]);
         }
-        return { seg: result.seg, device };
+        return { seg: result.seg, det: result.det, device };
       } finally {
         input.dispose();
       }
@@ -77,6 +77,64 @@ function modelInput(canvas, source, { x, y, width, height }) {
     }
   }
   return { rgb, columns, rows };
+}
+
+// The first plane of `det` scores the centers of text lines. Use their local
+// thickness to allow for full-size glyphs, punctuation and parallel ruby.
+// Only clear unsupported segmentation: the support window is never selected.
+function validateLines(values, lines, columns, rows) {
+  const seen = new Uint8Array(SIZE * rows);
+  const queue = new Int32Array(columns * rows);
+  const stride = SIZE + 1;
+  const support = new Int32Array(stride * (rows + 1));
+  function collect(map, threshold, accept) {
+    seen.fill(0);
+    for (let y = 0; y < rows; y++) for (let x = 0; x < columns; x++) {
+      const start = y * SIZE + x;
+      if (seen[start] || map[start] < threshold) continue;
+      let tail = 1, left = x, right = x, top = y, bottom = y, peak = 0;
+      queue[0] = start;
+      seen[start] = 1;
+      const visit = i => {
+        if (!seen[i] && map[i] >= threshold) { seen[i] = 1; queue[tail++] = i; }
+      };
+      for (let head = 0; head < tail; head++) {
+        const i = queue[head], col = i % SIZE, row = (i - col) / SIZE;
+        left = Math.min(left, col); right = Math.max(right, col);
+        top = Math.min(top, row); bottom = Math.max(bottom, row);
+        peak = Math.max(peak, map[i]);
+        if (col > 0) visit(i - 1);
+        if (col + 1 < columns) visit(i + 1);
+        if (row > 0) visit(i - SIZE);
+        if (row + 1 < rows) visit(i + SIZE);
+      }
+      const pad = accept(tail, right - left + 1, bottom - top + 1, peak);
+      if (!pad) continue;
+      // Difference array: expand around the actual line, even for slanted SFX.
+      for (let j = 0; j < tail; j++) {
+        const col = queue[j] % SIZE, row = (queue[j] - col) / SIZE;
+        const l = Math.max(0, col - pad), r = Math.min(columns, col + pad + 1);
+        const t = Math.max(0, row - pad) * stride, b = Math.min(rows, row + pad + 1) * stride;
+        support[t + l]++; support[t + r]--; support[b + l]--; support[b + r]++;
+      }
+    }
+  }
+  collect(lines, 0.35, (count, w, h, peak) => count >= 4 && peak >= 0.65 &&
+    Math.max(3, Math.ceil(2.5 * count / Math.max(w, h))));
+  // Display lettering can be too stylized for the line head. Retain a substantial
+  // connected glyph and nearby marks, but not thin motion lines or tiny specks.
+  // All measurements are on the fixed model grid, not document pixels.
+  collect(values, 0.5, (count, w, h, peak) => count >= 600 && peak >= 0.9 &&
+    count / Math.max(w, h) >= 9 && Math.min(32, Math.ceil(Math.min(w, h) * 0.6)));
+  for (let y = 0; y < rows; y++) {
+    let sum = 0;
+    for (let x = 0; x < columns; x++) {
+      const i = y * stride + x;
+      sum += support[i];
+      support[i] = sum + (y ? support[i - stride] : 0);
+      if (!support[i]) values[y * SIZE + x] = 0;
+    }
+  }
 }
 
 // Undo the letterboxing and threshold the bilinearly resampled segmentation.
@@ -117,11 +175,13 @@ self.onmessage = async ({ data: { rgba, width, height, confidence } }) => {
       const mask = new Uint8Array(width * height);
       const region = { x: 0, y: 0, width, height };
       const { rgb, columns, rows } = modelInput(canvas, source, region);
-      const { seg, device } = await segment(rgb);
+      const { seg, det, device } = await segment(rgb);
       try {
+        validateLines(seg.data, det.data, columns, rows);
         addMask(mask, width, region, seg.data, columns, rows, confidence);
       } finally {
         seg.dispose();
+        det.dispose();
       }
       self.postMessage({ mask: mask.buffer, device, seconds: (performance.now() - start) / 1000 }, [mask.buffer]);
     } finally {
