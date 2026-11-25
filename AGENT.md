@@ -497,3 +497,21 @@ selected the bundled refresh and checked the signed update feed.
 The installed executable and archive match the tested package. The official
 update feed is byte-for-byte identical to the prior installation. The rollback
 copy is at `desktop/dist/local-backups/2026-11-19-001525563-before-0.1.6-refresh/typer-studio`.
+
+## Regular installation refresh (2026-11-25)
+
+Rebased all 18 commits of `feat/local-manga-text-detection` onto `898d0f3`.
+The previous tip is `backup/local-text-before-898d0f3`. The only conflict was
+in `web/panel/modern.index.js`: the upstream provider still had the same store
+interface, so the existing one-line TXT sync hook was reapplied there.
+
+Installed the Windows x64 regular build from source tip `e7d98a2`, content
+`e2222da343629543`, under the usual install path. Build directory:
+`desktop/dist/upstream-898d0f3-regular/win-unpacked`. Rollback directory:
+`desktop/dist/local-backups/20261125-165255685-before-898d0f3/typer-studio`.
+The installed executable and app archive matched the tested package by SHA-256;
+the official updater configuration matched the backup. All 64 focused tests
+passed. Both the package and installed executable passed two-way TXT sync,
+chapter restore and original-file saving, and offline WebGPU detection and batch
+review using isolated profiles. The package also passed synthetic Generative
+Fill controls tests.
