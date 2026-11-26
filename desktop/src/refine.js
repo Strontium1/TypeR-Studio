@@ -1,0 +1,109 @@
+// Keep review authority in the desktop process. A card identifies a tab binding,
+// never a directory to read, a thread to resume, or an arbitrary edit to record.
+const { mapPassage, validateReplacement } = require("./refine-passage");
+const { readInstructions, reviewPassage, recordAcceptance } = require("./refine-review");
+
+function createRefine(chapterChats, services = {}) {
+  const cards = new Map();
+  const activeThreads = new Set();
+  const review = services.review || reviewPassage;
+  const record = services.record || recordAcceptance;
+  const obsolete = () => new Error("The chapter, selection, or review instructions changed. Run Refine again.");
+
+  function discard(card) {
+    card.controller?.abort();
+    cards.delete(card.id);
+  }
+
+  async function binding(request) {
+    const link = await chapterChats("status", request);
+    if (!link || link.threadId !== request.expectedThread) throw obsolete();
+    return link;
+  }
+
+  function matches(card, request) {
+    return card.text === request.text && card.start === request.start && card.end === request.end;
+  }
+
+  async function run(action, request, progress = () => {}) {
+    const { profile, tab, source, expectedThread, reviewId: id } = request;
+    if (typeof id !== "string" || !/^[a-z0-9-]{1,80}$/i.test(id)) throw new Error("Invalid Refine card.");
+    const owner = JSON.stringify([profile, tab, source, expectedThread]);
+    let card = cards.get(id);
+    if (card && card.owner !== owner) throw obsolete();
+    if (action === "cancel") {
+      if (card && !card.recording) discard(card);
+      return true;
+    }
+    if (action === "applied") {
+      if (!card?.validated || request.candidate !== card.result.candidate) throw obsolete();
+      if (!card.recording) {
+        card.recording = record({
+          ...card.link, passage: card.passage, result: card.result, reviewId: id,
+        }).then(() => { cards.delete(id); return true; }).finally(() => { card.recording = null; });
+      }
+      return card.recording;
+    }
+    if (action === "validate") {
+      if (!card?.result?.approved || card.controller || card.validating || card.validated ||
+          request.candidate !== card.result.candidate || !matches(card, request)) throw obsolete();
+      card.validating = true;
+      try {
+        const link = await binding(request);
+        const rules = await readInstructions(link.root, link.directory);
+        if (link.root !== card.link.root || JSON.stringify(rules) !== card.rules) throw obsolete();
+        // The source files can be edited independently while the card is open.
+        const current = await mapPassage({ ...card.input, directory: link.directory });
+        if (JSON.stringify(current) !== JSON.stringify(card.passage) || cards.get(id) !== card) throw obsolete();
+        validateReplacement(current, card.result.candidate);
+        card.validated = true;
+        return true;
+      } finally { card.validating = false; }
+    }
+    if (action !== "review") throw new Error("Unknown Refine action.");
+    if (card && (card.controller || card.validating || card.validated || !matches(card, request))) throw obsolete();
+    if (!card && request.question) throw obsolete();
+    if (activeThreads.has(expectedThread)) throw new Error("Another review is running in this chapter. Wait for it to finish.");
+    if (!card) {
+      card = { id, owner, text: request.text, start: request.start, end: request.end };
+      cards.set(id, card);
+    }
+    const controller = new AbortController();
+    card.controller = controller;
+    activeThreads.add(expectedThread);
+    const previous = card.result;
+    card.result = null;
+    const currentCard = () => {
+      if (controller.signal.aborted || cards.get(id) !== card) throw new Error("Review dismissed.");
+    };
+    try {
+      const link = await binding(request);
+      currentCard();
+      card.input = { text: request.text, start: request.start, end: request.end,
+        sourceName: request.sourceName, baseline: request.baseline };
+      const passage = await mapPassage({ ...card.input, directory: link.directory });
+      if (previous && JSON.stringify(passage) !== JSON.stringify(card.passage)) throw obsolete();
+      const instructions = await readInstructions(link.root, link.directory);
+      currentCard();
+      const result = await review({ ...link, passage, instructions, previous, question: request.question || "",
+        signal: controller.signal, onProgress: message => { if (!controller.signal.aborted) progress({ reviewId: id, message }); } });
+      currentCard();
+      const latest = await binding(request);
+      currentCard();
+      if (link.root !== latest.root) throw obsolete();
+      if (result.approved) validateReplacement(passage, result.candidate);
+      card.link = link;
+      card.rules = JSON.stringify(instructions);
+      card.passage = passage;
+      card.result = result;
+      return { candidate: result.candidate, approved: result.approved, summary: result.summary,
+        reviewers: result.reviewers, missing: result.missing };
+    } finally {
+      card.controller = null;
+      activeThreads.delete(expectedThread);
+    }
+  }
+  return { run, close() { for (const card of cards.values()) discard(card); } };
+}
+
+module.exports = { createRefine };

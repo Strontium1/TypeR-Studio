@@ -9,6 +9,8 @@ const localAI = require("./local-ai");
 const discord = require("./discord");
 const { createFirefly } = require("./firefly");
 const { createWindowsFontFiles } = require("./windows-font-files");
+const { createChapterChats } = require("./chapter-chats");
+const { createRefine } = require("./refine");
 
 const SCHEME = "typer";
 const HOST = "app";
@@ -406,6 +408,7 @@ const createWindow = () => {
     }, FAREWELL_WAIT);
   });
   win.on("closed", () => {
+    refine.close();
     firefly.close();
     win = null;
     pageAlive = false;
@@ -413,6 +416,7 @@ const createWindow = () => {
   });
 
   const { webContents: page } = win;
+  page.on("did-navigate", () => refine.close());
   page.setWindowOpenHandler(({ url }) => {
     openOutside(url);
     return { action: "deny" };
@@ -436,6 +440,7 @@ const createWindow = () => {
   });
   page.on("context-menu", (event, params) => fieldMenu(params));
   page.on("render-process-gone", (event, details) => {
+    refine.close();
     if (details.reason === "clean-exit" || !win) return;
     // Pages kept by the session come back with the reload. If it goes down again right away, a
     // reload could go on forever, on pages too heavy for this computer: that's the user's call.
@@ -691,6 +696,22 @@ ipcMain.handle("photoshop-settings", () => findPhotoshopSettings().catch((error)
 // model the app knows; downloads and fills can be stopped by the id the page gave them.
 const fromPage = (event) => Boolean(win) && event.sender === win.webContents;
 const fromEditor = (event) => fromPage(event) && event.senderFrame === win.webContents.mainFrame && event.senderFrame.url.startsWith(START_URL);
+const chapterChats = createChapterChats(app.getPath("userData"), async (title = "Choose the script's chapter folder", defaultPath) => {
+  const result = await dialog.showOpenDialog(win, { title, defaultPath, properties: ["openDirectory"] });
+  return result.canceled ? null : result.filePaths[0];
+});
+const refine = createRefine(chapterChats);
+ipcMain.handle("chapter-refine", (event, action, request) => {
+  if (!fromEditor(event)) throw new Error("Refine is available in the TypeR editor.");
+  return refine.run(action, request, progress => {
+    if (!event.sender.isDestroyed()) event.sender.send("refine-progress", progress);
+  });
+});
+app.on("before-quit", () => refine.close());
+ipcMain.handle("chapter-chat", (event, action, request, scriptPath) => {
+  if (!fromEditor(event)) throw new Error("Chapter chats are available in the TypeR editor.");
+  return chapterChats(action, request, knownPaths.has(scriptPath) ? scriptPath : null);
+});
 const firefly = createFirefly({
   parent: () => win,
   changed: (state) => { if (win && !win.isDestroyed()) win.webContents.send("firefly-state", state); },
@@ -824,15 +845,16 @@ const noteWhere = (details) => {
   if (!whereAsked || !details || !details.filePath) return;
   const { name, directory } = whereAsked;
   if (details.isDirectory && !directory) {
+    if (whereAsked.exactFile) return;
     if (plainName(name)) whereAsked.paths.add(path.join(details.filePath, name));
     return;
   }
   if (path.basename(details.filePath) !== name || Boolean(details.isDirectory) !== directory) return;
   whereAsked.paths.add(details.filePath);
 };
-ipcMain.handle("where-start", (event, name, directory) => {
+ipcMain.handle("where-start", (event, name, directory, exactFile) => {
   if (!fromPage(event)) return 0;
-  whereAsked = { token: ++whereCount, name: String(name), directory: Boolean(directory), paths: new Set() };
+  whereAsked = { token: ++whereCount, name: String(name), directory: Boolean(directory), exactFile: exactFile === true, paths: new Set() };
   return whereAsked.token;
 });
 ipcMain.handle("where-end", async (event, token) => {

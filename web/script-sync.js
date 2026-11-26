@@ -31,6 +31,10 @@
     let disposed = false, busy = false, dialog = null;
     const storagePath = window.parent.TypeRKit.activeStoragePath();
     const key = (id) => storagePath + ":" + id;
+    const disposeRefine = window.TypeRRefine?.connect(store, storagePath, async (tab) => {
+      if (!sources.has(tab)) sources.set(tab, await record(key(tab)) || null);
+      return sources.get(tab);
+    });
     const notice = (text) => store.dispatch({ type: "showNotice", text, kind: "warning" });
     const button = document.createElement("button");
     button.type = "button";
@@ -43,6 +47,10 @@
       const footer = document.querySelector(".footer-actions");
       if (footer && !button.isConnected) footer.appendChild(button);
       const id = store.getState().currentTabId;
+      if (dialog && dialog.dataset.tab !== String(id)) {
+        dialog.remove();
+        dialog = null;
+      }
       const source = sources.get(id);
       const pending = source?.twoWay && normalize(store.getState().text || "") !== source.text;
       const label = source ? (source.paused ? "TXT paused" : pending ? "TXT pending" : source.handle.name) : "Sync TXT";
@@ -60,7 +68,7 @@
     };
     const persist = async (id, source) => {
       // Queueing is provided by IndexedDB's transactions on this single store.
-      await record(key(id), source && { handle: source.handle, text: source.text, twoWay: !!source.twoWay });
+      await record(key(id), source && { handle: source.handle, text: source.text, twoWay: !!source.twoWay, linkId: source.linkId });
     };
     const current = (id, source) => !disposed && store.getState().currentTabId === id && sources.get(id) === source;
     const apply = async (id, source, force = false, save = false) => {
@@ -133,7 +141,11 @@
       try {
         const [handle] = await window.showOpenFilePicker({ multiple: false, excludeAcceptAllOption: true, types: [{ description: "Translation script", accept: { "text/plain": [".txt"] } }] });
         if (disposed || store.getState().currentTabId !== id) return;
-        const source = { handle, text: normalize(store.getState().text || "") };
+        const previous = sources.get(id);
+        const sameFile = previous && await handle.isSameEntry(previous.handle);
+        if (disposed || store.getState().currentTabId !== id) return;
+        const linkId = sameFile ? previous.linkId : crypto.randomUUID();
+        const source = { handle, text: normalize(store.getState().text || ""), linkId };
         sources.set(id, source);
         await read(id, source);
         if (sources.get(id) === source) await persist(id, source);
@@ -147,6 +159,7 @@
       const id = store.getState().currentTabId;
       const source = sources.get(id);
       dialog = document.createElement("dialog");
+      dialog.dataset.tab = String(id);
       dialog.style.cssText = "background:#302e2e;color:#eee;border:1px solid #777;border-radius:6px;padding:18px;max-width:320px;font:13px sans-serif";
       const title = document.createElement("strong"); title.textContent = "Sync TXT";
       const description = document.createElement("p");
@@ -177,6 +190,7 @@
         });
         action("Disconnect", () => { sources.set(id, null); update(); persist(id, null).catch(() => notice("Could not save TXT disconnection.")); });
       }
+      window.TypeRChapterChat?.(dialog, storagePath, id, () => sources.has(id) ? sources.get(id) : record(key(id)));
       action("Close", () => {});
       dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
       document.body.appendChild(dialog);
@@ -193,7 +207,7 @@
       try { await read(id, source); } finally { busy = false; }
     }, 1000);
     update();
-    const dispose = () => { disposed = true; clearInterval(timer); observer.disconnect(); unsubscribe(); button.remove(); dialog?.remove(); };
+    const dispose = () => { disposed = true; clearInterval(timer); observer.disconnect(); unsubscribe(); disposeRefine?.(); button.remove(); dialog?.remove(); };
     window.addEventListener("pagehide", dispose, { once: true });
     return dispose;
   };

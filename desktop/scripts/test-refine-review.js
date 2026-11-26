@@ -1,0 +1,52 @@
+// Focused filesystem fixture for instruction refresh and manga-root boundaries.
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const { readInstructions, parseChildEvidence, reviewDecision, requireCompletedTurn } = require("../src/refine-review");
+
+(async () => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), "typer-refine-review-"));
+  try {
+    const root = path.join(base, "manga");
+    const series = path.join(root, "Series");
+    const chapter = path.join(series, "Chapter 1");
+    await fs.mkdir(chapter, { recursive: true });
+    await fs.writeFile(path.join(base, "AGENTS.md"), "outside root");
+    await fs.writeFile(path.join(root, "AGENTS.md"), "root v1");
+    await fs.writeFile(path.join(series, "AGENTS.md"), "series rule");
+    await fs.writeFile(path.join(chapter, "AGENTS.md"), "chapter override");
+
+    let found = await readInstructions(root, chapter);
+    assert.deepEqual(found.map(item => path.basename(path.dirname(item.path))), ["manga", "Series", "Chapter 1"]);
+    assert.deepEqual(found.map(item => item.text), ["root v1", "series rule", "chapter override"]);
+
+    await fs.writeFile(path.join(root, "AGENTS.md"), "root refreshed");
+    await fs.rm(path.join(series, "AGENTS.md"));
+    found = await readInstructions(root, chapter);
+    assert.deepEqual(found.map(item => item.text), ["root refreshed", "chapter override"]);
+    await assert.rejects(readInstructions(root, base), /outside the manga root/);
+
+    const receipt = "review-uuid";
+    const candidate = `\"He's kind.\"\n// (and she's kind, too!)`;
+    const envelope = vote => JSON.stringify({ receipt, vote, suggestion: "He's kind.", candidate, reason: "Natural. Much better." });
+    const approve = parseChildEvidence(envelope("APPROVE"), receipt);
+    assert.equal(approve.vote, "APPROVE");
+    assert.equal(approve.candidate, candidate, "JSON evidence preserves newlines, tags, quotes, and punctuation exactly");
+    assert.equal(reviewDecision({ candidate, approved: true }, [{ ...approve, model: "gpt-6-luna", votedCandidate: approve.candidate, threadId: "child" }], [], "old").approved, true);
+    const reject = parseChildEvidence(envelope("REJECT"), receipt);
+    assert.equal(reviewDecision({ candidate, approved: false }, [{ ...reject, model: "gpt-6-luna", votedCandidate: reject.candidate, threadId: "child" }], [], "old").approved, false);
+    assert.equal(parseChildEvidence(JSON.stringify({ receipt: "stale", vote: "APPROVE", candidate }), receipt), null, "a response without the current receipt is unverified");
+    assert.equal(parseChildEvidence(`${receipt}\nVOTE: APPROVE`, receipt), null, "plain prose is not structured vote evidence");
+    const fallback = reviewDecision({ candidate, approved: true, requiredReviewers: [], missing: ["gpt-6.1-terra"], fallbackAuthorized: true }, [{ ...approve, model: "gpt-6-luna", votedCandidate: approve.candidate, threadId: "child" }], ["gpt-6.1-terra"], "old");
+    assert.deepEqual(fallback.missing, ["gpt-6.1-terra"], "an instruction-authorized fallback can approve while exposing a missing reviewer");
+    const unverifiable = reviewDecision({ candidate, approved: true, requiredReviewers: [], missing: [], fallbackAuthorized: false }, [], [], "old", [{ model: "gpt-6-luna", vote: "APPROVE" }]);
+    assert.equal(unverifiable.approved, false, "a claimed but unverified vote cannot authorize an edit");
+    const reuse = reviewDecision({ candidate, approved: true, requiredReviewers: ["gpt-6-luna"], missing: [], fallbackAuthorized: false, reuseRequired: true }, [{ ...approve, model: "gpt-6-luna", threadId: "new", votedCandidate: candidate }], [], "old", [], [{ model: "gpt-6-luna", threadId: "old" }]);
+    assert.equal(reuse.approved, false, "a required reused reviewer cannot be silently replaced");
+    const removedReviewer = reviewDecision({ candidate, approved: true, requiredReviewers: ["gpt-6.1-terra"], missing: [], fallbackAuthorized: false, reuseRequired: true }, [{ ...approve, model: "gpt-6.1-terra", threadId: "terra-new", votedCandidate: candidate }], [], "old", [], [{ model: "gpt-6-luna", threadId: "luna-old" }]);
+    assert.equal(removedReviewer.approved, true, "a reviewer removed from the refreshed roster does not block the turn");
+    await assert.rejects(async () => requireCompletedTurn({ status: "interrupted" }), /interrupted/);
+    console.log("Refine instruction refresh and boundary checks passed.");
+  } finally { await fs.rm(base, { recursive: true, force: true }); }
+})().catch(error => { console.error(error); process.exitCode = 1; });
