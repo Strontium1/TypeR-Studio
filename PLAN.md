@@ -1,0 +1,87 @@
+# Refine a translation in TypeR Desktop
+
+**Status, 2026-11-27.** Steps 1–8 passed. Refine is installed in the regular Windows app. The local feature commit is `92917b7`. The rebase against freshly fetched `origin/main` at `d325ed9` reported the branch was up to date. The installed build has content ID `868bc6324fde825c`.
+
+Highlight English in the script editor and click **Refine** beside Bold and Italic. A card offers one suggestion immediately after review, with the original still visible. Type a follow-up to refine the suggestion, accept it as one undoable edit, or dismiss it. Each chapter has one active Codex conversation. **Start new chat** replaces that chapter's active conversation and keeps its earlier history available in Codex.
+
+**The chapter owns the review workflow.** Codex follows the instructions applicable in the chapter directory, including inherited rules and closer overrides. Those files govern reviewer selection, reasoning effort, follow-ups, consensus, and any fallback when a reviewer is unavailable. TypeR supplies the passage, displays the outcome, and applies the user's accepted edit. Changing reviewers takes an instruction-file edit alone.
+
+## Implementation checklist
+
+- [x] **0. Confirm the integration points.** The shipped panel has a selection toolbar and a live script textarea. The existing store adapter and per-tab TXT sync provide a precedent for adding behavior outside the compiled panel. A real Chapter 17 selection maps to page 24, entry 2, sections 1–2, and the Japanese header identifies `raws/024.png`. These were source and script checks.
+
+- [x] **1. Prove a chapter conversation works.** Passed live on Windows on 2026-11-27 with Codex CLI `0.171.0-alpha.13.2`, the existing ChatGPT sign-in, and model `gpt-6.2-astra`.
+
+  - **Selection and image.** A standalone client initialized `codex app-server --stdio` and started a persistent thread with the disposable chapter as its working directory and a confirmed read-only sandbox. It sent “The night train leaves at dawn.” and `raws/001.png` as a `localImage`. The randomly generated image showed two red triangles. Codex identified the color, shape, and count and coined the nickname “Scarlet Peaks.” The prompt contained none of those answers.
+  - **Restart and recall.** The first client and server exited. A new client started a new server and resumed the saved thread ID. The follow-up sent only a question asking for the previous nickname. Codex returned “Scarlet Peaks.” Neither turn used tools.
+  - **Persistence and cleanup.** Reading back thread `01a21939-0f6c-7401-b1f2-c520a8087857` returned exactly the two completed turn IDs in order. The test archived that chat and removed the temporary chapter. This verifies the CLI transport and chapter-chat lifecycle. TypeR UI integration and reviewer behavior have their own checks below.
+
+- [x] **2. Prove instruction discovery and refresh.** Passed live on Windows on 2026-11-27 with Codex CLI `0.171.0-alpha.13.2`. The Git and non-Git fixtures contained identical root, series, and chapter `AGENTS.md` files. At thread start, `instructionSources` listed all three in root-to-chapter order for the Git fixture. Outside Git it listed only the chapter file.
+
+  Seven review turns ran in the same read-only, non-Git chapter chat, `01a2193c-f2be-7780-a55f-df5bc8811f39`. The first two turns used native instruction loading and disabled file lookups to isolate automatic refresh. For turns 3–7 the test client reread every existing `AGENTS.md` from the chosen manga root through the chapter and included the current files, in order, with the follow-up.
+
+  | Turn | Change before the request | Reviewer replies observed |
+  | --- | --- | --- |
+  | 1 | Start with a chapter rule selecting Sol | Sol |
+  | 2 | Edit the chapter rule to select Terra, send a plain follow-up | Sol again, with the old chapter receipt |
+  | 3 | Edit the chapter rule to select Luna, send current files | Luna, with the new receipt and inherited root and series tags |
+  | 4 | Remove the chapter file | Terra under the series rule |
+  | 5 | Edit the series file to select Sol and Terra | Both returned fresh answers in their existing reviewer chats |
+  | 6 | Add a chapter override selecting Luna | Luna under the new chapter rule |
+  | 7 | Remove the chapter and series files | Luna with the root receipt and only the root tag |
+
+  **Participation evidence.** The test matched app-server subagent activity and child thread IDs to completed child turns. Each reviewer's own final reply carried the current request ID and an opaque receipt from its assignment. Child thread metadata confirmed `gpt-6.2-sol` at medium effort, `gpt-6.1-terra` at medium, and `gpt-6-luna` at high. The server reported zero model reroutes. The parent and reviewer chats were archived and the fixtures removed.
+
+  **Implementation decision.** Keep the manga root as the upper boundary for chapter instructions. Before every Refine and follow-up, read the current project instruction files down to the chapter and send the complete ordered set as the current instructions for that request. Have Codex apply closer overrides, retain other inherited rules, and pass the effective instructions to participating reviewers, including reused reviewers. This handles a removed file as well as an edited one. Keep model names and effort settings in the instruction files. This check covered the project's ordinary `AGENTS.md` hierarchy.
+
+- [x] **3. Link the chapter and start fresh when needed.** Implemented and tested on Windows on 2026-11-27 in the TypeR Desktop development build.
+
+  - **Controls.** Open the script tab's **Sync TXT** button (it shows the filename when linked). Under **Chapter chat**, choose **Link chapter chat** for a synced TXT, or **Choose chapter folder…** for a pasted script. An unresolved TXT path also opens the folder picker. The dialog shows the linked folder and a short chat ID. **Start new chat** creates a fresh read-only conversation for all tabs linked to that chapter in the active profile. **Change chapter folder…** reassigns only the current tab.
+  - **Persistence.** TypeR stores the tab binding and the active Codex thread ID in its profile, keyed by the canonical chapter directory and panel profile. It saves a new ID only after Codex creates the chat. A live CLI probe showed that a completely empty thread disappears on exit. A short local TypeR context item makes a fresh thread resumable without a model turn or any previous discussion.
+  - **Live verification.** The focused Electron test opened two different series' “Chapter 1,” linked a synced TXT and a pasted tab to the same chapter, and restarted TypeR twice with the same disposable profile. The right IDs survived both restarts. Resetting one chapter switched both of its tabs to the fresh ID. The other chapter kept its ID. With a synthetic model reply in the old chat, Codex read back its original turn ID and zero turns in the new chat. The test also verified picker cancellation, reassignment to another TXT, and the folder picker for an unresolved file path. Picker choices were automated. The app processes, TXT handle, Codex threads, and restarts were real.
+  - **Reproduction.** From `desktop`, run `npm run content` and `node scripts/test-chapter-chats.js`. Add `--live-turn` to check preservation of an actual prior model reply. The TXT-sync and chapter-session regression suites also passed. The normal installed app was outside this development-build test.
+
+- [x] **4. Map the selection to the Japanese and art.** The desktop resolves the live textarea offsets to physical page, entry and section and includes the matching Japanese, adjacent entries and exact raw images. It asks for corrected scripts or a corrected chapter link when it detects ambiguous alignment. A read-only check of the actual Stewart/Irvine and Francesca selection returned page 24, entry 2, sections 1–2 and `raws/024.png`.
+
+  The disposable mapper suite covers partial and duplicate wording, divided balloons, multiple entries, cross-page selections, an inserted raw filename, BOM, pasted and unsaved text, notes, missing art, reordered entries and mismatched counts. The edit guard replays a proposed replacement into the original range and checks line structure. Mapping relies on the chapter scripts' physical ordering. Two identically structured files that were already misordered before linking can still require editorial judgment against the attached art.
+
+- [x] **5. Return one review result.** The read-only CLI turn receives the current instruction hierarchy, selected range, context, and local images. The chapter workflow selects reviewers and decides on the exact candidate. TypeR checks claimed participants against actual child activity and fresh, request-specific replies, including the independent suggestion and the wording each child voted on. The card exposes missing reviews. A follow-up uses the same chapter thread.
+
+  A live synthetic chapter required Luna at high effort and reuse on follow-up. Both turns in `01a21962-ae0c-70b2-b9b3-fb8a32af3adc` returned completed votes from child `01a21963-0494-7dc2-bfbc-07a78ab9f788`. The focused tests cover exact multiline ballots, disagreement, unverified participation, changed reviewer rosters, chapter-authorized fallback, and interrupted results. The packaged editor check below uses a separate fixture.
+
+- [x] **6. Add the toolbar button and card.** Refine is the third control beside Bold and Italic. It uses the existing script-store adapter and the toolbar DOM, with no changes to the compiled panel bundle for Refine. The card shows the highlighted original, one candidate, progress, reviewer details and missing reviews. Enter submits a follow-up and Escape dismisses. The packaged editor test clicked the visible script row, highlighted the text, and started a review with one click. A pending review was cancelled on tab switch. Restarting with the same isolated profile restored the right chapter chat and script without reviving the card.
+
+- [x] **7. Apply the accepted edit through the editor.** TypeR validates the linked chat, source, exact range, editor revision, current page, instructions and candidate before replacing the selection through the textarea's ordinary input and undo history. The packaged test verified one edit after a double Accept, one Ctrl+Z to restore it, no writes in read-only mode, and exact UTF-8 BOM/CRLF bytes after both Accept and Undo with two-way sync. Page navigation, a concurrent editor change, or changed instructions invalidated the old candidate. The acceptance record goes to the chapter chat.
+
+- [x] **8. Verify the packaged workflow.** The Win64 package passed the isolated Refine, TXT-sync and chapter-session suites. The automated panel suite used controlled reviewer replies for repeatable stale, cancellation, double-click, write-back and restart cases. A separate fault test terminated the disposable app's own Codex process and verified that the error left both the script and TXT intact. The existing 69 focused tests also passed.
+
+  **Live packaged review.** The fixture required one independent Luna reviewer and exact agreement with the editor. One run produced a genuine disagreement about Japanese もう and left Accept disabled. A completed two-turn run used chapter chat `01a21966-4138-7481-83c8-e50971b2a9bf` and the same `gpt-6-luna` child `01a21966-7af5-75b0-a7d7-74c77307f0bb` on both turns. The follow-up changed only the second section. Accept produced the following entry, and one Ctrl+Z restored both original lines. Reading the chat history confirmed the exact before/after, location and follow-up turn ID. The local acceptance record did not create a third model turn.
+
+  ```text
+  "": Let's go.
+  // It's already late.
+  ```
+
+  The disposable original was `"": Come on, let us go.` followed by `// It is late.`. The live reviewer count and model were chosen by the fixture's instructions. The three-model and reviewer-change checks are recorded in step 2. The user's manga was used only for a read-only mapping check.
+
+  **Reproduction.** From `desktop`, use `node scripts/build-content.js --regular-install` to build regular content. Run `node scripts/test-refine-e2e.js "<path to TypeR Studio.exe>"` for the deterministic panel checks. Add `--disconnect` for a real stdio disconnect or `--live` for a signed-in review and follow-up. For a source launch omit the executable path. Run `test-refine-passage.js` and `test-refine-review.js` from the same scripts directory for the mapper and reviewer checks.
+
+## Implementation references
+
+### Regular Windows installation
+
+The final build of TypeR Studio 0.1.7 uses Electron 45.2.1 and the regular profile. Refine rereads instructions from the nearest ancestor named `Manga` through the linked chapter. Outside that layout the initial boundary is the chapter. **Sync TXT → Chapter chat → Choose instructions root…** selects a different ancestor for that chapter. **Start new chat** starts fresh for its linked tabs in the active profile.
+
+The final rebased executable repeated the full Refine suite, actual Codex disconnect, chapter restoration, two-way TXT sync, and a live two-turn review. The final live parent was `01a21969-72cf-72b2-a9de-ffcfc985cf00` and both replies came from Luna child `01a21969-af33-7641-88ff-faee2dd15683`. It accepted the entry shown above, restored the original in one Undo, and verified the recorded before/after in the chat history. A simulated audit-write failure also verified that retrying the log writes the record without reapplying the edit.
+
+- Tested package: `desktop/dist/refine-92917b7-regular/win-unpacked`
+- Installation: `C:\Users\AKBAR\AppData\Local\Programs\typer-studio\TypeR Studio.exe`
+- Verified rollback copy: `desktop/dist/local-backups/20261127-025257473-before-chapter-refine/typer-studio`
+- All 40 installed package files matched the tested build by SHA-256. Only `TypeR Studio.exe` and `resources/app.asar` required replacement. The official updater configuration and existing uninstaller matched the backup. The installed archive SHA-256 is `D09B53BAFACDA177F262B8E8337BDB2FAE8A764EAF8E1ED0EAE446234CD41811`.
+- After replacement, the installed executable passed the Refine editor suite, chapter-chat reset and two restarts, Windows font recovery, offline WebGPU detection and batch review, and synthetic Generative Fill. Each launch used its own disposable profile. Nothing is waiting for user action.
+
+### Source and protocol
+
+The small adapter is in [web/bridge.js](web/bridge.js). The toolbar is in the [compiled panel](web/panel/modern.index.js), and [web/script-sync.js](web/script-sync.js) owns linked TXT behavior. Use the [desktop preload](desktop/src/preload.js) and [main process](desktop/src/main.js) for the desktop boundary. Keep feature logic outside the compiled bundle so an upstream refresh has a small hook to verify.
+
+The app-server guide documents thread start and resume, instruction-source reporting, and local image inputs. Verify these against the installed CLI in steps 1–2. [App-server protocol](https://developers.openai.com/codex/app-server) · [Codex instruction discovery](https://developers.openai.com/codex/guides/agents-md)
