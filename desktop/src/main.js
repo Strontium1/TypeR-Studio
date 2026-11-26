@@ -8,6 +8,7 @@ const content = require("./content");
 const localAI = require("./local-ai");
 const discord = require("./discord");
 const { createFirefly } = require("./firefly");
+const { createWindowsFontFiles } = require("./windows-font-files");
 
 const SCHEME = "typer";
 const HOST = "app";
@@ -742,20 +743,28 @@ const fontFolder = () => (isTest && process.env.TYPER_TEST_FONTS) || (isMac
   : process.platform === "win32"
     ? path.join(process.env.LOCALAPPDATA || path.join(app.getPath("home"), "AppData", "Local"), "Microsoft", "Windows", "Fonts")
     : path.join(process.env.XDG_DATA_HOME || path.join(app.getPath("home"), ".local", "share"), "fonts"));
+const windowsFontFiles = process.platform === "win32" ? createWindowsFontFiles([
+  path.join(process.env.SystemRoot || "C:\\Windows", "Fonts"),
+  fontFolder(),
+], FONT_FILE_LIMIT) : null;
+ipcMain.handle("windows-font-files", (event) => fromPage(event) && windowsFontFiles ? windowsFontFiles.list() : []);
+ipcMain.handle("windows-font-file", (event, id, revision) => fromPage(event) && windowsFontFiles ? windowsFontFiles.read(id, revision) : null);
 const psQuote = (value) => `'${String(value).replace(/'/g, "''")}'`;
 const registerWindowsFonts = (entries) => new Promise((resolve, reject) => {
   const script = [
     "$ErrorActionPreference = 'Stop';",
     "$reg = 'HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts';",
     "if (-not (Test-Path $reg)) { New-Item -Path $reg -Force | Out-Null };",
-    "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class TypeRFontApi { [DllImport(\"gdi32.dll\")] public static extern int AddFontResource(string path); [DllImport(\"user32.dll\")] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result); }';",
+    "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class TypeRFontApi { [DllImport(\"gdi32.dll\", CharSet = CharSet.Unicode, ExactSpelling = true)] public static extern int AddFontResourceW(string path); [DllImport(\"user32.dll\")] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result); }';",
+    "$failed = @();",
     ...entries.flatMap((entry) => [
-      `New-ItemProperty -Path $reg -Name ${psQuote(entry.registryName)} -Value ${psQuote(entry.path)} -PropertyType String -Force | Out-Null;`,
-      `[void][TypeRFontApi]::AddFontResource(${psQuote(entry.path)});`,
+      `if ([TypeRFontApi]::AddFontResourceW(${psQuote(entry.path)}) -gt 0) {`,
+      `  New-ItemProperty -Path $reg -Name ${psQuote(entry.registryName)} -Value ${psQuote(entry.path)} -PropertyType String -Force | Out-Null; } else { $failed += ${psQuote(entry.registryName)} };`,
     ]),
     // HWND_BROADCAST + WM_FONTCHANGE, and a hung window doesn't stall the install
     "$out = [IntPtr]::Zero;",
     "[void][TypeRFontApi]::SendMessageTimeout([IntPtr]0xffff, 0x1D, [IntPtr]::Zero, [IntPtr]::Zero, 2, 1000, [ref]$out);",
+    "if ($failed.Count) { throw ('Windows could not register: ' + ($failed -join ', ')) };",
   ].join(" ");
   const { execFile } = require("child_process");
   execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true }, (error) => (error ? reject(error) : resolve()));

@@ -5057,11 +5057,12 @@
       console.warn("TypeR web: could not keep the Magic Wand's settings", error);
     }
   };
-  // A font kept from last time that is no longer on this computer gives way to the first one.
-  // What was kept stays: the font may come back.
   const checkTextToolFont = async () => {
     const d = app.textDefaults;
-    if (d.font === TEXT_TOOL_FONT.font || (await Fonts.ensure(d.font, d.family))) return;
+    const chosen = d.font;
+    if (chosen === TEXT_TOOL_FONT.font || (await Fonts.ensure(chosen, d.family))) return;
+    // Keep the chosen face on Windows so it can recover after the next system font scan.
+    if (window.TypeRDesktop?.platform === "windows" || d.font !== chosen) return;
     Object.assign(d, TEXT_TOOL_FONT);
     renderOptions();
   };
@@ -16883,7 +16884,8 @@
     }
     try {
       const count = await Fonts.useInstalled();
-      toast(fill(T("{count} installed fonts available."), { count }));
+      if (!count) toast(T("The browser refused access to your fonts."), true);
+      else toast(fill(T("{count} installed fonts available."), { count }));
     } catch (error) {
       toast(T("The browser refused access to your fonts."), true);
     }
@@ -20013,8 +20015,7 @@
       { label: "Import Styles and Fonts (.zip, .json)…", action: () => $("file-kit").click() },
       // Clip Studio Paint's, into the Library panel (library.js)
       ...(window.TypeRLibrary || document.getElementById("pane-library") ? [{ label: "Import Brushes and Materials…", action: () => window.TypeRLibrary && window.TypeRLibrary.pick() }] : []),
-      // The app sees the computer's fonts from the start: there's nothing to ask for
-      ...(DESKTOP ? [] : [{ label: "Use Installed Fonts…", action: useInstalledFonts }]),
+      ...(!DESKTOP || window.TypeRDesktop.platform === "windows" ? [{ label: "Use Installed Fonts…", action: useInstalledFonts }] : []),
       { label: "Load Font Files…", action: chooseFonts },
       { label: "Loaded Fonts…", action: () => manageFonts() },
       { label: "Replace Missing Fonts…", enabled: () => missingFonts().length > 0, action: replaceMissingFonts },

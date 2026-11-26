@@ -622,14 +622,19 @@
         if (typingNow()) Desktop.textEdit(command);
       });
     }
-    // The computer's fonts are there from the start (main.js grants them). One installed while
-    // the app is open shows up when the app is back in front.
+    // Local Font Access requires a visible document. Retry when a hidden window reappears.
     let fontsAsked = 0;
-    window.addEventListener("focus", () => {
-      if (Date.now() - fontsAsked < 5000) return;
+    const refreshFonts = (afterShowing = false) => {
+      if (document.visibilityState !== "visible") return;
+      if (!afterShowing && Date.now() - fontsAsked < 5000) return;
       fontsAsked = Date.now();
-      window.TypeRFonts.useInstalled().catch(() => {});
-    });
+      window.TypeRFonts.useInstalled().catch((error) => {
+        fontsAsked = 0;
+        console.warn("TypeR Studio: could not refresh installed fonts", error);
+      });
+    };
+    window.addEventListener("focus", () => refreshFonts());
+    document.addEventListener("visibilitychange", () => refreshFonts(true));
     Desktop.onUpdateReady(() => {
       progressPutAway = false;
       showUpdateNote();

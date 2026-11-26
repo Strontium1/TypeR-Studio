@@ -15,6 +15,7 @@
   const fonts = new Map(); // PostScript name -> font
   const normalize = (value) => String(value || "").toLowerCase().replace(/[\s\-_.,]+/g, "");
   const missing = new Set();
+  const localFailures = new Map(); // names to try again after refreshing the system fonts
   const pending = new Map();
   const listeners = new Set();
   let generation = 0;
@@ -65,23 +66,40 @@
     const stored = known && known.source === "file" ? known : storedFont(ps, fullName);
     if (stored) return loadStored(stored.postScriptName);
     if (missing.has(ps)) return Promise.resolve(false);
-    const names = [ps, fullName, known && known.name].filter(Boolean);
+    const names = [...new Set([ps, fullName, known && known.name].filter(Boolean))];
     const css = cssNameOf(ps);
-    const src = names.map((name) => `local(${quote(name)})`).join(", ");
-    const face = new FontFace(css, src);
-    const promise = face.load().then(() => {
+    const local = names.map((name) => `local(${quote(name)})`).join(", ");
+    const load = async () => {
+      const windowsFile = installedData.get(ps)?.windowsFile;
+      let src = windowsFile || local;
+      let face;
+      try {
+        face = await new FontFace(css, src).load();
+      } catch (error) {
+        // Listing a font and loading it by name use different Chromium lookups.
+        if (windowsFile) throw error;
+        src = await bytesOf({ source: "local", postScriptName: ps });
+        if (!src) throw error;
+        face = await new FontFace(css, src).load();
+      }
+      const listed = fonts.get(ps);
+      if (listed?.ready) return true;
       document.fonts.add(face);
       const named = realName(family, ps);
-      put(ps, Object.assign({ name: fullName || ps, postScriptName: ps, family: named ? family : ps, style: (named && style) || "Regular", guessed: !named && !known, source: "local", weight: 400, italic: false }, known, { css, src, ready: true }));
+      put(ps, Object.assign({ name: fullName || ps, postScriptName: ps, family: named ? family : ps, style: (named && style) || "Regular", guessed: !named && !listed, source: "local", weight: 400, italic: false }, listed, { css, src, ready: true }));
       missing.delete(ps);
-      pending.delete(ps);
-      changed();
+      localFailures.delete(ps);
       return true;
-    }, () => {
+    };
+    const promise = load().catch(() => {
+      if (fonts.get(ps)?.ready) return true;
       missing.add(ps);
+      localFailures.set(ps, [fullName, family, style]);
+      return false;
+    }).then((loaded) => {
       pending.delete(ps);
       changed();
-      return false;
+      return loaded;
     });
     pending.set(ps, promise);
     return promise;
@@ -248,17 +266,23 @@
   // font once the computer's fonts are listed
   const bytesOf = (font) => {
     if (font.source === "file") return font.url ? fetch(font.url).then((response) => response.arrayBuffer()) : null;
+    if (font.src instanceof ArrayBuffer) return Promise.resolve(font.src);
     const ps = font.postScriptName;
     const entry = font.source === "local" ? installedData.get(ps) : null;
+    if (entry?.windowsFile) return Promise.resolve(entry.windowsFile);
     if (!entry || typeof entry.blob !== "function") return null;
     // A collection holds several fonts: this one is found by its name
-    return entry.blob().then((blob) => blob.arrayBuffer()).then((buffer) => splitCollection(buffer).find((part) => {
-      try {
-        return readNames(part).ps === ps;
-      } catch (error) {
-        return false;
-      }
-    }) || buffer);
+    return entry.blob().then((blob) => blob.arrayBuffer()).then((buffer) => {
+      const parts = splitCollection(buffer);
+      if (parts.length === 1 && parts[0] === buffer) return buffer;
+      return parts.find((part) => {
+        try {
+          return readNames(part).ps === ps;
+        } catch (error) {
+          return false;
+        }
+      }) || null;
+    });
   };
   // The sum a font file keeps of each of its tables, and of itself
   const sumOf = (data, from, length) => {
@@ -515,19 +539,11 @@
     const ps = font && font.postScriptName;
     if (!ps) return null;
     if (measures.has(ps)) return measures.get(ps);
-    const entry = font.source === "local" ? installedData.get(ps) : null;
-    if (!entry || typeof entry.blob !== "function") return null;
+    const bytes = font.source === "local" ? bytesOf(font) : null;
+    if (!bytes) return null;
     measures.set(ps, null);
-    entry.blob().then((blob) => blob.arrayBuffer()).then((buffer) => {
-      // A collection holds several fonts: this one is found by its name
-      const piece = splitCollection(buffer).find((part) => {
-        try {
-          return readNames(part).ps === ps;
-        } catch (error) {
-          return false;
-        }
-      });
-      const found = readMeasures(piece || buffer);
+    bytes.then((buffer) => {
+      const found = buffer && readMeasures(buffer);
       if (!found) return;
       measures.set(ps, found);
       changed();
@@ -548,10 +564,12 @@
       installedData.set(ps, entry);
       const known = fonts.get(ps);
       if (known) {
-        // Loaded by its name before the list was read: it takes the family and style the
-        // computer gives it, and stays loaded
-        if (known.source === "local" && entry.family && (known.family !== entry.family || known.style !== (entry.style || "Regular") || known.guessed)) {
-          put(ps, Object.assign({}, known, { name: entry.fullName || known.name, family: entry.family, style: entry.style || "Regular", guessed: false }));
+        // Use the system's full name, family and style, keeping any face already loaded.
+        const name = entry.fullName || known.name;
+        const family = entry.family || known.family;
+        const style = entry.style || known.style;
+        if (known.source === "local" && (known.name !== name || known.family !== family || known.style !== style || known.guessed)) {
+          put(ps, Object.assign({}, known, { name, family, style, guessed: false }));
           added++;
         }
         return;
@@ -562,14 +580,74 @@
     if (added || first) changed();
   };
 
+  // Chromium may keep the list from the first call for the life of the desktop app.
+  // Windows supplements that list with new or changed files from its font folders.
+  let initialWindowsFiles = null;
+  const changedWindowsFiles = new Map();
+  const scanWindowsFiles = async () => {
+    const desktop = window.TypeRDesktop;
+    if (desktop?.platform !== "windows" || !desktop.windowsFontFiles || !desktop.readWindowsFont) return [];
+    const files = new Map((await desktop.windowsFontFiles()).map(({ id, revision }) => [id, revision]));
+    if (!initialWindowsFiles) initialWindowsFiles = files;
+    for (const id of changedWindowsFiles.keys()) {
+      if (changedWindowsFiles.get(id).revision !== files.get(id)) changedWindowsFiles.delete(id);
+    }
+    for (const [id, revision] of files) {
+      if (initialWindowsFiles.get(id) === revision || changedWindowsFiles.has(id)) continue;
+      let entries;
+      try {
+        const bytes = await desktop.readWindowsFont(id, revision);
+        if (!bytes) continue;
+        entries = splitCollection(new Uint8Array(bytes).buffer).flatMap((buffer) => {
+          const names = readNames(buffer);
+          if (!names.ps) return [];
+          return [{ postscriptName: names.ps, fullName: names.full, family: names.family, style: names.style, windowsFile: buffer }];
+        });
+      } catch (error) {
+        console.warn("TypeR Studio: could not read a Windows font file", error);
+        continue;
+      }
+      changedWindowsFiles.set(id, { revision, entries });
+    }
+    return Array.from(changedWindowsFiles.values()).flatMap(({ entries }) => entries);
+  };
+
   let installedListed = false;
-  const useInstalled = async () => {
-    if (!canListInstalled()) return 0;
-    const entries = await window.queryLocalFonts();
+  let installedScan = null;
+  const scanInstalled = async () => {
+    const [system, recent] = await Promise.allSettled([window.queryLocalFonts(), scanWindowsFiles()]);
+    if (recent.status === "rejected") console.warn("TypeR Studio: could not check Windows font files", recent.reason);
+    const entries = new Map((system.value || []).map((entry) => [entry.postscriptName, entry]));
+    for (const entry of recent.value || []) entries.set(entry.postscriptName, entry);
+    if (!entries.size) {
+      if (system.status === "rejected") throw system.reason;
+      return 0;
+    }
     const first = !installedListed;
     installedListed = true;
-    addInstalled(entries, first);
-    return entries.length;
+    let removed = false;
+    for (const [ps, entry] of installedData) {
+      if (recent.status !== "fulfilled" || !entry.windowsFile || entries.has(ps)) continue;
+      installedData.delete(ps);
+      const font = fonts.get(ps);
+      if (font?.source === "local" && !font.ready) {
+        drop(ps);
+        removed = true;
+      }
+    }
+    addInstalled(entries, first || removed);
+    const failed = Array.from(localFailures);
+    localFailures.clear();
+    await Promise.all(failed.map(([ps, names]) => {
+      missing.delete(ps);
+      return ensure(ps, ...names);
+    }));
+    return entries.size;
+  };
+  const useInstalled = () => {
+    if (!canListInstalled()) return Promise.resolve(0);
+    if (!installedScan) installedScan = scanInstalled().finally(() => { installedScan = null; });
+    return installedScan;
   };
 
   /* ------------------------- font files, kept in the browser ------------------------- */
@@ -650,7 +728,14 @@
       const base = data.getUint32(12 + i * 4);
       const tables = data.getUint16(base + 4);
       let size = 12 + tables * 16;
-      for (let t = 0; t < tables; t++) size += (data.getUint32(base + 12 + t * 16 + 12) + 3) & ~3;
+      for (let t = 0; t < tables; t++) {
+        const record = base + 12 + t * 16;
+        const offset = data.getUint32(record + 8);
+        const length = data.getUint32(record + 12);
+        if (offset + length > buffer.byteLength) throw new Error("Invalid font collection table");
+        size += Math.ceil(length / 4) * 4;
+      }
+      if (size > buffer.byteLength + 3 * tables) throw new Error("Invalid font collection size");
       const piece = new Uint8Array(size);
       const target = new DataView(piece.buffer);
       piece.set(new Uint8Array(buffer, base, 12 + tables * 16), 0);
@@ -660,7 +745,7 @@
         const length = data.getUint32(record + 12);
         piece.set(new Uint8Array(buffer, data.getUint32(record + 8), length), at);
         target.setUint32(12 + t * 16 + 8, at);
-        at += (length + 3) & ~3;
+        at += Math.ceil(length / 4) * 4;
       }
       out.push(piece.buffer);
     }
@@ -688,6 +773,7 @@
     const font = { name: names.full || base, postScriptName: ps, family: names.family || base, style: names.style || "Regular", source: "file", css, weight: 400, italic: false, ready: true, size: buffer.byteLength, url: URL.createObjectURL(new Blob([buffer])) };
     put(ps, font);
     missing.delete(ps);
+    localFailures.delete(ps);
     return font;
   };
 
@@ -774,7 +860,8 @@
   const infoOf = (font, fileName) => ({ ps: font.postScriptName, file: fileName, name: font.name, family: font.family, style: font.style, size: font.size });
   const keepInfo = (info) => inInfo("readwrite", (store) => store.put(info)).catch(() => null);
   const listStored = (info) => {
-    if (fonts.has(info.ps)) return;
+    const known = fonts.get(info.ps);
+    if (known && known.source !== "local") return;
     put(info.ps, { name: info.name, postScriptName: info.ps, family: info.family, style: info.style, source: "file", css: cssNameOf(info.ps), weight: 400, italic: false, ready: false, size: info.size, file: info.file });
   };
 
@@ -811,7 +898,9 @@
     }
     if (canListInstalled() && navigator.permissions) {
       const status = await navigator.permissions.query({ name: "local-fonts" }).catch(() => null);
-      if (status && status.state === "granted") await useInstalled().catch(() => 0);
+      if (status && status.state === "granted" && document.visibilityState !== "hidden") {
+        await useInstalled().catch((error) => console.warn("TypeR: could not list installed fonts at startup", error));
+      }
     }
     changed();
   };

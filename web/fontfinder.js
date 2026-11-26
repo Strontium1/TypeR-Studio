@@ -270,7 +270,8 @@
     const desktop = window.TypeRDesktop;
     if (desktop && desktop.installFonts) {
       // The fonts are already usable here: the computer's copy is for the other apps
-      await desktop.installFonts(files.map(({ name, displayName, bytes }) => ({ name, displayName, bytes }))).catch(() => null);
+      const installed = await desktop.installFonts(files.map(({ name, displayName, bytes }) => ({ name, displayName, bytes })));
+      if (!installed?.ok) throw new Error(installed?.message || "Could not install fonts on this computer.");
     }
     rememberInstalled(files.map((file) => file.id));
     return added;
