@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { readInstructions, parseChildEvidence, reviewDecision, requireCompletedTurn } = require("../src/refine-review");
+const { readInstructions, promptFor, parseChildEvidence, reviewDecision, requireCompletedTurn } = require("../src/refine-review");
 const { resolveRefineModel } = require("../src/refine-models");
 
 (async () => {
@@ -21,12 +21,35 @@ const { resolveRefineModel } = require("../src/refine-models");
     let found = await readInstructions(root, chapter);
     assert.deepEqual(found.map(item => path.basename(path.dirname(item.path))), ["manga", "Series", "Chapter 1"]);
     assert.deepEqual(found.map(item => item.text), ["root v1", "series rule", "chapter override"]);
+    const passage = { selected: "(): Select this,", context: {
+      sourceName: "en.txt", entries: [{ page: 1, entry: 1, sections: 1, japanese: "日本語", image: path.join(chapter, "raws", "001.png") }],
+      contextEntries: [{ page: 1, entry: 2, english: "and keep reading." }],
+    } };
+    const makeInput = (instructions, question, previous) => promptFor({ directory: chapter, passage, instructions, question, previous, reviewId: "review-id" });
+    const unpack = input => JSON.parse(input[0].text.split("\n").at(-1));
+    const firstInput = makeInput(found);
+    assert.deepEqual(firstInput.map(item => item.type), ["text"], "The prompt references the raw image without attaching it");
+    assert.doesNotMatch(firstInput[0].text, /root v1|series rule|chapter override/);
+    const firstPrompt = unpack(firstInput);
+    assert.deepEqual(firstPrompt.rules.map(rule => rule.split(" @")[0]), ["../../AGENTS.md", "../AGENTS.md", "AGENTS.md"]);
+    assert.deepEqual(firstPrompt.source, [{ at: "p1 #1", jp: "日本語", raw: "raws/001.png" }]);
+    assert.deepEqual(firstPrompt.context, ["p1 #2 and keep reading."]);
+    assert.equal(firstPrompt.selection, "(): Select this,");
 
     await fs.writeFile(path.join(root, "AGENTS.md"), "root refreshed");
     await fs.rm(path.join(series, "AGENTS.md"));
     found = await readInstructions(root, chapter);
     assert.deepEqual(found.map(item => item.text), ["root refreshed", "chapter override"]);
     await assert.rejects(readInstructions(root, base), /outside the manga root/);
+    const previous = { candidate: "(): Prior draft,", reviewers: [{ model: "luna", threadId: "reviewer-chat", vote: "APPROVE" }] };
+    const followup = unpack(makeInput(found, "Shorten it.", previous));
+    assert.equal(followup.rules.length, 2);
+    assert.notEqual(followup.rules[0], firstPrompt.rules[0], "A changed rules file receives a new revision");
+    assert.equal(followup.rules[1], firstPrompt.rules[2], "Unchanged rules keep their revision");
+    assert.equal(followup.followup, "Shorten it.");
+    assert.equal(followup.priorCandidate, previous.candidate, "A follow-up names the exact candidate on its card");
+    assert.deepEqual(followup.priorReviewers, [{ model: "luna", threadId: "reviewer-chat" }]);
+    assert.equal(followup.priorResult, undefined);
 
     const receipt = "review-uuid";
     const candidate = `\"He's kind.\"\n// (and she's kind, too!)`;

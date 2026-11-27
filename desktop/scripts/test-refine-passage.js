@@ -27,6 +27,7 @@ async function fixture() {
     assert.equal(mapped.context.entries[0].japanese, "日本語二\n続き");
     assert.deepEqual(mapped.context.entries[0].sectionIndexes, [1]);
     assert.equal(mapped.context.entries[0].editableOffsets[0].start, start);
+    assert.ok(mapped.context.contextEntries.some(item => item.entry === 2 && item.english.includes("More words here.")), "Partially selected entries retain their context");
     assert.equal(mapped.images[0].toLowerCase(), path.resolve(directory, "raws", "001a.png").toLowerCase());
 
     const cross = await mapPassage({ directory, text: en, start: en.lastIndexOf("here."), end: en.indexOf("Third") + 3 });
@@ -36,6 +37,7 @@ async function fixture() {
     assert.equal(validateReplacement(mapped, "same words"), true);
     assert.throws(() => validateReplacement(mapped, ""));
     const wholeLine = await mapPassage({ directory, text: en, start: en.indexOf('"": Same'), end: en.indexOf("\n", en.indexOf('"": Same')) });
+    assert.ok(!wholeLine.context.contextEntries.some(item => item.entry === 1), "A fully selected entry is not duplicated in the context");
     assert.equal(preserveSelectedMarkers(wholeLine, "Different words."), '"": Different words.');
     assert.equal(validateReplacement(wholeLine, preserveSelectedMarkers(wholeLine, "Different words.")), true);
     assert.throws(() => validateReplacement(wholeLine, preserveSelectedMarkers(wholeLine, "OT: injected tag")), /tag/);

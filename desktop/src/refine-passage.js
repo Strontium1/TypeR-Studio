@@ -172,13 +172,15 @@ async function mapPassage({ directory, text, start, end, baseline, sourceName })
     details.push({ page: page.number, image: imagePath, filename: imageName, entry: index + 1, tag: entry.tag, sections: entry.sections.length, sectionIndexes: touchedSections.map(r => r.section), editableOffsets: touchedSections.map(({ section, start: from, end: to }) => ({ section, start: from, end: to })), english: entry.text, japanese: jpPage.entries[index].text });
   }
   if (!details.some(entry => entry.sectionIndexes.length)) throw new Error("Select translated wording inside the entry.");
-  // Include adjacent translated lines on touched pages to preserve dialogue context.
+  // Include neighbouring wording and the remainder of partially selected
+  // entries. The prompt already has the selection and its mapped source.
   const touched = new Set(hits.map(h => h.page));
   const contextEntries = [];
   for (const page of touched) {
-    const jpPage = jpPages.find(p => p.number === page.number);
     for (let i = Math.max(0, Math.min(...hits.filter(h => h.page === page).map(h => h.index)) - 1); i <= Math.min(page.entries.length - 1, Math.max(...hits.filter(h => h.page === page).map(h => h.index)) + 1); i++) {
-      contextEntries.push({ page: page.number, entry: i + 1, tag: page.entries[i].tag, english: page.entries[i].text, japanese: jpPage.entries[i].text, selected: hits.some(h => h.page === page && h.index === i) });
+      const entry = page.entries[i];
+      if (start <= entry.sectionRanges[0].start && end >= entry.end) continue;
+      contextEntries.push({ page: page.number, entry: i + 1, english: entry.text });
     }
   }
   const images = [...imageSet];
@@ -187,7 +189,7 @@ async function mapPassage({ directory, text, start, end, baseline, sourceName })
     const stat = await fs.stat(file);
     fingerprints.push({ file, size: stat.size, mtimeMs: stat.mtimeMs });
   }
-  return { selected, context: { sourceName: sourceName || "en.txt", range: { start, end }, entries: details, contextEntries, note: "Entries are aligned by physical page, order, section count, and tag; Japanese chapter titles remain explicit CM entries when present." }, images, guard: { text, start, end, fingerprints } };
+  return { selected, context: { sourceName: sourceName || "en.txt", range: { start, end }, entries: details, contextEntries }, images, guard: { text, start, end, fingerprints } };
 }
 
 function lineKind(line) {

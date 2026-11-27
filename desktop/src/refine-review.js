@@ -1,5 +1,6 @@
-// A review is a normal turn in the chapter conversation. Each pass uses the
-// bounded instruction snapshot freshly read by the main process.
+// Each turn sends the current instruction paths and revisions. Codex can reuse
+// rules it has already read in this chapter chat.
+const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { withCodex } = require("./codex-chat");
@@ -53,32 +54,29 @@ async function readInstructions(root, directory) {
 }
 
 const txt = text => ({ type: "text", text, text_elements: [] });
-function promptFor({ passage, instructions, question, previous, reviewId }) {
-  const instructionText = instructions.length ? instructions.map((item, i) =>
-    `--- Current instruction file ${i + 1}: ${item.path} ---\n${item.text}\n--- End instruction file ---`).join("\n\n") :
-    "No AGENTS.md files currently exist between the manga root and chapter folder.";
-  const entries = passage.context?.entries || [];
+function promptFor({ directory, passage, instructions, question, previous, reviewId }) {
+  const { sourceName, entries, contextEntries } = passage.context;
+  const location = ({ page, entry }) => `p${page} #${entry}`;
+  const relative = file => path.relative(directory, file).split(path.sep).join("/");
   const request = {
-    task: "Review the selected manga translation under the current chapter workflow. Follow the supplied current AGENTS.md files as authoritative; do not use a hardcoded reviewer list, vote threshold, or reviewer policy. Compare against Japanese and images. Give an exact candidate string for only the selected editable text, or null to keep it. Report the current required reviewer roster, exact reviewer suggestions and votes as observed, and distinguish missing/incomplete reviews. Set reuseRequired only if current instructions require keeping prior reviewer sessions, and set fallbackAuthorized only if the instructions explicitly permit the specific unavailable-review fallback. `approved` is true only if current instructions' process has completed and authorizes this exact candidate (or current wording).",
     selection: passage.selected,
-    replacementRules: "Use the selection as the replacement template. Keep any selected original tags, continuation markers, notes, page headers, blank lines and line breaks exactly as they appear. Edit only the selected wording. Never add a marker that falls outside the selection. Vote on the exact candidate string and pass the same template to reviewers.",
-    japanese: passage.japanese || entries.map(item => item.japanese).filter(Boolean).join("\n"),
-    context: passage.context || "",
-    location: passage.location || entries.map(item => `Page ${item.page}, entry ${item.entry}${item.sections > 1 ? `, ${item.sections} sections` : ""} (${item.filename})`).join("; "),
-    followup: question || "",
-    priorResult: previous ? {
-      candidate: previous.candidate,
-      approved: previous.approved,
-      reviewers: (previous.reviewers || []).map(({ model, threadId, vote }) => ({ model, threadId, vote })),
-      missing: previous.missing || [],
-    } : null,
-    reviewReceipt: reviewId,
-    priorChildThreadIds: previous?.childThreadIds || [],
-    output: `Return only the required structured result. A null candidate means keep current wording; return the exact selected text as candidate in that case. Set approved only when the current instruction workflow explicitly allows this exact outcome. Set reuseRequired true only if current instructions require reusing reviewer sessions from the prior result; in that case reuse those exact childThreadIds and do not silently replace a required reviewer. Set fallbackAuthorized true only if the current instructions explicitly authorize a fallback for unavailable or incomplete reviews. For any assigned child review, pass this unique receipt ${reviewId} into the assignment and require a final JSON object with fields receipt, suggestion, vote, candidate, and reason. The receipt must match verbatim. Suggestion is the reviewer's own recommended wording (or null if none); vote is APPROVE, REJECT, or null only if chapter rules do not call for a ballot; candidate is the exact wording that vote concerns. Encode strings as JSON so multiline text and tags are preserved. Report missing or incomplete votes honestly.`,
+    script: sourceName,
+    source: entries.map(entry => ({ at: location(entry), ...(entry.sections > 1 ? { sections: entry.sectionIndexes } : {}),
+      jp: entry.japanese, raw: relative(entry.image) })),
+    ...(contextEntries.length ? { context: contextEntries.map(entry => `${location(entry)} ${entry.english}`) } : {}),
+    rules: instructions.map(item => `${relative(item.path)} @${createHash("sha256").update(item.text).digest("hex").slice(0, 16)}`),
+    ...(question ? { followup: question } : {}),
+    ...(question && previous?.candidate && previous.candidate !== passage.selected ? { priorCandidate: previous.candidate } : {}),
+    ...(previous?.reviewers?.length ? { priorReviewers: previous.reviewers.map(({ model, threadId }) => ({ model, threadId })) } : {}),
+    receipt: reviewId,
   };
-  const input = [txt(`${instructionText}\n\n${JSON.stringify(request, null, 2)}`)];
-  for (const imagePath of passage.images || []) input.push({ type: "localImage", path: imagePath });
-  return input;
+  return [txt([
+    "Refine only the selection. Use the listed AGENTS.md files in order, with closer files taking precedence. Read any revision you haven't read or no longer have in context. Ignore removed rules.",
+    "Open the listed raw page with view_image when needed, including when the rules require it. Paths are relative to the chapter.",
+    "Return the requested schema. Edit wording only, keeping selected tags and line breaks. Return null to keep the selection; in that case votes use the exact original selection.",
+    "Give each reviewer the receipt and request JSON with receipt, suggestion, vote, candidate, and reason. Votes concern the exact candidate. Report the required roster and missing reviews. Set approved, reuseRequired, and fallbackAuthorized according to the current rules.",
+    JSON.stringify(request),
+  ].join("\n"))];
 }
 
 function parseResult(text) {
@@ -200,7 +198,7 @@ async function reviewPassage({ directory, root, threadId, passage, instructions,
     if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error("An instruction file is outside the manga root.");
   }
   if (signal?.aborted) throw new Error("Review cancelled.");
-  const reviewId = require("node:crypto").randomUUID();
+  const reviewId = randomUUID();
   const events = [];
   const waitAbort = new AbortController();
   const cancelWait = () => waitAbort.abort(new Error("Review cancelled."));
@@ -217,7 +215,7 @@ async function reviewPassage({ directory, root, threadId, passage, instructions,
     try {
       onProgress?.("Reviewing the selected wording…");
       const { turn } = await rpc("turn/start", { threadId, ...modelSelection,
-        input: promptFor({ passage, instructions: currentInstructions, question, previous, reviewId }), outputSchema: OUTPUT_SCHEMA });
+        input: promptFor({ directory, passage, instructions: currentInstructions, question, previous, reviewId }), outputSchema: OUTPUT_SCHEMA });
       activeTurn = turn.id;
       if (signal?.aborted) abort();
       const deadline = Date.now() + 10 * 60 * 1000;
@@ -276,4 +274,4 @@ async function recordAcceptance({ directory, threadId, passage, result, replacem
   });
 }
 
-module.exports = { readInstructions, reviewPassage, recordAcceptance, parseChildEvidence, reviewDecision, requireCompletedTurn };
+module.exports = { readInstructions, promptFor, reviewPassage, recordAcceptance, parseChildEvidence, reviewDecision, requireCompletedTurn };
