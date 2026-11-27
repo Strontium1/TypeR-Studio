@@ -7516,10 +7516,101 @@
 
   /* ============================ documents ============================ */
 
+  const GRAYSCALE = 1;
+  const RGB = 3;
+  const colorModeOf = (doc) => doc.state.colorMode ?? doc.psd?.source?.colorMode ?? RGB;
+
+  const grayValue = (r, g, b) => Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+
+  const grayCanvas = (picture) => {
+    const canvas = asCanvas(picture);
+    if (!canvas.width || !canvas.height) return picture;
+    const ctx = canvas.getContext("2d");
+    let output;
+    let gray;
+    // Bound the pixel buffer even on tall pages, and share already gray pictures with Undo.
+    const rows = Math.max(1, Math.floor(262144 / canvas.width));
+    for (let y = 0; y < canvas.height; y += rows) {
+      const pixels = ctx.getImageData(0, y, canvas.width, Math.min(rows, canvas.height - y));
+      const data = pixels.data;
+      let changed = false;
+      for (let i = 0; i < data.length; i += 4) {
+        if (!data[i + 3] || (data[i] === data[i + 1] && data[i] === data[i + 2])) continue;
+        data[i] = data[i + 1] = data[i + 2] = grayValue(data[i], data[i + 1], data[i + 2]);
+        changed = true;
+      }
+      if (!changed) continue;
+      if (!output) {
+        output = newCanvas(canvas.width, canvas.height);
+        gray = output.getContext("2d");
+        gray.drawImage(canvas, 0, 0);
+      }
+      gray.putImageData(pixels, 0, y);
+    }
+    return output || picture;
+  };
+
+  const grayscaleLayers = (layers) => {
+    const converted = new WeakMap();
+    // Text styles, layer effects and paint use both long and short RGB channel names.
+    const convert = (value) => {
+      if (!value || typeof value !== "object") return value;
+      if (converted.has(value)) return converted.get(value);
+      let next = value;
+      if (typeof value.getContext === "function" || value instanceof ImageBitmap || value instanceof ImageData || value instanceof HTMLImageElement) next = grayCanvas(value);
+      else if (Array.isArray(value)) {
+        const items = value.map(convert);
+        if (items.some((item, index) => item !== value[index])) next = items;
+      } else if (Object.getPrototypeOf(value) === Object.prototype) {
+        const channels = [["red", "green", "blue"], ["r", "g", "b"], ["fr", "fg", "fb"]];
+        const keys = channels.find((names) => names.every((key) => Number.isFinite(value[key])));
+        if (keys) {
+          const [r, g, b] = keys.map((key) => value[key]);
+          if (r !== g || r !== b) {
+            const gray = keys[0] === "fr" ? grayValue(255 * r, 255 * g, 255 * b) / 255 : grayValue(r, g, b);
+            next = Object.assign({}, value, { [keys[0]]: gray, [keys[1]]: gray, [keys[2]]: gray });
+          }
+        } else next = fields(value, Object.keys(value));
+      }
+      converted.set(value, next);
+      return next;
+    };
+    const fields = (value, keys) => {
+      let next = value;
+      for (const key of keys) {
+        const result = convert(value[key]);
+        if (result !== value[key]) {
+          if (next === value) next = Object.assign({}, value);
+          next[key] = result;
+        }
+      }
+      return next;
+    };
+    return layers.map((layer) => {
+      // Masks, paths and embedded documents retain their own data and color space.
+      const next = fields(layer, ["bitmap", "raster", "params", "stroke", "effects"]);
+      const paint = (layer.paint || NONE).map((op) => fields(op, ["color", "spec", "canvas", "source", "pieces"]));
+      const raw = layer.raw && fields(layer.raw, ["canvas", "text", "effects", "vectorFill", "vectorStroke", "adjustment"]);
+      const changes = {};
+      if (paint.some((op, index) => op !== layer.paint[index])) changes.paint = paint;
+      if (raw !== layer.raw) changes.raw = raw;
+      return Object.keys(changes).length ? Object.assign({}, next, changes) : next;
+    });
+  };
+
   let nextId = 100;
   const newId = () => nextId++;
 
   const newRaster = (name, fields) => Object.assign({ id: newId(), kind: "raster", name, visible: true, opacity: 1, blend: "normal", bitmap: null, left: 0, top: 0, dx: 0, dy: 0, paint: NONE, group: null }, fields);
+
+  const flattenedBitmap = (doc) => {
+    const canvas = newCanvas(doc.width, doc.height);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, doc.width, doc.height);
+    paintDoc(doc, ctx, { keep: true });
+    return canvas;
+  };
 
   const createDoc = ({ name, path, width, height, resolution, layers, handle, psd, stamp, idml, surfaces, workPath }) => {
     const doc = {
@@ -11756,6 +11847,13 @@
   };
 
   const ops = {
+    convertColorMode(mode) {
+      const doc = app.doc;
+      if (!doc || (mode !== GRAYSCALE && mode !== RGB)) return;
+      const layers = mode === GRAYSCALE ? grayscaleLayers(doc.state.layers) : doc.state.layers;
+      if (colorModeOf(doc) === mode && layers.every((layer, index) => layer === doc.state.layers[index])) return;
+      commitState(doc, mode === GRAYSCALE ? "Grayscale" : "RGB Color", { colorMode: mode, layers });
+    },
     // Image > Canvas Size: the page changes around an anchor, 0 to 1 on each side
     resizeCanvas(width, height, ax, ay, fill) {
       const doc = app.doc;
@@ -12928,13 +13026,7 @@
     flatten() {
       const doc = app.doc;
       if (!doc) return;
-      const background = newRaster((app.names && app.names.background) || "Background", { isBackground: true });
-      const canvas = newCanvas(doc.width, doc.height);
-      const ctx = canvas.getContext("2d");
-      ctx.fillStyle = "#fff";
-      ctx.fillRect(0, 0, doc.width, doc.height);
-      paintDoc(doc, ctx, { keep: true });
-      background.bitmap = canvas;
+      const background = newRaster((app.names && app.names.background) || "Background", { isBackground: true, bitmap: flattenedBitmap(doc) });
       commitState(doc, "Flatten Image", { layers: [background], activeIds: [background.id] });
     },
     rasterizeText(id) {
@@ -15430,6 +15522,47 @@
         URL.revokeObjectURL(url);
       }
     },
+    // Batch Save's prepared copy never becomes a tab or shares its source's layers.
+    detachedFlattenedCopy(doc, layerName) {
+      const { name, width, height, resolution } = doc;
+      const layer = newRaster(layerName, { bitmap: flattenedBitmap(doc) });
+      const copy = createDoc({ name, width, height, resolution, path: "batch://" + newId(), layers: [layer] });
+      if (colorModeOf(doc) === GRAYSCALE) copy.state.colorMode = GRAYSCALE;
+      return copy;
+    },
+    // The mask is a page-sized binary selection. Store only its occupied bounds;
+    // the group hides its contents outside those bounds (black default color).
+    addDetachedGroup(doc, name, mask = null) {
+      const group = { id: newId(), kind: "group", name, visible: true, opacity: 1, blend: "pass through", open: true, group: null };
+      if (mask) {
+        const { width, height } = doc;
+        let left = width, top = height, right = 0, bottom = 0;
+        for (let y = 0, i = 0; y < height; y++) {
+          for (let x = 0; x < width; x++, i++) {
+            if (!mask[i]) continue;
+            if (x < left) left = x;
+            if (x >= right) right = x + 1;
+            if (y < top) top = y;
+            bottom = y + 1;
+          }
+        }
+        if (right > left) {
+          const canvas = newCanvas(right - left, bottom - top);
+          const ctx = canvas.getContext("2d");
+          const image = ctx.createImageData(canvas.width, canvas.height);
+          for (let y = top, i = 0; y < bottom; y++) {
+            for (let x = left; x < right; x++, i += 4) {
+              image.data[i] = image.data[i + 1] = image.data[i + 2] = mask[y * width + x] ? 255 : 0;
+              image.data[i + 3] = 255;
+            }
+          }
+          ctx.putImageData(image, 0, 0);
+          group.mask = { canvas, left, top, right, bottom, defaultColor: 0, paint: NONE };
+        }
+      }
+      doc.state.layers.push(group);
+      doc.state.activeIds = [group.id];
+    },
     // A file read for Batch Save: a document that no tab shows, let go with dropDetached()
     async readDetached(file, name) {
       if (/\.ps[db]$/i.test(name)) {
@@ -16572,19 +16705,34 @@
       }
       return "none";
     },
-    openFile(path, autoClose = false) {
+    openFile(path, autoClose = false, fromPanel = false) {
       const raw = String(path);
-      const pages = window.TypeRApp && window.TypeRApp.pagesComing && window.TypeRApp.pagesComing();
-      if (pages) return pages.then(() => host.openFile(raw, autoClose));
+      const name = raw.split(/[\\/]/).pop();
+      const fail = (error) => JSON.stringify({ ok: false, path: raw, error: String((error && error.message) || error) });
+      const api = window.TypeRApp;
+      const pages = api && api.pagesComing && api.pagesComing();
+      if (pages) return pages.then(() => host.openFile(raw, autoClose, fromPanel));
+      // Restore any unsaved document before reading a chapter page from disk.
+      const restoring = window.TypeRSession && window.TypeRSession.restoring();
+      if (restoring) return restoring.catch(() => null).then(() => host.openFile(raw, autoClose, fromPanel));
+      // Only the bridge's panel requests carry the stale startup position: an editor command or a
+      // direct evalScript call is intentional and must never be arbitrated away. A skip answers
+      // with the document that really stayed in front, actual path and key, so the panel aligns.
+      if (fromPanel) {
+        const verdict = api && typeof api.reconcileStartupPage === "function" && api.reconcileStartupPage(raw);
+        if (verdict && verdict.action === "skip") {
+          return JSON.stringify({ ok: true, path: verdict.keep, documentKey: "web:" + app.doc.id });
+        }
+      }
       const previous = app.doc;
       const known = app.docs.find((doc) => doc.path === raw);
       const done = async (doc) => {
-        // Script-driven page changes use this host call, not the app's pager.
-        // Close through the app so pending saves and unsaved changes are respected.
+        // Script-driven page changes use this host call, not the app's pager. Close through the
+        // app so pending saves and unsaved changes are respected.
         if (autoClose && previous && previous !== doc && app.docs.includes(previous)) {
-          await window.TypeRApp.closeDoc(previous);
-          // A save/discard question activates the old page, even when cancelled.
-          if ((app.doc === previous || !app.docs.includes(previous)) && app.docs.includes(doc)) setDoc(doc);
+          // The script-aware close never pulls the old page into front for its save question, so
+          // the new page stays selected: no compensating setDoc, nothing stale to reactivate.
+          await api?.closeDocFromScript?.(previous);
         }
         return JSON.stringify({ ok: true, path: raw, documentKey: "web:" + doc.id });
       };
@@ -16592,12 +16740,7 @@
         setDoc(known);
         return done(known);
       }
-      const name = raw.split(/[\\/]/).pop();
-      const fail = (error) => JSON.stringify({ ok: false, path: raw, error: String((error && error.message) || error) });
-      // Restore any unsaved document before reading a chapter page from disk.
-      const restoring = window.TypeRSession && window.TypeRSession.restoring();
-      if (restoring) return restoring.catch(() => null).then(() => host.openFile(raw, autoClose));
-      const source = window.TypeRApp?.chapterHandle?.(raw);
+      const source = api?.chapterHandle?.(raw);
       if (source) return source.getFile().then((file) => ops.openBlob(file, name, raw, source)).then(done, fail);
       const file = app.files.get(raw);
       if (file) return ops.openBlob(file, name, raw).then(done, fail);
@@ -16797,8 +16940,9 @@
   // A smart paste doesn't hold clicks back: the panel queues the ones made meanwhile
   const SMART_PASTE_CALL = /^\s*(smartPasteCapture|smartPasteMeasure|smartPasteCommit|restoreHistoryState)\s*\(/;
 
-  // ExtendScript's evalScript: the panel sends a line of JavaScript
-  const evalScript = (script, callback) => {
+  // ExtendScript's evalScript: the panel sends a line of JavaScript. `fromPanel` is set by the
+  // bridge for the panel's own calls; direct editor/test calls leave it unset.
+  const evalScript = (script, callback, fromPanel) => {
     const source = String(script);
     const quiet = QUIET_CALL.test(source) || SMART_PASTE_CALL.test(source);
     if (!quiet) {
@@ -16807,8 +16951,15 @@
     }
     let result;
     try {
+      // Only a panel page request needs the marked call; other scripts keep the real host (and
+      // its `this`), so the override cannot change what they do.
+      let scope = host;
+      if (fromPanel && /^\s*openFile\s*\(/.test(source)) {
+        scope = Object.create(host);
+        scope.openFile = (path, autoClose = false) => host.openFile(path, autoClose, true);
+      }
       // eslint-disable-next-line no-new-func
-      result = new Function("host", "with (host) { return (" + source + "\n); }")(host);
+      result = new Function("host", "with (host) { return (" + source + "\n); }")(scope);
     } catch (error) {
       if (!(error instanceof ReferenceError)) console.warn("TypeR demo:", error, source.slice(0, 120));
       result = "";
@@ -16842,6 +16993,9 @@
     evalScript,
     drawTextLayer,
     paintDoc,
+    colorModeOf,
+    GRAYSCALE,
+    RGB,
     offCard,
     canvasFits,
     visualOf,

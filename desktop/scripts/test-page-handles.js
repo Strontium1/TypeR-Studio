@@ -10,7 +10,7 @@ const read = name => fs.readFileSync(path.join(__dirname, "../../web", name), "u
 const editor = read("app.js");
 const photoshop = read("photoshop.js");
 const between = (source, start, end) => {
-  const at = source.indexOf(start);
+  const at = typeof start === "string" ? source.indexOf(start) : source.search(start);
   const stop = source.indexOf(end, at);
   assert.ok(at >= 0 && stop > at, `source boundaries: ${start}`);
   return source.slice(at, stop).trim().replace(/,$/, "");
@@ -19,7 +19,7 @@ const methods = [
   between(photoshop, "async openBlob(file, name, path, handle,", "// A file read for Batch Save"),
   between(photoshop, "fileWritten(doc, file) {", "    fileStamp,"),
   between(photoshop, "rememberHandle(file, handle) {", "fontsReady() {"),
-  between(photoshop, "openFile(path, autoClose = false) {", "// A document already open is read"),
+  between(photoshop, /openFile\(path, autoClose\b/, "// A document already open is read"),
 ].join(",\n");
 const setup = () => vm.runInNewContext(`
   const app = { docs: [], files: new Map() };

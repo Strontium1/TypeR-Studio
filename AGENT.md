@@ -8,6 +8,32 @@ Build content with `npm run content -- --regular-install` for the usual
 installation and profile. Use `npm run content` for the standalone test build.
 See [LOCAL-TEXT-DETECTION.md](LOCAL-TEXT-DETECTION.md) for setup and verification.
 
+## Batch Save: Prepare CLRD
+
+`feat/batch-save-clrd-action` adds **Prepare CLRD** to the Batch Save Action dropdown
+without changing recorded Actions. It requires PSD/PSB and processes detached copies:
+the normal white-backed flatten becomes `Base Image`, with an empty `CLRD` group above it.
+Text detection runs locally on the flattened pixels and applies the standard Detect Text
+margin. The group mask reveals the detected areas without altering `Base Image`. An empty
+detection leaves the group unmasked; a detector failure does the same and reports the page.
+Additional flat formats can be exported in the same batch.
+
+Run `node scripts/test-text-mask-e2e.js` from `desktop` after `npm run content` to check
+the action with synthetic lettering and an isolated profile.
+
+## Startup page navigation loop
+
+The editor and script panel persist their starting pages independently. If the panel
+requests a stale chapter page while a different page with unsaved work is restored,
+Auto close PSD must not take that restored page out of the editor. Also, a script
+auto-close prompt must not activate the old page just to ask about saving: document
+activation drives panel navigation and can start a feedback loop. Ordinary Close
+can still activate the document it is closing.
+
+Run `node scripts/test-startup-page-loop.js` from `desktop` after `npm run content`.
+The regression uses synthetic PSDs and an isolated profile with conflicting saved
+editor and panel positions. Keep using a throwaway profile for startup tests.
+
 ## Text detection channel repair (2026-11-17)
 
 `fix/text-detection-furigana-gaps` branches from `feat/txt-script-sync` and
@@ -67,8 +93,7 @@ There are **3 cached remote-tracking branches**: `origin/main`,
 `origin/feat/whats-new-highlights`, and `origin/text-masking-and-stuff`.
 `origin/HEAD -> origin/main` is a symbolic reference, not another branch.
 These are the locally cached references, not a fresh inventory from GitHub.
-Recheck with `git branch -vv` and `git branch -r`; backup branches created later
-will increase the count.
+Recheck with `git branch -vv` and `git branch -r`.
 
 ## Local fixes to retain
 
@@ -221,16 +246,11 @@ If there are uncommitted changes, inspect them and preserve them in an appropria
 commit or explicitly managed stash before continuing. Never discard them.
 
 ```powershell
-git switch fix/chapter-page-save-handles
-if ($LASTEXITCODE -ne 0) { throw 'Branch switch failed' }
-$backupBranch = 'backup/page-fixes-' + (Get-Date -Format 'yyyyMMdd-HHmmssfff')
-git branch $backupBranch
-if ($LASTEXITCODE -ne 0) { throw 'Backup branch failed' }
 git fetch --prune origin
 if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
 git log --oneline HEAD..origin/main
 git log --oneline origin/main..HEAD
-git rebase origin/main
+git rebase --no-update-refs origin/main
 if ($LASTEXITCODE -ne 0) { throw 'Resolve or abort the rebase before proceeding' }
 ```
 
@@ -377,8 +397,7 @@ the working tree clean after authorized changes are committed.
 ## Upstream refresh on 2026-11-15
 
 Rebased `fix/chapter-page-save-handles` onto upstream `c18f184` (42 new upstream
-commits since `407a97e`). The original local branch is preserved at
-`backup/page-fixes-20261115-231350451`.
+commits since `407a97e`).
 Two conflicts in `web/app.js` were resolved by keeping upstream's raw/PSD page
 deduplication together with local writable-handle registration and lazy chapter
 restoration. All four local behavior fixes remain. The auto-close test extraction
@@ -432,8 +451,7 @@ refresh entry for its final state.
 Fetched `origin` again and rebased `feat/txt-script-sync` onto `43de3d1`, with no
 conflicts. This includes upstream's fixed-box last-line visibility and updated
 Sharp/Faux Bold/stroke/black-text-opacity rendering. All ten local commits were
-retained; two-way TXT sync is now `aae6f69`. Pre-rebase branch:
-`backup/txt-two-way-before-rebase-20261117-210826915`.
+retained; two-way TXT sync is now `aae6f69`.
 
 The 18 page-handle/auto-close tests, syntax checks, and diff checks passed after
 rebasing. The rebuilt Windows package passed the full TXT sync and chapter
@@ -455,8 +473,7 @@ At the user's request, fetched upstream and rebased
 `fix/text-detection-furigana-gaps` onto `origin/main`. Upstream remained at
 `43de3d1`, so the branch was already up to date and no commits changed. The
 algorithm remains `b609ca4`; all earlier page/session, Generative Fill, and
-two-way TXT sync changes remain. Pre-rebase branch:
-`backup/text-detection-before-rebase-20261117-232221467`.
+two-way TXT sync changes remain.
 
 Rebuilt Windows x64 at
 `desktop/dist/text-detection-furigana-gaps-refreshed/win-unpacked`.
@@ -497,6 +514,37 @@ selected the bundled refresh and checked the signed update feed.
 The installed executable and archive match the tested package. The official
 update feed is byte-for-byte identical to the prior installation. The rollback
 copy is at `desktop/dist/local-backups/2026-11-19-001525563-before-0.1.6-refresh/typer-studio`.
+
+## Live Windows rebuild (2026-11-20)
+
+`origin/main` stayed at `a35fc10` when the `v0.1.6` tag was fetched. All eight
+working branches already descended from that tip; no branch history was rewritten.
+The regular Windows build uses `fix/startup-page-navigation-loop` at `dcb178f`
+(content `045ff14cce31a9f6`), including PSD color modes and Prepare CLRD.
+
+The package is at `desktop/dist/startup-page-navigation-regular/win-unpacked`.
+It passed the restart loop, chapter session, offline detection/Batch Save,
+detached CLRD, and PSD color-mode integration tests. Only the executable and
+`resources/app.asar` differed from the existing installation. They were copied
+and hash-verified; the official updater configuration and real profile were left
+untouched. The installed executable passed the startup-loop regression in an
+isolated profile. The full rollback copy is at
+`desktop/dist/local-backups/2026-11-20-143133606-before-startup-page-navigation/typer-studio`.
+
+## TypeR 0.1.7 upstream refresh (2026-11-22)
+
+Rebased only `fix/startup-page-navigation-loop` onto `origin/main` at `0de8ba3`.
+All 22 local patches reapplied unchanged; the other local branches were not moved.
+The regular Windows x64 package is at
+`desktop/dist/upstream-v0.1.7-regular/win-unpacked` (content `baae4a94c648754d`).
+
+All 70 focused tests passed. The package passed the startup-loop, chapter
+session, two-way TXT, PSD color mode, detached CLRD, offline text detection and
+Batch Save, and synthetic Generative Fill controls checks. The installed
+executable and `resources/app.asar` match the package; the installed executable
+also passed the startup-loop check in an isolated profile. The official update
+feed and real profile were left untouched. The prior installation is at
+`desktop/dist/local-backups/2026-11-22-105211804-before-v0.1.7-refresh/typer-studio`.
 
 ## Regular installation refresh (2026-11-25)
 

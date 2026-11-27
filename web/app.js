@@ -6566,6 +6566,7 @@
   // is grown by `link` to be joined). Further apart, as the eye sees them, they're two areas: a
   // sound effect beside a balloon, two sound effects across a panel's border.
   const textLink = (doc) => Math.max(1, Math.round(textGrow(doc) / 2));
+  const grownTextMask = (mask, page, doc) => TextMask.dilate(TextMask.bridge(mask, page.data, doc.width, doc.height), doc.width, doc.height, textGrow(doc));
   const textMaskMessage = (error) => {
     return T("The text detection didn't go through.") + ` (${error?.message || error})`;
   };
@@ -6615,7 +6616,7 @@
       toast(fill(T("The text of {name} is found: choose Detect Text again on it."), { name: doc.name }));
       return;
     }
-    const grown = TextMask.dilate(TextMask.bridge(mask, page.data, doc.width, doc.height), doc.width, doc.height, textGrow(doc));
+    const grown = grownTextMask(mask, page, doc);
     const areas = selectionAreas(doc, grown, page);
     if (!areas.length) {
       toast(T("No text found on this page."));
@@ -14665,6 +14666,39 @@
   // While the pages come back: a page TypeR asks for meanwhile waits for them (openFile in
   // photoshop.js)
   let pagesComing = null;
+  // The panel restores its own position. Keep the editor's restored chapter page in front
+  // until the panel acknowledges it, the document changes, or the user takes over.
+  let startupPage = null;
+  let startupAlignTimer = 0;
+  const disarmStartupArbitration = () => {
+    startupPage = null;
+    clearTimeout(startupAlignTimer);
+    startupAlignTimer = 0;
+  };
+  const reconcileStartupPage = (raw) => {
+    if (!startupPage) return { action: "proceed" };
+    if (raw === startupPage || app.doc?.path !== startupPage) {
+      disarmStartupArbitration();
+      return { action: "proceed" };
+    }
+    if (!chapter?.pages.some((page) => pageKey(page) === raw)) return { action: "proceed" };
+    // Coalesce stale requests, and don't call back into the panel while it's asking to open.
+    if (!startupAlignTimer) {
+      startupAlignTimer = setTimeout(() => {
+        startupAlignTimer = 0;
+        if (startupPage && app.doc?.path === startupPage) panelBridge()?.showPage?.(startupPage);
+      }, 0);
+    }
+    return { action: "skip", keep: startupPage };
+  };
+  // Listen in both documents: input in the panel doesn't bubble to the editor.
+  const trustedNavigationInput = (event) => {
+    if (startupPage && event.isTrusted) disarmStartupArbitration();
+  };
+  for (const type of ["pointerdown", "keydown"]) {
+    window.addEventListener(type, trustedNavigationInput, true);
+    ui.frame.addEventListener("load", () => ui.frame.contentDocument?.addEventListener(type, trustedNavigationInput, true));
+  }
   const restoreChapter = async () => {
     const kept = await window.TypeRSession.lastChapter(() => folderStore("readonly", (store) => store.get("chapter")));
     if (!kept || !Array.isArray(kept.pages)) return;
@@ -15773,6 +15807,7 @@
   // in JPEG, PNG, WebP and PSD at once. Each format gets its own folder, as in Photoshop, next to the
   // images or in another folder; a browser that can't write to a folder downloads them.
   const BATCH_STORE = "typer.web.batchSave";
+  const BATCH_CLRD = "clrd";
   const BATCH_FORMATS = [
     { id: "jpeg", label: "JPEG", folder: "JPEG", extension: ".jpg", type: "image/jpeg", fits: true },
     { id: "png", label: "PNG", folder: "PNG", extension: ".png", type: "image/png", fits: true },
@@ -15809,7 +15844,12 @@
       webpQuality: quality(saved.webpQuality),
       fit: { jpeg: fit("jpeg"), png: fit("png"), webp: fit("webp") },
       // Run an action first, as the Image Processor's Run Action (actions.js)
-      action: { on: Boolean(saved.action && saved.action.on), set: (saved.action && saved.action.set) || "", name: (saved.action && saved.action.name) || "" },
+      action: {
+        on: Boolean(saved.action?.on),
+        builtin: saved.action?.builtin === BATCH_CLRD ? BATCH_CLRD : "",
+        set: saved.action?.set || "",
+        name: saved.action?.name || "",
+      },
     };
   };
 
@@ -16045,28 +16085,34 @@
 
     // 4. An action played on each image before it is saved
     const Actions = window.TypeRActions;
-    const actionChoices = Actions ? Actions.list().flatMap((set) => set.actions.map((name) => ({ set: set.name, name }))) : [];
-    let syncAction = () => {};
-    if (actionChoices.length) {
-      const four = step("4", T("Action"));
-      const runIt = check(four, T("Run an action first"), () => settings.action.on, (on) => { settings.action.on = on; });
-      const select = make("select", "bsave__action", four);
-      select.setAttribute("aria-label", T("Action"));
-      actionChoices.forEach(({ set, name }, at) => {
-        const option = make("option", "", select, `${name} (${set})`);
-        option.value = String(at);
-      });
-      const at = actionChoices.findIndex((one) => one.set === settings.action.set && one.name === settings.action.name);
-      select.value = String(Math.max(0, at));
-      const pick = () => Object.assign(settings.action, actionChoices[Number(select.value)] || actionChoices[0]);
-      pick();
-      select.addEventListener("change", pick);
-      make("p", "bsave__note", four, T("Each image is opened, the action is played on it, then it is saved. Open documents keep the action's steps in their history."));
-      syncAction = () => {
-        runIt.sync();
-        select.disabled = !settings.action.on;
-      };
-    } else settings.action.on = false;
+    const actionChoices = Actions ? Actions.list().flatMap((set) => set.actions.map((name) => ({ builtin: "", set: set.name, name }))) : [];
+    if (!actionChoices.length && !settings.action.builtin) settings.action.on = false;
+    actionChoices.push({ builtin: BATCH_CLRD, set: "", name: "" });
+    const four = step("4", T("Action"));
+    const runIt = check(four, T("Run an action first"), () => settings.action.on, (on) => { settings.action.on = on; });
+    const select = make("select", "bsave__action", four);
+    select.setAttribute("aria-label", T("Action"));
+    actionChoices.forEach(({ builtin, set, name }, at) => {
+      const option = make("option", "", select, builtin === BATCH_CLRD ? T("Prepare CLRD") : `${name} (${set})`);
+      option.value = String(at);
+    });
+    const at = actionChoices.findIndex((one) => one.builtin === settings.action.builtin && one.set === settings.action.set && one.name === settings.action.name);
+    select.value = String(Math.max(0, at));
+    const pick = () => Object.assign(settings.action, actionChoices[Number(select.value)] || actionChoices[0]);
+    const preparesCLRD = () => settings.action.on && settings.action.builtin === BATCH_CLRD;
+    pick();
+    select.addEventListener("change", () => { pick(); render(); });
+    const actionNote = make("p", "bsave__note", four);
+    const psdRequired = T("Prepare CLRD requires PSD/PSB. You can also select other formats.");
+    const syncAction = () => {
+      runIt.sync();
+      select.disabled = !settings.action.on;
+      actionNote.textContent = preparesCLRD()
+        ? settings.formats.psd
+          ? T("Flattens each copy to Base Image and adds a CLRD group masked to detected text. The original documents stay unchanged.")
+          : psdRequired
+        : T("Each image is opened, the action is played on it, then it is saved. Open documents keep the action's steps in their history.");
+    };
 
     let okButton = null;
     const sameFolder = () => toFolder && settings.target === "same" && canSame();
@@ -16074,7 +16120,7 @@
     const ready = () => {
       const images = settings.source === "open" ? app.docs.length > 0 : Boolean(state.items && state.items.length) && !state.scanning;
       const place = !toFolder || (sameFolder() ? Boolean(sameRoot()) : Boolean(state.targetFolder));
-      return images && place && BATCH_FORMATS.some((format) => settings.formats[format.id]);
+      return images && place && (!preparesCLRD() || settings.formats.psd) && BATCH_FORMATS.some((format) => settings.formats[format.id]);
     };
     function render() {
       syncSource();
@@ -16117,7 +16163,7 @@
         return;
       }
       if (!ready()) {
-        toast(T(BATCH_FORMATS.some((format) => settings.formats[format.id]) ? "Choose the images and where to save them first." : "Choose at least one format."));
+        toast(preparesCLRD() && !settings.formats.psd ? psdRequired : T(BATCH_FORMATS.some((format) => settings.formats[format.id]) ? "Choose the images and where to save them first." : "Choose at least one format."));
         resolve(null);
         return;
       }
@@ -16135,7 +16181,8 @@
         root: !toFolder ? null : same ? sameRoot() : state.targetFolder,
         // Next to open documents in subfolders: each one's PNG/, PSD/… is in its subfolder's place
         keepTree: fromFolder ? settings.subfolders && settings.keepTree : same,
-        action: settings.action.on && Actions ? Actions.find(settings.action.set, settings.action.name) : null,
+        prepareCLRD: preparesCLRD(),
+        action: settings.action.on && !preparesCLRD() && Actions ? Actions.find(settings.action.set, settings.action.name) : null,
       });
     });
     ui.modal.classList.add("modal--batch");
@@ -16182,7 +16229,7 @@
   const batchSaveNow = async () => {
     const choice = await askBatchSave();
     if (!choice) return;
-    const { settings, items, root, keepTree, action } = choice;
+    const { settings, items, root, keepTree, action, prepareCLRD } = choice;
     // A step TypeR can't play: no page is saved half done
     const unplayable = action && window.TypeRActions.unplayable(action);
     if (unplayable) {
@@ -16224,13 +16271,36 @@
     };
     if (root) {
       const existing = [];
+      const sources = prepareCLRD ? items.map((item) => item.handle || item.doc?.handle).filter((handle) => handle?.kind === "file") : [];
+      const protectedFiles = [];
       for (const { outputs } of plan) {
         for (const output of outputs) {
           const folder = await folderOf(output.dir, false).catch(() => null);
-          if (folder && (await folder.getFileHandle(output.name).catch(() => null))) existing.push([...output.dir, output.name].join("/"));
+          const handle = folder && await folder.getFileHandle(output.name).catch(() => null);
+          if (!handle) continue;
+          const path = [...output.dir, output.name].join("/");
+          let source = prepareCLRD && await tabOfFile(handle);
+          if (prepareCLRD && !source && handle.isSameEntry) {
+            for (const original of sources) {
+              if (original.name.toLowerCase() === output.name.toLowerCase() && await handle.isSameEntry(original).catch(() => false)) {
+                source = true;
+                break;
+              }
+            }
+          }
+          (source ? protectedFiles : existing).push(path);
         }
       }
       folders.clear();
+      if (protectedFiles.length) {
+        await dialog({
+          title: T("Batch Save"),
+          body: fill(T("Prepare CLRD would overwrite these originals: {list}. Choose another destination."), { list: protectedFiles.join(" · ") }),
+          ok: "OK",
+          cancel: false,
+        });
+        return;
+      }
       if (existing.length) {
         const body = document.createElement("div");
         body.className = "batch";
@@ -16267,6 +16337,7 @@
     // With an action: each image in front while it plays, the page in front now back at the end
     const front = app.doc;
     const actionErrors = [];
+    const maskErrors = [];
     // Written aside: the pages stay free meanwhile. Each open page is saved as it is when its
     // turn comes; one closed before then is left out.
     const task = background(T("Batch Save"));
@@ -16276,29 +16347,52 @@
       if (item.doc && !app.docs.includes(item.doc)) continue;
       let doc = item.doc;
       let file = null;
+      let prepared = null;
       try {
         if (!doc) {
           file = item.file || (await item.handle.getFile());
           doc = await ops.readDetached(file, item.name);
         }
-        if (action) {
+        if (prepareCLRD) {
+          prepared = ops.detachedFlattenedCopy(doc, "Base Image");
+          if (!item.doc) {
+            ops.dropDetached(doc);
+            doc = null;
+          }
+          let mask = null;
+          task.say(fill(T("Finding text in {current}/{total}: {name}…"), { current: index + 1, total: plan.length, name: item.name }));
+          await nextPaint();
+          try {
+            if (!TextMask) throw new Error(T("Local text detection is unavailable."));
+            const page = ops.reshapePage(null, prepared);
+            const found = await TextMask.detect(page, { confidence: TextMask.load().confidence });
+            mask = grownTextMask(found.mask, page, prepared);
+          } catch (error) {
+            console.warn("TypeR web: Prepare CLRD text detection failed", error);
+            maskErrors.push(item.name);
+          }
+          ops.addDetachedGroup(prepared, "CLRD", mask);
+          task.say(fill(T("Saving {current}/{total}: {name}…"), { current: index + 1, total: plan.length, name: item.name }));
+        } else if (action) {
           // An image of the folder becomes a page for as long as the action plays
           if (!item.doc) PS.setActiveDoc(doc);
           const outcome = await window.TypeRActions.playForBatch(action, doc);
           if (outcome.error) actionErrors.push(`${item.name}: ${outcome.error}`);
         }
+        const exportDoc = prepared || doc;
         for (const output of outputs) {
           const { format } = output;
           if (format.id === "psd") {
-            const savedId = item.doc ? doc.history[doc.historyIndex].id : null;
+            const updateOpen = item.doc && !prepared;
+            const savedId = updateOpen ? doc.history[doc.historyIndex].id : null;
             // A PSD from the folder goes as it is: nothing in it has changed
-            const blob = file && !action && /\.ps[db]$/i.test(item.name) ? file : new Blob([await window.TypeRPSD.write(doc, output.name)], { type: "image/vnd.adobe.photoshop" });
+            const blob = file && !action && !prepared && /\.ps[db]$/i.test(item.name) ? file : new Blob([await window.TypeRPSD.write(exportDoc, output.name)], { type: "image/vnd.adobe.photoshop" });
             const handle = await keep(blob, output);
-            if (item.doc) written.push({ doc, name: output.name, handle, savedId, onDisk: handle ? await handle.getFile() : null });
+            if (updateOpen) written.push({ doc, name: output.name, handle, savedId, onDisk: handle ? await handle.getFile() : null });
             continue;
           }
-          const canvas = fittedCanvas(flattened(doc, format.id === "jpeg" ? "#fff" : null), settings.fit[format.id]);
-          const blob = await PS.withResolution(await new Promise((done) => canvas.toBlob(done, format.type, settings[QUALITY_KEYS[format.id] || "quality"] / 100)), doc.resolution);
+          const canvas = fittedCanvas(flattened(exportDoc, format.id === "jpeg" ? "#fff" : null), settings.fit[format.id]);
+          const blob = await PS.withResolution(await new Promise((done) => canvas.toBlob(done, format.type, settings[QUALITY_KEYS[format.id] || "quality"] / 100)), exportDoc.resolution);
           if (!blob) throw new Error(`the browser could not make the ${format.label}`);
           await keep(blob, output);
         }
@@ -16307,6 +16401,7 @@
         console.error(error);
         failed.push(item.name);
       } finally {
+        if (prepared) ops.dropDetached(prepared);
         if (doc && !item.doc && app.docs.includes(doc)) ops.closeDoc(doc);
         else if (doc && !item.doc) ops.dropDetached(doc);
       }
@@ -16333,7 +16428,10 @@
       if (onDisk) ops.fileWritten(doc, onDisk);
       ops.markSaved(doc, savedId);
     });
-    const actionSaid = actionErrors.length ? fill(T("The action stopped on: {list}"), { list: actionErrors.join(" · ") }) : "";
+    const actionSaid = [
+      actionErrors.length ? fill(T("The action stopped on: {list}"), { list: actionErrors.join(" · ") }) : "",
+      maskErrors.length ? fill(T("Could not detect text for the CLRD mask on: {list}"), { list: maskErrors.join(" · ") }) : "",
+    ].filter(Boolean).join(" ");
     if (failed.length) toast(`${fill(T("Saved: {saved}. Could not save: {names}"), { saved, names: failed.join(", ") })} ${actionSaid}`.trim(), true);
     else toast(`${fill(T("Images saved: {count}."), { count: saved })} ${actionSaid}`.trim(), Boolean(actionSaid));
   };
@@ -16648,7 +16746,12 @@
     if (PS.isDirty(doc)) {
       let answer = batch && batch.answer;
       if (!answer) {
-        PS.setActiveDoc(doc);
+        // A script's auto-close asks about a page that is not in front. Activating it just for
+        // the question echoes the temporary page into the panel and persists it as this
+        // session's page (the document listeners in session.js). save() is given the document
+        // explicitly and the dialog already names it, so nothing here needs it selected.
+        // Ordinary Close keeps selecting the page as before.
+        if (!batch || !batch.fromScript) PS.setActiveDoc(doc);
         let all = null;
         answer = await dialog({
           title: doc.name,
@@ -20063,6 +20166,10 @@
       { label: "Levels…", keys: "Cmd+L", enabled: hasDoc, action: showLevels },
       // On a mask or the Quick Mask: black and white change places
       { label: "Invert", keys: "Cmd+I", enabled: () => Boolean(maskedTarget() || (app.doc && app.doc.state.quickMask)), action: invertTarget },
+      { label: "Mode", submenu: [
+        { label: "Grayscale", enabled: hasDoc, check: () => hasDoc() && PS.colorModeOf(app.doc) === PS.GRAYSCALE, action: () => ops.convertColorMode(PS.GRAYSCALE) },
+        { label: "RGB Color", enabled: hasDoc, check: () => hasDoc() && PS.colorModeOf(app.doc) === PS.RGB, action: () => ops.convertColorMode(PS.RGB) },
+      ] },
       null,
       { label: "Canvas Size…", keys: "Alt+Cmd+C", enabled: hasDoc, action: askCanvasSize },
       { label: "Image Size…", keys: "Alt+Cmd+I", enabled: hasDoc, action: askImageSize },
@@ -22225,6 +22332,7 @@
       dialog({ title: "TypeR", body: detail.text }).then((answer) => detail.answer(Boolean(answer)));
     } else if (type === "document") {
       const at = pageOf(detail);
+      if (startupPage && detail?.path !== startupPage) disarmStartupArbitration();
       if (at >= 0) {
         chapter.at = at;
         if (window.TypeRSession) window.TypeRSession.chapterPage(chapter.pages[at].file.name);
@@ -22847,6 +22955,7 @@
     // The chapter's pages after them: the documents that are its pages are found again
     pagesComing = documents.catch(() => null).then(restoreChapter).catch((error) => console.warn("TypeR web: the chapter", error)).finally(() => { pagesComing = null; });
     await pagesComing;
+    startupPage = pageOf(app.doc) >= 0 ? app.doc.path : null;
     renderStartRecent();
     registerWorker();
     window.TypeRApp.booted = true;
@@ -22999,6 +23108,11 @@
     startTextBatch,
     openInPhotoshop,
     closeDoc,
+    // A script's auto-close, via openFile(path, true) in photoshop.js: ask to save/discard the
+    // page being closed without selecting it first, so the question cannot change the page the
+    // panel and the session think is in front.
+    closeDocFromScript: (doc) => closeDoc(doc, { fromScript: true }),
+    reconcileStartupPage,
     switchDoc,
     newDocument,
     setTool,

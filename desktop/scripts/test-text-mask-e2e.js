@@ -1,4 +1,4 @@
-// Run the real local detector through Detect Text and batch review. Run after npm run content.
+// Run the real local detector through Detect Text, batch review and Prepare CLRD. Run after npm run content.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -164,6 +164,83 @@ async function main() {
     await page.waitForSelector(".reviewbar", { state: "hidden" });
     console.log("ok batch review uses the same offline mask");
 
+    const batchCLRD = async (withMask) => {
+      await page.evaluate(async (withMask) => {
+        const { app } = TypeRPhotoshop;
+        const doc = app.doc;
+        const root = await navigator.storage.getDirectory();
+        const target = await root.getDirectoryHandle(withMask ? "clrd-detected" : "clrd-fallback", { create: true });
+        let source, input, originalBytes;
+        if (withMask) {
+          localStorage.setItem("typer.web.batchSave", JSON.stringify({ formats: { psd: false, png: true } }));
+        } else {
+          source = await root.getDirectoryHandle("clrd-originals", { create: true });
+          input = await source.getFileHandle(doc.name.replace(/\.png$/, ".psd"), { create: true });
+          originalBytes = new Uint8Array(await TypeRPSD.write(doc, input.name));
+          const writer = await input.createWritable();
+          await writer.write(originalBytes);
+          await writer.close();
+        }
+        window.clrdTest = { doc, state: doc.state, historyIndex: doc.historyIndex, savedId: doc.savedId, handle: doc.handle, name: doc.name, target, input, originalBytes };
+        window.showDirectoryPicker = async ({ id }) => id === "typer-batch-source" ? source : target;
+        TypeRApp.MENUS.flatMap(entry => entry[1] || []).find(entry => entry?.label === "Batch Save…").action();
+      }, withMask);
+      const dialog = page.locator(".modal--batch");
+      const sections = dialog.locator(".bsave__step");
+      const picker = { name: "Choose a folder…" };
+      const action = dialog.getByRole("combobox", { name: "Action" });
+      const save = dialog.getByRole("button", { name: "Save", exact: true });
+      if (withMask) {
+        await dialog.getByLabel("Run an action first").check();
+        await action.selectOption({ label: "Prepare CLRD" });
+        await sections.nth(1).getByRole("button", picker).click();
+        assert(await save.isDisabled(), "Prepare CLRD must require PSD");
+        await dialog.getByRole("checkbox", { name: "PSD", exact: true }).check();
+      } else {
+        assert.equal(await action.locator("option:checked").textContent(), "Prepare CLRD", "selected action persists");
+        await dialog.getByRole("button", { name: "A folder", exact: true }).click();
+        await sections.nth(0).getByRole("button", picker).click();
+        await dialog.getByRole("button", { name: "Another folder", exact: true }).click();
+        await sections.nth(1).getByRole("button", picker).click();
+      }
+      await save.click();
+      await page.getByText(withMask ? /Images saved: 1\./ : /Could not detect text for the CLRD mask on:/).first().waitFor();
+      const result = await page.evaluate(async () => {
+        const { doc, state, historyIndex, savedId, handle, name, target, input, originalBytes } = window.clrdTest;
+        const psd = await target.getDirectoryHandle("PSD");
+        const output = await (await psd.getFileHandle(name.replace(/\.png$/, ".psd"))).getFile();
+        const copy = await TypeRPhotoshop.ops.readDetached(output, output.name);
+        try {
+          const png = await target.getDirectoryHandle("PNG");
+          const [base, group] = copy.state.layers;
+          const sourceAfter = input && new Uint8Array(await (await input.getFile()).arrayBuffer());
+          return {
+            originalUnchanged: TypeRPhotoshop.app.doc === doc && doc.state === state && doc.historyIndex === historyIndex && doc.savedId === savedId && doc.handle === handle && doc.name === name,
+            sourceUnchanged: !sourceAfter || sourceAfter.length === originalBytes.length && sourceAfter.every((byte, at) => byte === originalBytes[at]),
+            png: (await png.getFileHandle(name)).name,
+            layers: copy.state.layers.map(({ name, kind }) => [name, kind]),
+            mask: group.mask ? {
+              backdrop: group.mask.defaultColor,
+              revealed: group.mask.canvas.getContext("2d").getImageData(0, 0, group.mask.canvas.width, group.mask.canvas.height).data.some((value, index) => index % 4 === 0 && value === 255),
+            } : null,
+            basePixel: [...base.bitmap.getContext("2d").getImageData(0, 0, 1, 1).data],
+          };
+        } finally {
+          TypeRPhotoshop.ops.dropDetached(copy);
+        }
+      });
+      assert.deepEqual(result, {
+        originalUnchanged: true,
+        sourceUnchanged: true,
+        png: "Japanese detector fixture.png",
+        layers: [["Base Image", "raster"], ["CLRD", "group"]],
+        mask: withMask ? { backdrop: 0, revealed: true } : null,
+        basePixel: [255, 255, 255, 255],
+      });
+    };
+    await batchCLRD(true);
+    console.log("ok Batch Save writes masked CLRD PSD and PNG copies without changing the tab");
+
     // Cancel while the worker is active, then verify a cold worker reports missing assets.
     const abort = await page.evaluate(async () => {
       const controller = new AbortController();
@@ -186,6 +263,8 @@ async function main() {
     await page.getByText(/The text detection didn't go through/).first().waitFor();
     assert.match(failure, /Couldn't read the local Comic Text Detector model/);
     assert.equal(await page.evaluate(() => TypeRPhotoshop.app.doc.state.selection), null);
+    await batchCLRD(false);
+    console.log("ok Batch Save reports a failed detection and still saves unmasked CLRD");
     await electron.evaluate(() => { global.textTest.missing = false; });
     failure = undefined;
     await detect();
