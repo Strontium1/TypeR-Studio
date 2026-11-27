@@ -1,12 +1,20 @@
 # Refine a translation in TypeR Desktop
 
-**Status, 2026-11-27.** Steps 1–8 passed. The regular Windows app includes upstream `425ab7b`, the Firefly fix `d1ea0a0`, and Refine model and tag fixes `6683283` from `feat/refine-model-picker`. Its bundled content ID is `6f67a024e86cd7ad`.
+**Status, 2026-11-27.** Steps 1–8 passed. The regular Windows app includes upstream `425ab7b`, the Firefly fix `d1ea0a0`, the Refine model and tag fixes `6683283`, and the compact request `80ea2b2` from `feat/refine-model-picker`. Its bundled content ID is `6f67a024e86cd7ad`.
 
 Highlight English in the script editor and click **Refine** beside Bold and Italic. Use the arrow beside **Refine** to choose the main Codex model and reasoning effort before running the review. Choices are saved per TypeR profile and used for later one-click reviews. The card shows the original and one suggestion. Type a follow-up, accept the suggestion as one undoable edit, or dismiss it. Each chapter has one active Codex conversation. **Start new chat** replaces that chapter's active conversation and keeps its earlier history available in Codex.
 
 **The chapter owns the review workflow.** Codex follows the instructions applicable in the chapter directory, including inherited rules and closer overrides. Those files govern reviewer selection, reasoning effort, follow-ups, consensus, and any fallback when a reviewer is unavailable. TypeR supplies the passage, displays the outcome, and applies the user's accepted edit. Changing reviewers takes an instruction-file edit alone.
 
 The picker uses Codex's model list and the effort levels supported by each model. **Codex default** uses the chapter's effective Codex configuration. A review or follow-up applies the selected options within the same chapter conversation.
+
+### Compact Refine request
+
+TypeR sends the selected English, mapped Japanese, relevant nearby English, raw page paths, and the paths and revisions of the current `AGENTS.md` hierarchy. Codex can reuse unchanged rules it has already read in the chat and read files when a revision changes or is missing from context. A raw page is available through `view_image` on demand. Follow-ups carry the current draft and reviewer chat IDs when relevant. TypeR keeps its local file and instruction checks before applying any accepted edit.
+
+The Chapter 17 page 24 selection measured 26,252 bytes of request text with one image attachment before the change and 1,123 bytes with zero attachments afterward. This is a comparison of the submitted message, excluding chat history and files Codex might open later. Focused tests passed for changed and removed rules, raw page references, multi-section context, and follow-ups. The Windows package and installed executable passed the editor suite with simulated reviews.
+
+Installed `desktop/dist/refine-compact-425ab7b-regular/win-unpacked` with all 40 package files verified and the official updater feed preserved. Installed archive SHA-256 is `145EDA25B7D3168794C4A80D7307D0223FA8247764C8755B808A8F9ED1F433A1`. Rollback backup is `desktop/dist/local-backups/20261127-105009581-before-refine-compact-prompt/typer-studio`.
 
 ## Tracked issues
 
@@ -56,7 +64,7 @@ The source, packaged editor, and installed executable passed simulated reviews, 
 
   **Participation evidence.** The test matched app-server subagent activity and child thread IDs to completed child turns. Each reviewer's own final reply carried the current request ID and an opaque receipt from its assignment. Child thread metadata confirmed `gpt-6.2-sol` at medium effort, `gpt-6.1-terra` at medium, and `gpt-6-luna` at high. The server reported zero model reroutes. The parent and reviewer chats were archived and the fixtures removed.
 
-  **Implementation decision.** Keep the manga root as the upper boundary for chapter instructions. Before every Refine and follow-up, read the current project instruction files down to the chapter and send the complete ordered set as the current instructions for that request. Have Codex apply closer overrides, retain other inherited rules, and pass the effective instructions to participating reviewers, including reused reviewers. This handles a removed file as well as an edited one. Keep reviewer model names and effort settings in the instruction files. This check covered the project's ordinary `AGENTS.md` hierarchy.
+  **Initial implementation.** Keep the manga root as the upper boundary for chapter instructions. The initial version sent the contents of the complete current set on every review. The compact request now sends the same ordered file list with revision fingerprints and asks Codex to read the files as needed. Keep reviewer model names and effort settings in the instruction files. The initial live check covered the project's ordinary `AGENTS.md` hierarchy.
 
 - [x] **3. Link the chapter and start fresh when needed.** Implemented and tested on Windows on 2026-11-27 in the TypeR Desktop development build.
 
