@@ -7,60 +7,72 @@
   const effortLabel = (effort) => effort === "xhigh" ? "Extra high" : effort[0].toUpperCase() + effort.slice(1);
 
   function connect(store, profile, getSource) {
-    const desktop = window.parent.TypeRDesktop;
+    const workspace = window.parent;
+    const desktop = workspace.TypeRDesktop;
     if (!desktop?.refine) return;
+    const host = workspace.document;
     const preferencesKey = `typer.refine.model.${profile}`;
     let preferences = {};
     try { preferences = JSON.parse(localStorage.getItem(preferencesKey)) || {}; } catch { /* This panel can run without storage. */ }
     let catalogPromise;
     const loadCatalog = () => catalogPromise ||= desktop.refine("models").catch(error => { catalogPromise = null; throw error; });
-    let disposed = false, toolbarControl = null, button = null, card = null, active = null, observer;
+    let disposed = false, toolbarControl = null, button = null, card = null, restore = null, active = null, observer;
+    let cardPosition = null;
     let revision = 0, lastText = normalize(store.getState().text || ""), lastTab = store.getState().currentTabId;
-    const pageStamp = () => {
-      const state = store.getState();
-      const lines = normalize(state.text || "").split("\n");
-      const current = Number(state.currentLineIndex);
-      let scriptPage = null;
-      if (Number.isInteger(current) && current >= 0) {
-        for (let index = Math.min(current, lines.length - 1); index >= 0; index--) {
-          const match = /^\s*Page\s+(\d+)\s*$/i.exec(lines[index]);
-          if (match) { scriptPage = match[1]; break; }
-        }
-      }
-      const chapter = window.parent.TypeRApp?.chapter?.();
-      const imagePage = chapter && chapter.at >= 0 ? `${chapter.at}:${chapter.pages?.[chapter.at]?.name || ""}` : "";
-      return `${scriptPage || ""}|${imagePage}`;
-    };
+    // The selection offsets belong to the script, regardless of the page or
+    // caret currently shown in the editor.
     const samePassageState = (item) => revision === item.revision && store.getState().currentTabId === item.tab &&
-      normalize(store.getState().text || "") === item.text && pageStamp() === item.page && !item.sourceStale;
+      normalize(store.getState().text || "") === item.text && !item.sourceStale;
     const sourceStamp = (source) => `${source?.linkId || source?.handle?.name || ""}\n${normalize(source?.text || "")}`;
     const markStale = (item) => {
       if (!item || item.textApplied) return;
       if (!samePassageState(item)) {
         item.ui.accept.disabled = true;
-        if (!item.busy) setStatus("The script or page changed. Select the current wording and run Refine again.");
+        item.ui.stale.hidden = false;
       }
     };
-    const setStatus = (text) => { const el = card?.querySelector("[data-refine-status]"); if (el && el.textContent !== text) el.textContent = text; };
+    const setStatus = (text, phase) => {
+      if (!active) return;
+      if (active.ui.status.textContent !== text) active.ui.status.textContent = text;
+      if (phase) restore.textContent = `Refine · ${phase}`;
+    };
+    const keepCardOnScreen = () => {
+      if (!cardPosition || !card || card.hidden) return;
+      const { clientWidth, clientHeight } = host.documentElement;
+      const left = Math.max(12, Math.min(cardPosition.left, clientWidth - card.offsetWidth - 12));
+      const top = Math.max(12, Math.min(cardPosition.top, clientHeight - card.offsetHeight - 12));
+      Object.assign(card.style, { left: `${left}px`, top: `${top}px`, right: "auto", bottom: "auto" });
+    };
+    const cardSize = new workspace.ResizeObserver(keepCardOnScreen);
+    workspace.addEventListener("resize", keepCardOnScreen);
+
+    function setMinimized(minimized) {
+      if (!card) return;
+      card.hidden = minimized;
+      restore.hidden = !minimized;
+      if (!minimized) keepCardOnScreen();
+      (minimized ? restore : active.ui.minimize).focus({ preventScroll: true });
+      updateButton();
+    }
     const close = async (cancel = true) => {
       const old = active;
       active = null;
       if (old?.unsubscribe) old.unsubscribe();
       if (cancel && old) desktop.refine("cancel", old.payload).catch(() => {});
+      cardSize.disconnect();
       card?.remove(); card = null;
+      restore?.remove(); restore = null;
       if (toolbarControl) toolbarControl.hidden = true;
     };
     const action = (label, handler, attrs = {}) => {
-      const el = document.createElement("button"); el.type = "button"; el.textContent = label;
-      el.style.cssText = "margin:4px;padding:6px 9px";
+      const el = host.createElement("button"); el.type = "button"; el.textContent = label;
+      el.className = "btn btn--small";
       Object.entries(attrs).forEach(([key, value]) => el.setAttribute(key, value));
       el.addEventListener("click", handler); return el;
     };
     const modelField = (label, select) => {
-      const field = document.createElement("label");
-      field.style.cssText = "display:grid;gap:3px;min-width:0";
+      const field = host.createElement("label");
       select.setAttribute("aria-label", label);
-      select.style.cssText = "min-width:0;width:100%;padding:5px;background:#211f1f;color:inherit;border:1px solid #777;border-radius:3px;font:inherit";
       field.append(label, select);
       return field;
     };
@@ -89,15 +101,48 @@
       try { localStorage.setItem(preferencesKey, JSON.stringify(preferences)); } catch { /* Changes still apply for this panel session. */ }
       return preferences;
     }
+    function connectDrag(header) {
+      let drag;
+      header.addEventListener("pointerdown", (event) => {
+        if (!event.isPrimary || event.button !== 0 || event.target.closest("button")) return;
+        const { left, top } = card.getBoundingClientRect();
+        drag = { x: event.clientX - left, y: event.clientY - top };
+        header.setPointerCapture(event.pointerId);
+        event.preventDefault();
+      });
+      header.addEventListener("pointermove", (event) => {
+        if (!drag || !header.hasPointerCapture(event.pointerId)) return;
+        cardPosition = { left: event.clientX - drag.x, top: event.clientY - drag.y };
+        keepCardOnScreen();
+      });
+      header.addEventListener("lostpointercapture", () => { drag = null; });
+      const offsets = { ArrowLeft: [-24, 0], ArrowRight: [24, 0], ArrowUp: [0, -24], ArrowDown: [0, 24] };
+      header.addEventListener("keydown", (event) => {
+        const offset = offsets[event.key];
+        if (event.target !== header || !Array.isArray(offset)) return;
+        event.preventDefault();
+        const { left, top } = card.getBoundingClientRect();
+        cardPosition = { left: left + offset[0], top: top + offset[1] };
+        keepCardOnScreen();
+      });
+    }
     function renderCard(snapshot) {
-      card?.remove();
-      card = document.createElement("section");
+      card = host.createElement("section");
+      card.id = "refine-review";
+      card.className = "refine-review";
       card.setAttribute("role", "region"); card.setAttribute("aria-label", "Refine translation");
-      card.style.cssText = "position:fixed;z-index:99999;right:12px;bottom:54px;width:min(420px,calc(100vw - 24px));max-height:70vh;overflow:auto;background:#302e2e;color:#f4f4f4;border:1px solid #777;border-radius:8px;padding:12px;font:13px/1.45 sans-serif;box-shadow:0 5px 22px #0009";
-      const heading = document.createElement("strong"); heading.textContent = "Refine translation";
-      const status = document.createElement("p"); status.dataset.refineStatus = ""; status.setAttribute("role", "status"); status.textContent = "Opening chapter chat…";
-      const settings = document.createElement("div"); settings.style.cssText = "display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:8px;margin-top:8px";
-      const model = document.createElement("select"), effort = document.createElement("select");
+      const header = host.createElement("header"); header.className = "refine-review__head"; header.tabIndex = 0;
+      header.setAttribute("role", "group"); header.setAttribute("aria-label", "Move review with arrow keys");
+      const heading = host.createElement("strong"); heading.textContent = "Refine translation";
+      const minimize = action("Minimize", () => setMinimized(true), { "aria-controls": card.id });
+      header.append(heading, minimize);
+      connectDrag(header);
+      const body = host.createElement("div"); body.className = "refine-review__body";
+      const status = host.createElement("p"); status.dataset.refineStatus = ""; status.setAttribute("role", "status"); status.textContent = "Opening chapter chat…";
+      const stale = host.createElement("p"); stale.className = "refine-review__warning"; stale.hidden = true;
+      stale.textContent = "The script or its source changed. Dismiss this review to refine the current wording.";
+      const settings = host.createElement("div"); settings.className = "refine-review__settings";
+      const model = host.createElement("select"), effort = host.createElement("select");
       model.add(new Option("Codex default", "")); effort.add(new Option("Default", ""));
       settings.append(modelField("Model", model), modelField("Reasoning effort", effort));
       model.addEventListener("change", () => {
@@ -105,20 +150,34 @@
         populateEfforts(active, effort.value); saveOptions(active); refreshControls(active);
       });
       effort.addEventListener("change", () => { if (active) saveOptions(active); });
-      const original = document.createElement("p"); original.style.cssText = "white-space:pre-wrap;border-left:2px solid #888;padding-left:8px;opacity:.8"; original.textContent = snapshot.selected;
-      const result = document.createElement("div"); result.dataset.refineResult = "";
-      const details = document.createElement("details"); const summary = document.createElement("summary"); summary.textContent = "Reviewer details"; details.appendChild(summary);
-      const follow = document.createElement("textarea"); follow.placeholder = "Ask a follow-up…"; follow.rows = 2; follow.style.cssText = "box-sizing:border-box;width:100%;margin-top:8px"; follow.setAttribute("aria-label", "Follow-up question");
-      const controls = document.createElement("div"); controls.style.cssText = "display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px;margin-top:6px";
+      const original = host.createElement("p"); original.className = "refine-review__original"; original.textContent = snapshot.selected;
+      const result = host.createElement("div"); result.dataset.refineResult = "";
+      const details = host.createElement("details"); const summary = host.createElement("summary"); summary.textContent = "Reviewer details"; details.appendChild(summary);
+      const follow = host.createElement("textarea"); follow.placeholder = "Ask a follow-up…"; follow.rows = 2; follow.setAttribute("aria-label", "Follow-up question");
+      const controls = host.createElement("div"); controls.className = "refine-review__actions";
       const run = action("Run review", () => requestReview(null));
       const send = action("Send follow-up", () => submitFollowup()); send.dataset.followup = "";
       follow.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submitFollowup(); } });
-      controls.append(run, send, action("Accept", () => accept(), { "data-accept": "" }), action("Dismiss", () => close(true)));
-      controls.querySelector("[data-accept]").disabled = true;
-      card.append(heading, settings, status, original, result, details, follow, controls); document.body.appendChild(card);
-      const esc = (event) => { if (event.key === "Escape" && card?.isConnected) { event.preventDefault(); close(true); } };
-      card.addEventListener("keydown", esc);
-      return { result, details, follow, run, send, model, effort, accept: controls.querySelector("[data-accept]") };
+      const acceptButton = action("Accept", () => accept());
+      acceptButton.classList.add("btn--main"); acceptButton.disabled = true;
+      controls.append(run, send, acceptButton, action("Dismiss", () => close(true)));
+      body.append(settings, status, stale, original, result, details, follow, controls);
+      card.append(header, body);
+      // Clip editor shortcuts to the editor, including Escape and Space.
+      card.addEventListener("keydown", (event) => {
+        event.stopPropagation();
+        if (event.key === "Escape" && !event.isComposing) { event.preventDefault(); close(true); }
+      });
+      card.addEventListener("keyup", (event) => event.stopPropagation());
+      restore = action("Refine · Reviewing", () => setMinimized(false), { "aria-controls": card.id });
+      restore.classList.add("refine-restore");
+      restore.hidden = true;
+      restore.addEventListener("keydown", (event) => event.stopPropagation());
+      restore.addEventListener("keyup", (event) => event.stopPropagation());
+      host.body.append(card, restore);
+      keepCardOnScreen();
+      cardSize.observe(card);
+      return { status, stale, minimize, result, details, follow, run, send, model, effort, accept: acceptButton };
     }
     async function start(textarea, quick) {
       if (!textarea) return;
@@ -127,10 +186,9 @@
       if (start === end) return;
       if (textarea.value !== state.text) throw new Error("The script editor is still updating. Select the text again.");
       const selected = text.slice(start, end), reviewId = crypto.randomUUID();
-      const startRevision = revision;
       const snapshot = { tab, text, start, end, selected, reviewId,
         payload: { profile, tab: String(tab), source: "", expectedThread: null, reviewId, text, start, end },
-        revision: startRevision, page: pageStamp() };
+        revision };
       await close(true);
       const ui = renderCard(snapshot);
       active = { ...snapshot, ui, busy: true, result: null };
@@ -151,7 +209,7 @@
           link = await desktop.chapterChat("link", request, scriptPath);
         } else if (!link) link = await desktop.chapterChat("choose", request);
         if (active?.reviewId !== reviewId) return;
-        if (revision !== startRevision || store.getState().currentTabId !== tab || normalize(store.getState().text || "") !== text || pageStamp() !== snapshot.page) throw new Error("The script changed while linking its chapter. Select the current wording and run Refine again.");
+        if (!samePassageState(snapshot)) throw new Error("The script changed while linking its chapter. Select the current wording and run Refine again.");
         if (!link?.threadId || !link?.directory) throw new Error("Link this script tab to a chapter chat to continue.");
         active.link = link;
         active.sourceKey = request.source;
@@ -168,19 +226,20 @@
         active.busy = false;
         active.ready = true;
         refreshControls(active);
-        if (modelUnavailable || effortUnavailable) setStatus("A saved Refine option is unavailable. Choose a model and effort, then run the review.");
+        if (modelUnavailable || effortUnavailable) setStatus("A saved Refine option is unavailable. Choose a model and effort, then run the review.", "Ready");
         else if (quick) await requestReview(null);
-        else setStatus(available ? "Choose the model and effort for this review." : "Model list unavailable. You can run the review with Codex defaults.");
-      } catch (error) { if (active?.reviewId === reviewId) { active.busy = false; refreshControls(active); setStatus(refineError(error, "Could not start review.")); } }
+        else setStatus(available ? "Choose the model and effort for this review." : "Model list unavailable. You can run the review with Codex defaults.", "Ready");
+      } catch (error) { if (active?.reviewId === reviewId) { active.busy = false; refreshControls(active); setStatus(refineError(error, "Could not start review."), "Failed"); } }
     }
     async function requestReview(question, recoverMissing = true) {
       const item = active;
       if (!item?.ready || item.busy || item.textApplied) return;
       if (!samePassageState(item)) return markStale(item);
       item.busy = true; item.hasRun = true; item.result = null; item.ui.accept.disabled = true;
+      item.ui.stale.hidden = true;
       item.ui.run.textContent = "Review again";
       refreshControls(item);
-      setStatus(question ? "Reviewing follow-up…" : "Reviewing translation…");
+      setStatus(question ? "Reviewing follow-up…" : "Reviewing translation…", "Reviewing");
       try {
         const response = await desktop.refine("review", { ...item.payload, modelOptions: saveOptions(item),
           recoverMissing, ...(question ? { question } : {}) });
@@ -195,7 +254,7 @@
           item.hasRun = false;
           item.ui.run.textContent = "Run review";
           item.ui.follow.value = question;
-          setStatus("The previous chapter chat is missing. A fresh chat is linked. Run a review before sending a follow-up.");
+          setStatus("The previous chapter chat is missing. A fresh chat is linked. Run a review before sending a follow-up.", "Ready");
           return;
         }
         const source = await getSource(item.tab);
@@ -204,23 +263,22 @@
         item.result = response;
         const stale = !samePassageState(item);
         const result = item.ui.result; result.replaceChildren();
-        const candidate = document.createElement("p"); candidate.style.cssText = "white-space:pre-wrap;border-left:3px solid #58a6ff;padding:6px 8px;margin:8px 0"; candidate.textContent = response.candidate || "No wording change suggested."; result.appendChild(candidate);
-        const summary = document.createElement("p"); summary.textContent = response.summary || (response.approved ? "Approved under the chapter rules." : "Review is incomplete; follow up or dismiss."); result.appendChild(summary);
-        const list = document.createElement("ul");
-        (response.reviewers || []).forEach((reviewer) => { const li = document.createElement("li"); li.textContent = `${reviewer.model}: ${reviewer.vote || "suggestion"}${reviewer.suggestion ? " — " + reviewer.suggestion : ""}${reviewer.reason ? " (" + reviewer.reason + ")" : ""}`; list.appendChild(li); });
-        (response.missing || []).forEach((name) => { const li = document.createElement("li"); li.textContent = `${name}: missing`; list.appendChild(li); });
+        const candidate = host.createElement("p"); candidate.className = "refine-review__candidate"; candidate.textContent = response.candidate || "No wording change suggested."; result.appendChild(candidate);
+        const summary = host.createElement("p"); summary.textContent = response.summary || (response.approved ? "Approved under the chapter rules." : "Review is incomplete; follow up or dismiss."); result.appendChild(summary);
+        const list = host.createElement("ul");
+        (response.reviewers || []).forEach((reviewer) => { const li = host.createElement("li"); li.textContent = `${reviewer.model}: ${reviewer.vote || "suggestion"}${reviewer.suggestion ? " — " + reviewer.suggestion : ""}${reviewer.reason ? " (" + reviewer.reason + ")" : ""}`; list.appendChild(li); });
+        (response.missing || []).forEach((name) => { const li = host.createElement("li"); li.textContent = `${name}: missing`; list.appendChild(li); });
         item.ui.details.replaceChildren(item.ui.details.querySelector("summary"), list);
         item.ui.accept.disabled = stale || !response.approved || typeof response.candidate !== "string" || response.candidate === item.selected;
-        setStatus(stale ? "The script changed during review. Select the current wording and run Refine again." : response.approved ? "Review complete." : "Review needs a follow-up.");
-      } catch (error) { if (active === item) setStatus(refineError(error, "Review failed. Run it again or dismiss.")); }
+        item.ui.stale.hidden = !stale;
+        setStatus(response.approved ? "Review complete." : "Review needs a follow-up.", "Ready");
+      } catch (error) { if (active === item) setStatus(refineError(error, "Review failed. Run it again or dismiss."), "Failed"); }
       finally { if (active === item) { item.busy = false; refreshControls(item); } }
     }
     function submitFollowup() {
       const item = active, question = item?.ui.follow.value.trim();
       if (!question || item.busy || item.textApplied) return;
-      if (!samePassageState(item)) {
-        setStatus("The script changed. Select the current wording and run Refine again."); item.ui.accept.disabled = true; return;
-      }
+      if (!samePassageState(item)) return markStale(item);
       item.ui.follow.value = ""; requestReview(question);
     }
     async function logAccepted(item) {
@@ -258,7 +316,7 @@
         const latestSource = await getSource(item.tab);
         if (active !== item) return;
         if (sourceStamp(latestSource) !== item.sourceStamp) item.sourceStale = true;
-        if (!samePassageState(item) || !currentLink || currentLink.threadId !== item.link.threadId || textarea.value !== latest.text || textarea.value.slice(item.start, item.end) !== item.selected) throw new Error("The script, page, source, or chapter changed during validation. Run Refine again.");
+        if (!samePassageState(item) || !currentLink || currentLink.threadId !== item.link.threadId || textarea.value !== latest.text || textarea.value.slice(item.start, item.end) !== item.selected) throw new Error("The script, source, or chapter changed during validation. Run Refine again.");
         // execCommand records a single native textarea edit, so the panel's regular
         // editor input/reducer path and Ctrl+Z both see one insertion.
         textarea.focus(); textarea.setSelectionRange(item.start, item.end);
@@ -287,7 +345,8 @@
         toolbarControl.addEventListener("mousedown", event => event.preventDefault());
         toolbarControl.addEventListener("click", (event) => {
           const target = document.querySelector("textarea.text-area");
-          start(target, event.target === button).catch(error => setStatus(refineError(error, "Could not open Refine.")));
+          if (active) { setMinimized(false); return; }
+          start(target, event.target === button).catch(error => setStatus(refineError(error, "Could not open Refine."), "Failed"));
         });
         document.body.appendChild(toolbarControl);
       }
@@ -296,22 +355,19 @@
       const toolbar = Array.from(document.querySelectorAll(".text-format-toolbar"))
         .filter((candidate) => candidate.getClientRects().length && getComputedStyle(candidate).display !== "none").at(-1);
       if (toolbar && toolbarControl.parentElement !== toolbar) toolbar.appendChild(toolbarControl);
-      toolbarControl.hidden = !toolbar || !selected || !!card;
+      toolbarControl.hidden = !toolbar || !selected || Boolean(card && !card.hidden);
       button.disabled = !selected;
     }
     const selectionUpdate = () => updateButton();
-    const dismissOnEscape = (event) => { if (event.key === "Escape" && active) { event.preventDefault(); event.stopImmediatePropagation(); close(true); } };
     document.addEventListener("selectionchange", selectionUpdate);
     document.addEventListener("keyup", selectionUpdate, true);
     document.addEventListener("mouseup", selectionUpdate, true);
     const unsubscribe = store.subscribe(() => {
       const state = store.getState(), text = normalize(state.text || "");
       if (text !== lastText || state.currentTabId !== lastTab) { revision++; lastText = text; lastTab = state.currentTabId; }
-      if (active && state.currentTabId !== active.tab) { close(true); updateButton(); return; }
       markStale(active);
       updateButton();
     });
-    document.addEventListener("keydown", dismissOnEscape, true);
     observer = new MutationObserver(updateButton); observer.observe(document.body, { childList: true, subtree: true });
     let sourcePollBusy = false;
     const poll = async () => {
@@ -327,7 +383,7 @@
     };
     const timer = setInterval(poll, 400);
     updateButton();
-    const dispose = () => { disposed = true; clearInterval(timer); observer.disconnect(); unsubscribe(); document.removeEventListener("selectionchange", selectionUpdate); document.removeEventListener("keyup", selectionUpdate, true); document.removeEventListener("mouseup", selectionUpdate, true); document.removeEventListener("keydown", dismissOnEscape, true); close(true); toolbarControl?.remove(); };
+    const dispose = () => { disposed = true; clearInterval(timer); observer.disconnect(); unsubscribe(); document.removeEventListener("selectionchange", selectionUpdate); document.removeEventListener("keyup", selectionUpdate, true); document.removeEventListener("mouseup", selectionUpdate, true); workspace.removeEventListener("resize", keepCardOnScreen); close(true); toolbarControl?.remove(); };
     window.addEventListener("pagehide", dispose, { once: true });
     return dispose;
   }

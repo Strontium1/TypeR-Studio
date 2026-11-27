@@ -16,6 +16,43 @@ The Chapter 17 page 24 selection measured 26,252 bytes of request text with one 
 
 Installed `desktop/dist/refine-compact-425ab7b-regular/win-unpacked` with all 40 package files verified and the official updater feed preserved. Installed archive SHA-256 is `145EDA25B7D3168794C4A80D7307D0223FA8247764C8755B808A8F9ED1F433A1`. Rollback backup is `desktop/dist/local-backups/20261127-105009581-before-refine-compact-prompt/typer-studio`.
 
+## Background reviews and reviewer selection
+
+**Status.** Step 9 is complete in the Windows development build. Page navigation and caret movement preserve Accept when the originating script tab, text, and chapter sources still match. A script edit or script-tab switch can leave the result viewable with Accept disabled. Step 10 will remap the original passage for those cases.
+
+### Background review
+
+Make the review a floating panel in the TypeR workspace. Drag it by its header. **Minimize** leaves a small **Refine** button that shows **Reviewing**, **Ready**, or **Failed**. Click it to restore the same panel, including the suggestion and any follow-up draft. Completion updates the status without taking focus, scrolling the script, or changing pages. **Dismiss** closes the panel and cancels an in-flight review.
+
+Allow normal editor tools, saves, selections, and page and script-tab switches while the review runs. Keep one open review for the first release. If Refine is clicked with a review already open, restore that review and let the user decide whether to dismiss it. Show the originating script and page and provide **Go to selection**. **Accept** applies only in the originating script tab and only after TypeR can verify the original range against the current script.
+
+### Reviewer options
+
+Keep the one-click **Refine** button and put the reviewer controls under its arrow, next to the main model and reasoning effort. A **Reviewers** dropdown offers **Chapter rules** by default and **Custom** as an explicit choice. **Chapter rules** follows the current `AGENTS.md` hierarchy each turn, so editing those files can still change the roster. **Custom** supplies the reviewer models and count for the turn. Chapter instructions still govern source checks, style, and approval of the exact wording.
+
+In **Custom**, each row is one Codex subagent. Selecting the last blank row adds another while supported. Clearing a row removes that reviewer. Repeated models are allowed, including the main model, and each filled row requires its own child chat and vote. Save the mode and choices per TypeR profile. Keep the existing main reasoning picker. Subagent effort follows any applicable per-model chapter rule, with the Codex default otherwise. Show the actual models and efforts in **Reviewer details**.
+
+| Row | One independent reviewer | Three independent reviewers |
+| --- | --- | --- |
+| Main | 6.2 Sol | 6.2 Sol |
+| Sub 1 | 6.2 Astra | 6.2 Astra |
+| Sub 2 | Select subagent | 6 Luna |
+| Sub 3 | | 6 Luna |
+| Sub 4 | | Select subagent |
+
+All blank rows in **Custom** request a main-only pass. Label it **No independent review**. If the chapter requires independent approval for an edit, show the suggestion with **Accept** disabled and explain what is required. Apply the chapter's consensus rule to the selected participants, counting the main editor once. A missing or rerouted selected reviewer leaves the Custom review incomplete. Offer a retry or let the user change the roster.
+
+### Implementation checklist
+
+- [x] **9. Make the panel draggable and minimizable.** The card is hosted in the TypeR workspace. Drag the header with the mouse or focus it and use the arrow keys. Minimize retains the in-flight review and unsent draft, and completion updates the restore button without changing keyboard focus. The disposable Windows Electron suite held a simulated response while it moved and resized the card, worked on the canvas, added a layer, typed in the script, and switched script tabs. It also verified error recovery and explicit cancellation.
+
+  **Page navigation regression.** The previous check compared the script and image pages currently on screen with the page captured at selection time. Refine now validates the saved offsets against the original script and chapter binding independently of the viewport. The test used the real chapter pager to go from page 1 to 2, back to 1, then to 2 during a review. Accept updated exactly the original lines and one Undo restored them. A separate check kept Accept disabled after script edits and a script-tab switch. Run `node scripts/test-refine-e2e.js` from `desktop` after building content. The tests used disposable fixtures and simulated model replies.
+
+- [ ] **10. Keep the review tied to its original passage.** Snapshot the tab, chapter chat, page and entry/section anchors, selected text, and the context sent for review. Reuse the passage mapper to resolve the original range after returning to the originating script tab or after unrelated wording edits, including offsets that shifted while the user worked. Offer **Go to selection** and rerun the source, chapter, instruction, context, and structure checks before inserting into the current textarea. Block the edit if the target or its reviewed context changed, the tab or link was replaced, or mapping is ambiguous. Verify a single Undo and that unrelated edits survive Accept.
+- [ ] **11. Prove the custom roster with a disposable chapter.** Check what the installed Codex app-server and native subagent tool can run before enabling the picker. Verify Sol with one Astra, Sol with one Astra and two distinct Lunas, and a main-only pass. Confirm actual models, distinct child chat IDs, fresh completion evidence, and the supported roster size. Exercise a chapter whose default roster differs and a follow-up in the same chapter chat. Record any limits or model reroutes.
+- [ ] **12. Add reviewer rows and verify each assignment.** Pass stable row IDs and a snapshot of the selected roster with the compact request. The current audit matches by model name, so match Custom evidence by slot, requested model, distinct child chat, and fresh receipt. Count each verified vote once and check it against the exact candidate. On follow-up, reuse the child for each unchanged row, start a fresh child for a new or changed row, and collect fresh votes. Keep **Chapter rules** as the default for existing profiles and make unavailable saved selections visible before sending.
+- [ ] **13. Verify the Windows package.** Extend the disposable-profile Refine suite to cover background work on the same page and other pages, script-tab switches, restore and dismiss, safe acceptance after unrelated changes, changed or repeated selections, and saved rosters after restart. Include duplicate reviewers, missing or wrong-model replies, stale votes, changed rosters, chapter-rule refresh, autosave, and Undo. Keep the work in focused local commits outside the compiled panel bundle. For a regular install, retain the existing local fixes and preserve the official updater with the usual verified backup and package checks.
+
 ## Tracked issues
 
 - [x] **Refine gets stuck on a deleted Codex chapter chat (2026-11-27).** Chapter 17 still pointed at a thread whose resume returned `no rollout found`. Replaced that one saved link with a fresh resumable chat and verified zero model turns and an unchanged `en.txt`. The previous binding is backed up at `desktop/dist/chapter-chats-before-repair-1795751740648.json`.
@@ -87,9 +124,9 @@ The source, packaged editor, and installed executable passed simulated reviews, 
 
   A live synthetic chapter required Luna at high effort and reuse on follow-up. Both turns in `01a21962-ae0c-70b2-b9b3-fb8a32af3adc` returned completed votes from child `01a21963-0494-7dc2-bfbc-07a78ab9f788`. The focused tests cover exact multiline ballots, disagreement, unverified participation, changed reviewer rosters, chapter-authorized fallback, and interrupted results. The packaged editor check below uses a separate fixture.
 
-- [x] **6. Add the toolbar button and card.** Refine is the third control beside Bold and Italic. It uses the existing script-store adapter and the toolbar DOM, with no changes to the compiled panel bundle for Refine. The card shows the highlighted original, one candidate, progress, reviewer details and missing reviews. Enter submits a follow-up and Escape dismisses. The packaged editor test clicked the visible script row, highlighted the text, and started a review with one click. A pending review was cancelled on tab switch. Restarting with the same isolated profile restored the right chapter chat and script without reviving the card.
+- [x] **6. Add the toolbar button and card.** Refine is the third control beside Bold and Italic. It uses the existing script-store adapter and the toolbar DOM, with no changes to the compiled panel bundle for Refine. The card shows the highlighted original, one candidate, progress, reviewer details and missing reviews. Enter submits a follow-up and Escape dismisses a focused card. The packaged editor test clicked the visible script row, highlighted the text, and started a review with one click. Restarting with the same isolated profile restored the right chapter chat and script without reviving the card.
 
-- [x] **7. Apply the accepted edit through the editor.** TypeR validates the linked chat, source, exact range, editor revision, current page, instructions and candidate before replacing the selection through the textarea's ordinary input and undo history. The packaged test verified one edit after a double Accept, one Ctrl+Z to restore it, no writes in read-only mode, and exact UTF-8 BOM/CRLF bytes after both Accept and Undo with two-way sync. Page navigation, a concurrent editor change, or changed instructions invalidated the old candidate. The acceptance record goes to the chapter chat.
+- [x] **7. Apply the accepted edit through the editor.** TypeR validates the linked chat, source, exact range, editor revision, instructions and candidate before replacing the selection through the textarea's ordinary input and undo history. The packaged test verified one edit after a double Accept, one Ctrl+Z to restore it, no writes in read-only mode, and exact UTF-8 BOM/CRLF bytes after both Accept and Undo with two-way sync. A concurrent editor change or changed instructions invalidated the old candidate. The acceptance record goes to the chapter chat.
 
 - [x] **8. Verify the packaged workflow.** The Win64 package passed the isolated Refine, TXT-sync and chapter-session suites. The automated panel suite used controlled reviewer replies for repeatable stale, cancellation, double-click, write-back and restart cases. A separate fault test terminated the disposable app's own Codex process and verified that the error left both the script and TXT intact. The existing 69 focused tests also passed.
 

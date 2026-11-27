@@ -31,7 +31,7 @@ const env = { ...process.env, TYPER_TEST: "1", TYPER_TEST_API: "1", TYPER_NO_UPD
 delete env.ELECTRON_RUN_AS_NODE;
 let app, page, panel, threadId;
 const ids = new Set();
-const card = () => panel.getByRole("region", { name: "Refine translation" });
+const card = () => page.getByRole("region", { name: "Refine translation", includeHidden: true });
 const accept = () => card().getByRole("button", { name: "Accept", exact: true });
 async function launch() {
   app = await _electron.launch({ executablePath: executable || require("electron"), args: executable ? [] : [desktop], env });
@@ -50,6 +50,7 @@ async function launch() {
   await page.evaluate(async () => { await window.TypeRApp.closePanel(); window.TypeRApp.startPanel(); });
   await page.waitForFunction(() => document.querySelector("iframe")?.contentWindow?.testStore);
   panel = page.frames().find(frame => frame.url().includes("/panel/index.html"));
+  await page.evaluate(() => window.TypeRApp.setup.setPreferences({ workspace: "solo" }));
   if (await page.locator("dialog.modal--flow-offer[open]").isVisible()) await page.keyboard.press("Escape");
   await app.evaluate(({ dialog }) => {
     dialog.showOpenDialog = async () => { throw Error("A linked TXT with a verified path unexpectedly required a folder picker"); };
@@ -85,8 +86,8 @@ async function launch() {
           attempt.sent = true;
           checks.pending++;
           try {
-            if (checks.mode === "hold") await new Promise((_, reject) => {
-              checks.release = () => reject(Error("Disconnected test reply"));
+            if (checks.mode === "hold") await new Promise((resolve, reject) => {
+              checks.release = error => error ? reject(Error(error)) : resolve();
               signal.addEventListener("abort", () => reject(Error("Review cancelled")), { once: true });
             });
             const candidate = checks.mode === "badTag" ? 'OT: That’s fine.' : passage.selected === '(): Fine.' ? 'That’s fine.' :
@@ -203,14 +204,158 @@ async function chatId() {
   assert.ok(threadId);
 }
 async function setMode(mode) { await app.evaluate((_, mode) => { global.refineChecks.mode = mode; }, mode); }
+async function pendingReview(count) {
+  for (let attempt = 0; attempt < 80; attempt++) {
+    if (await app.evaluate(() => global.refineChecks.pending) === count) return;
+    await page.waitForTimeout(50);
+  }
+  throw Error(`Expected ${count} pending review(s)`);
+}
+
+async function backgroundReview() {
+  await app.evaluate((_, folder) => global.typerTest.openPaths([folder]), path.join(chapter, "raws"));
+  await page.waitForFunction(() => window.TypeRApp.chapter()?.pages.length === 2);
+  const waitPage = name => page.waitForFunction(name => window.TypeRPhotoshop.app.doc?.name === name, name);
+  await waitPage("001.png");
+  await setMode("hold");
+  await choose();
+  await pendingReview(1);
+  const header = card().getByRole("group", { name: "Move review with arrow keys" });
+  const dragTo = async (x, y) => {
+    const grip = await header.boundingBox();
+    await page.mouse.move(grip.x + 16, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x, y, { steps: 12 });
+    await page.mouse.up();
+  };
+  const start = await card().boundingBox();
+  await dragTo(56, 125);
+  const moved = await card().boundingBox();
+  assert.ok(start.x - moved.x > 100, "The card can move from the panel into the workspace");
+  await header.press("ArrowRight");
+  assert.equal((await card().boundingBox()).x, moved.x + 24);
+  const canvas = await page.locator("#stage").boundingBox();
+  const view = await page.evaluate(() => {
+    const { x, y, zoom } = window.TypeRPhotoshop.app.doc.view;
+    return { x, y, zoom };
+  });
+  await page.mouse.move(canvas.x + canvas.width * 0.8, canvas.y + canvas.height * 0.8);
+  await page.mouse.wheel(0, -120);
+  await page.waitForFunction(before => {
+    const { x, y, zoom } = window.TypeRPhotoshop.app.doc.view;
+    return x !== before.x || y !== before.y || zoom !== before.zoom;
+  }, view);
+  const size = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  await dragTo(size.width - 2, size.height - 2);
+  const bounds = await app.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows()[0];
+    const old = window.getBounds();
+    window.setSize(820, 610);
+    return old;
+  });
+  await page.waitForFunction(() => {
+    const box = document.querySelector("#refine-review").getBoundingClientRect();
+    return box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
+  });
+  await app.evaluate(({ BrowserWindow }, bounds) => BrowserWindow.getAllWindows()[0].setBounds(bounds), bounds);
+
+  const follow = card().getByRole("textbox", { name: "Follow-up question" });
+  await follow.fill("Keep this unsent follow-up.");
+  const minimize = card().getByRole("button", { name: "Minimize" });
+  await minimize.press("Enter");
+  await card().waitFor({ state: "hidden" });
+  const restore = page.getByRole("button", { name: /^Refine · / });
+  await restore.filter({ hasText: "Reviewing" }).waitFor();
+  await restore.press("Space");
+  assert.equal(await follow.inputValue(), "Keep this unsent follow-up.");
+  await minimize.click();
+  await pendingReview(1);
+
+  await page.locator("#pager-next").click();
+  await waitPage("002.png");
+  await page.locator("#pager-prev").click();
+  await waitPage("001.png");
+  await page.locator("#pager-next").click();
+  await waitPage("002.png");
+  const layerCount = await page.evaluate(() => window.TypeRPhotoshop.app.doc.state.layers.length);
+  await page.locator("#layers-foot").getByRole("button", { name: /^New layer/ }).click();
+  await page.waitForFunction(count => window.TypeRPhotoshop.app.doc.state.layers.length === count + 1, layerCount);
+
+  const editor = panel.locator("textarea.text-area");
+  await panel.evaluate(() => window.testStore.dispatch({ type: "setCurrentLineIndex", index: 6 }));
+  await editor.focus();
+  await pendingReview(1);
+  await app.evaluate(() => global.refineChecks.release());
+  await restore.filter({ hasText: "Ready" }).waitFor();
+  await waitPage("002.png");
+  assert.ok(await editor.evaluate(el => el === document.activeElement), "Completion leaves keyboard focus in the script editor");
+  await waitText(original);
+  await restore.click();
+  assert.equal(await follow.inputValue(), "Keep this unsent follow-up.");
+  await approved(first);
+  await accept().click();
+  await card().waitFor({ state: "detached" });
+  await waitText(original.replace(selected, first));
+  await undo();
+
+  await choose();
+  await pendingReview(1);
+  await minimize.click();
+  await editor.evaluate(el => {
+    el.focus();
+    const pos = el.value.indexOf("Fine.") + "Fine".length;
+    el.setSelectionRange(pos, pos);
+  });
+  await page.keyboard.insertText(" for now");
+  const edited = original.replace("Fine.", "Fine for now.");
+  await waitText(edited);
+  await editor.press("Escape");
+  await pendingReview(1);
+  const previousTab = await panel.evaluate(() => {
+    const store = window.testStore;
+    const previous = store.getState().currentTabId;
+    store.dispatch({ type: "addTab" });
+    return previous;
+  });
+  await pendingReview(1);
+  await editor.focus();
+  await app.evaluate(() => global.refineChecks.release());
+  await restore.filter({ hasText: "Ready" }).waitFor();
+  assert.ok(await editor.evaluate(el => el === document.activeElement), "Completion leaves keyboard focus in the script editor");
+  await restore.click();
+  await card().getByText(first, { exact: true }).waitFor();
+  assert.ok(await accept().isDisabled(), "The old snapshot cannot apply over unrelated work");
+  await card().getByRole("button", { name: "Dismiss" }).click();
+  await panel.evaluate(id => window.testStore.dispatch({ type: "switchTab", id }), previousTab);
+  await waitText(edited);
+  await panel.evaluate(text => window.testStore.dispatch({ type: "setText", text }), original);
+  await waitText(original);
+  await waitDisk(original);
+
+  await choose();
+  await pendingReview(1);
+  await minimize.click();
+  await app.evaluate(() => global.refineChecks.release("Fixture connection closed"));
+  await restore.filter({ hasText: "Failed" }).waitFor();
+  await restore.click();
+  await card().getByRole("status").filter({ hasText: "Fixture connection closed" }).waitFor();
+  await card().getByRole("button", { name: "Review again" }).click();
+  await pendingReview(1);
+  await card().getByRole("button", { name: "Dismiss" }).click();
+  await pendingReview(0);
+  await card().waitFor({ state: "detached" });
+  await setMode("");
+  console.log("ok background canvas, layer and script work, drag and resize, minimize and restore, draft retention, error and cancel; Accept and Undo after repeated page navigation, guarded after a script edit or tab switch");
+}
 async function simulated() {
   await choose(); await approved(first); await chatId();
   console.log("ok one-click review from a synced tab");
-  await page.keyboard.press("Escape"); await card().waitFor({ state: "detached" }); await waitText(original);
+  await card().getByRole("button", { name: "Minimize" }).press("Escape");
+  await card().waitFor({ state: "detached" }); await waitText(original);
   await choose(); await approved(first);
   await panel.evaluate(() => window.testStore.dispatch({ type: "setCurrentLineIndex", index: 6 }));
-  assert.ok(!await card().count() || await accept().isDisabled());
-  if (await card().count()) await card().getByRole("button", { name: "Dismiss" }).click();
+  assert.ok(await accept().isEnabled(), "Moving the script caret to another page leaves unedited text eligible for acceptance");
+  await card().getByRole("button", { name: "Dismiss" }).click();
   await panel.evaluate(() => window.testStore.dispatch({ type: "setCurrentLineIndex", index: 1 }));
   await choose(); await approved(first);
   fs.appendFileSync(ruleFile, "\nFresh instructions.");
@@ -243,6 +388,7 @@ async function simulated() {
   assert.equal(await app.evaluate(() => global.refineChecks.lastVote), "That’s fine.");
   await undo();
 
+  await backgroundReview();
   await manage("Enable two-way sync");
   const beforeOptions = await app.evaluate(() => global.refineChecks.requests.length);
   await choose({ configure: true });
@@ -263,13 +409,7 @@ async function simulated() {
   await accept().click(); await card().waitFor({ state: "detached" }); await waitDisk(original.replace(selected, second));
   await undo(); await waitDisk(original);
   await setMode("hold"); await choose();
-  await page.waitForTimeout(350);
-  const beforeTab = await panel.evaluate(() => window.testStore.getState().currentTabId);
-  await panel.evaluate(() => window.testStore.dispatch({ type: "addTab" }));
-  await card().waitFor({ state: "detached" });
-  await panel.evaluate(id => window.testStore.dispatch({ type: "switchTab", id }), beforeTab);
-  await waitText(original); await choose(); await page.waitForTimeout(350);
-  assert.equal(await app.evaluate(() => global.refineChecks.pending), 1);
+  await pendingReview(1);
   await quit(); await launch();
   await waitText(original); assert.equal(await card().count(), 0);
   const saved = threadId; await chatId(); assert.equal(threadId, saved);
