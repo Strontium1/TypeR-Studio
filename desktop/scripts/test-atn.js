@@ -30,7 +30,7 @@ const realFiles = PRESETS.filter((dir) => fs.existsSync(dir)).flatMap((dir) =>
 const PALETTE = path.join(os.homedir(), "Library/Preferences/Adobe Photoshop 2026 Settings/Actions Palette.psp");
 const bytesOf = (buffer) => Buffer.from(buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : buffer);
 // Options enough for every ready-made step
-const OPTIONS = { top: 1, left: 2, bottom: 30, right: 40, radius: 2, by: 2, level: 128, threshold: 4, amount: 50, angle: 90, width: 10, height: 10, mode: "grayscale", points: [[0, 0], [255, 255]], name: "L", action: "A", set: "S", as: "png", path: "/tmp/x.png", message: "Hi", input: [0, 255], axis: "vertical" };
+const OPTIONS = { top: 1, left: 2, bottom: 30, right: 40, radius: 2, by: 2, level: 128, threshold: 4, amount: 50, angle: 90, distance: 5, width: 10, height: 10, mode: "grayscale", points: [[0, 0], [255, 255]], name: "L", action: "A", set: "S", as: "png", path: "/tmp/x.png", message: "Hi", input: [0, 255], axis: "vertical" };
 const everyItem = (file) => [file, ...(file.moreSets || [])].flatMap((set) => set.actions.flatMap((action) => action.items));
 
 /* --------------------------------- the format --------------------------------- */
