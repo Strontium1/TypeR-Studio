@@ -62,8 +62,9 @@ async function launch() {
       const load = process.getBuiltinModule("module").createRequire(appPath + "/package.json");
       const { createChapterChats } = load("./src/chapter-chats");
       const { createRefine } = load("./src/refine");
+      const { MissingChapterThread } = load("./src/codex-chat");
       const link = createChapterChats(app.getPath("userData"), () => { throw Error("Unexpected picker"); });
-      global.refineChecks = { mode: "", accepted: [], pending: 0, requests: [] };
+      global.refineChecks = { mode: "", accepted: [], pending: 0, requests: [], attempts: [] };
       const checks = global.refineChecks;
       const service = createRefine(link, {
         async models() {
@@ -72,8 +73,16 @@ async function launch() {
             { id: "fixture-luna", name: "Fixture Luna", defaultEffort: "low", efforts: ["low", "medium"] },
           ] };
         },
-        async review({ question, signal, passage, modelOptions }) {
+        async review({ question, signal, passage, modelOptions, threadId }) {
           checks.requests.push(modelOptions);
+          const attempt = { threadId, question, sent: false };
+          checks.attempts.push(attempt);
+          if (checks.mode === "missing") {
+            checks.mode = "";
+            throw new MissingChapterThread(threadId);
+          }
+          if (checks.mode === "providerError") throw Error("Codex provider is unavailable");
+          attempt.sent = true;
           checks.pending++;
           try {
             if (checks.mode === "hold") await new Promise((_, reject) => {
@@ -266,6 +275,37 @@ async function simulated() {
   const saved = threadId; await chatId(); assert.equal(threadId, saved);
   await choose(); await approved(first);
   assert.deepEqual(await app.evaluate(() => global.refineChecks.requests.at(-1)), { model: "fixture-luna", effort: "medium" });
+
+  await card().getByRole("button", { name: "Dismiss" }).click();
+  await setMode("missing"); await choose(); await approved(first);
+  await chatId(); assert.notEqual(threadId, saved);
+  assert.deepEqual(await app.evaluate(() => global.refineChecks.attempts.slice(-2)), [
+    { threadId: saved, question: "", sent: false }, { threadId, question: "", sent: true },
+  ]);
+  await waitText(original); await waitDisk(original);
+
+  const recovered = threadId;
+  await setMode("providerError");
+  await card().getByRole("button", { name: "Review again" }).click();
+  await card().getByRole("status").filter({ hasText: /provider is unavailable/ }).waitFor();
+  await chatId(); assert.equal(threadId, recovered);
+  await setMode(""); await card().getByRole("button", { name: "Review again" }).click(); await approved(first);
+  const followup = "Make the last line shorter.";
+  const attemptsBefore = await app.evaluate(() => global.refineChecks.attempts.length);
+  await setMode("missing");
+  await card().getByRole("textbox").fill(followup);
+  await card().getByRole("textbox").press("Enter");
+  await card().getByRole("status").filter({ hasText: /A fresh chat is linked/ }).waitFor();
+  await chatId(); assert.notEqual(threadId, recovered);
+  assert.equal(await card().getByRole("textbox").inputValue(), followup);
+  assert.ok(await accept().isDisabled());
+  assert.ok(await card().getByRole("button", { name: "Send follow-up" }).isDisabled());
+  assert.deepEqual(await app.evaluate((_, before) => global.refineChecks.attempts.slice(before), attemptsBefore), [
+    { threadId: recovered, question: followup, sent: false },
+  ]);
+  await card().getByRole("button", { name: "Run review" }).click(); await approved(first);
+  await waitText(original); await waitDisk(original);
+  console.log("ok deleted chat recovery, one initial turn, unsent follow-up preserved, unrelated errors keep the chat");
   await panel.evaluate(() => { const store = window.testStore; store.dispatch({ type: "setText", text: store.getState().text + "QC: Test edit\n" }); });
   assert.ok(!await card().count() || await accept().isDisabled());
   console.log("PASS one-click Refine, tagged selection, exact replacement and Undo, picker and compatible efforts, follow-up and restart preferences, two-way bytes, stale selection and chapter instructions");

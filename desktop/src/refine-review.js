@@ -3,7 +3,7 @@
 const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
-const { withCodex } = require("./codex-chat");
+const { resumeChapterThread, withCodex } = require("./codex-chat");
 const { resolveRefineModel } = require("./refine-models");
 
 const OUTPUT_SCHEMA = {
@@ -205,7 +205,7 @@ async function reviewPassage({ directory, root, threadId, passage, instructions,
   signal?.addEventListener("abort", cancelWait, { once: true });
   return withCodex(async (rpc) => {
     const options = { cwd: directory, sandbox: "read-only", approvalPolicy: "never" };
-    const opened = await rpc("thread/resume", { ...options, threadId, excludeTurns: true });
+    const opened = await resumeChapterThread(rpc, options, threadId);
     if (opened.thread?.id !== threadId || opened.sandbox?.type !== "readOnly") throw new Error("Could not resume the requested read-only chapter chat.");
     const modelSelection = await resolveRefineModel(rpc, directory, opened, modelOptions);
     if (signal?.aborted) throw new Error("Review cancelled.");

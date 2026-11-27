@@ -3,6 +3,7 @@
 const { mapPassage, preserveSelectedMarkers, validateReplacement } = require("./refine-passage");
 const { readInstructions, reviewPassage, recordAcceptance } = require("./refine-review");
 const { refineModels } = require("./refine-models");
+const { MissingChapterThread } = require("./codex-chat");
 
 function createRefine(chapterChats, services = {}) {
   const cards = new Map();
@@ -88,9 +89,20 @@ function createRefine(chapterChats, services = {}) {
       if (previous && JSON.stringify(passage) !== JSON.stringify(card.passage)) throw obsolete();
       const instructions = await readInstructions(link.root, link.directory);
       currentCard();
-      const result = await review({ ...link, passage, instructions, previous, question: request.question || "",
-        modelOptions: request.modelOptions,
-        signal: controller.signal, onProgress: message => { if (!controller.signal.aborted) progress({ reviewId: id, message }); } });
+      let result;
+      try {
+        result = await review({ ...link, passage, instructions, previous, question: request.question || "",
+          modelOptions: request.modelOptions,
+          signal: controller.signal, onProgress: message => { if (!controller.signal.aborted) progress({ reviewId: id, message }); } });
+      } catch (error) {
+        if (!(error instanceof MissingChapterThread) || error.threadId !== expectedThread || request.recoverMissing === false) throw error;
+        currentCard();
+        progress({ reviewId: id, message: "Starting a fresh chat for this chapter…" });
+        const recoveredLink = await chapterChats("new", request);
+        currentCard();
+        discard(card);
+        return { recoveredLink };
+      }
       currentCard();
       const latest = await binding(request);
       currentCard();

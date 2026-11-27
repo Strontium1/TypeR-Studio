@@ -173,7 +173,7 @@
         else setStatus(available ? "Choose the model and effort for this review." : "Model list unavailable. You can run the review with Codex defaults.");
       } catch (error) { if (active?.reviewId === reviewId) { active.busy = false; refreshControls(active); setStatus(refineError(error, "Could not start review.")); } }
     }
-    async function requestReview(question) {
+    async function requestReview(question, recoverMissing = true) {
       const item = active;
       if (!item?.ready || item.busy || item.textApplied) return;
       if (!samePassageState(item)) return markStale(item);
@@ -182,8 +182,22 @@
       refreshControls(item);
       setStatus(question ? "Reviewing follow-up…" : "Reviewing translation…");
       try {
-        const response = await desktop.refine("review", { ...item.payload, modelOptions: saveOptions(item), ...(question ? { question } : {}) });
+        const response = await desktop.refine("review", { ...item.payload, modelOptions: saveOptions(item),
+          recoverMissing, ...(question ? { question } : {}) });
         if (active !== item) return;
+        if (response.recoveredLink) {
+          item.link = response.recoveredLink;
+          item.payload.expectedThread = response.recoveredLink.threadId;
+          item.ui.result.replaceChildren();
+          item.ui.details.replaceChildren(item.ui.details.querySelector("summary"));
+          item.busy = false;
+          if (!question) return await requestReview(null, false);
+          item.hasRun = false;
+          item.ui.run.textContent = "Run review";
+          item.ui.follow.value = question;
+          setStatus("The previous chapter chat is missing. A fresh chat is linked. Run a review before sending a follow-up.");
+          return;
+        }
         const source = await getSource(item.tab);
         if (active !== item) return;
         if (sourceStamp(source) !== item.sourceStamp) item.sourceStale = true;

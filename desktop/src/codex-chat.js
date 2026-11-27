@@ -89,16 +89,39 @@ async function withCodex(run, { onNotification, onDisconnected } = {}) {
   }
 }
 
+class MissingChapterThread extends Error {
+  constructor(id, cause) {
+    super("The saved chapter chat is missing in Codex.", { cause });
+    this.threadId = id;
+  }
+}
+
+async function resumeChapterThread(rpc, options, id) {
+  try {
+    return await rpc("thread/resume", { ...options, threadId: id, excludeTurns: true });
+  } catch (error) {
+    if (error?.message?.trim() === `no rollout found for thread id ${id}`) throw new MissingChapterThread(id, error);
+    throw error;
+  }
+}
+
 async function chapterThread(directory, id) {
   return withCodex(async rpc => {
     const options = { cwd: directory, sandbox: "read-only", approvalPolicy: "never" };
-    const result = id
-      ? await rpc("thread/resume", { ...options, threadId: id, excludeTurns: true })
-      : await rpc("thread/start", options);
-    if (!result.thread?.id || (id && result.thread.id !== id) || result.sandbox?.type !== "readOnly") {
+    let result;
+    let fresh = !id;
+    if (id) {
+      try { result = await resumeChapterThread(rpc, options, id); }
+      catch (error) {
+        if (!(error instanceof MissingChapterThread)) throw error;
+        fresh = true;
+      }
+    }
+    if (fresh) result = await rpc("thread/start", options);
+    if (!result?.thread?.id || (!fresh && result.thread.id !== id) || result.sandbox?.type !== "readOnly") {
       throw new Error("Codex did not open the requested read-only chapter chat.");
     }
-    if (!id) {
+    if (fresh) {
       // The server drops an empty thread on exit. A local context item makes it
       // resumable before the first selection, without generating an assistant reply.
       await rpc("thread/inject_items", { threadId: result.thread.id, items: [{
@@ -110,4 +133,4 @@ async function chapterThread(directory, id) {
   });
 }
 
-module.exports = { chapterThread, withCodex };
+module.exports = { chapterThread, resumeChapterThread, MissingChapterThread, withCodex };

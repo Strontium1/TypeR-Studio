@@ -2,6 +2,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 const { _electron } = require("playwright-core");
 const { withCodex } = require("../src/codex-chat");
 const desktop = path.resolve(__dirname, "..");
@@ -153,6 +154,26 @@ async function seedTurn(id) {
   await page.evaluate(() => { window.TypeRApp.whereIs = async () => null; });
   await open(); await pick(chapters[1]); await click("Link chapter chat");
   assert.equal(await linked(chapters[1]), other);
+  await click("Close"); await quit();
+  // Simulate the saved mapping after a Codex chat was deleted, without deleting
+  // any chats. Codex itself must return the missing-rollout error for this ID.
+  const stateFile = path.join(env.TYPER_USER_DATA, "chapter-chats.json");
+  const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  const key = Object.keys(state.chapters).find(key => state.chapters[key] === other);
+  assert.ok(key);
+  const missing = randomUUID();
+  state.chapters[key] = missing;
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+  await launch(); await open();
+  await frame.locator("dialog section[data-thread-id]").getByText(new RegExp(missing.slice(-8))).waitFor();
+  await pick(chapters[1]); await click("Change chapter folder…");
+  const recovered = await linked(chapters[1], missing);
+  assert.notEqual(recovered, other);
+  assert.equal((await history(recovered, chapters[1])).length, 0);
+  const after = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  assert.deepEqual(after.chapters, { ...state.chapters, [key]: recovered });
+  assert.deepEqual(after.tabs, state.tabs);
+  console.log("ok relinking a missing Codex chat creates a resumable replacement for that chapter only");
   console.log("ok two full restarts, canceled relink, chapter-wide fresh chat, previous history preserved (" + before.length + " turns), unresolved TXT folder picker and reassignment");
 })().catch(async e => {
   console.error(e, page?.url(), await page?.locator("body").innerText({ timeout: 1000 }).then(s => s.slice(0, 400)).catch(() => ""));

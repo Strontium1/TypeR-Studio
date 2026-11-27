@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { readInstructions, promptFor, parseChildEvidence, reviewDecision, requireCompletedTurn } = require("../src/refine-review");
 const { resolveRefineModel } = require("../src/refine-models");
+const { MissingChapterThread, resumeChapterThread } = require("../src/codex-chat");
 
 (async () => {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), "typer-refine-review-"));
@@ -71,6 +72,11 @@ const { resolveRefineModel } = require("../src/refine-models");
     const removedReviewer = reviewDecision({ candidate, approved: true, requiredReviewers: ["gpt-6.1-terra"], missing: [], fallbackAuthorized: false, reuseRequired: true }, [{ ...approve, model: "gpt-6.1-terra", threadId: "terra-new", votedCandidate: candidate }], [], "old", [], [{ model: "gpt-6-luna", threadId: "luna-old" }]);
     assert.equal(removedReviewer.approved, true, "a reviewer removed from the refreshed roster does not block the turn");
     await assert.rejects(async () => requireCompletedTurn({ status: "interrupted" }), /interrupted/);
+    const missing = Error("no rollout found for thread id old-chat");
+    const offline = Error("Codex provider is unavailable");
+    const resumeWithError = error => resumeChapterThread(async () => { throw error; }, {}, "old-chat");
+    await assert.rejects(resumeWithError(missing), error => error instanceof MissingChapterThread && error.threadId === "old-chat");
+    await assert.rejects(resumeWithError(offline), error => error === offline);
     const rpc = async (method, params) => {
       if (method === "config/read") {
         assert.equal(params.cwd, chapter);
