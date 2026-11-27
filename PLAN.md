@@ -1,6 +1,6 @@
 # Refine a translation in TypeR Desktop
 
-**Status, 2026-11-27.** Steps 1–8 passed. The regular Windows app includes upstream `425ab7b`, the Firefly fix `d1ea0a0`, and Refine through deleted-chat recovery `168b63e` on `feat/refine-model-picker`. Its bundled content ID is `334d6e2a1ae27091`.
+**Status, 2026-11-27.** The regular Windows installation contains the integrated Refine build through step 13, with upstream `3ea72f3` and the previously installed local fixes. The verified Windows x64 package has bundled content ID `f78e212380297abf`.
 
 Highlight English in the script editor and click **Refine** beside Bold and Italic. Use the arrow beside **Refine** to choose the main Codex model and reasoning effort before running the review. Choices are saved per TypeR profile and used for later one-click reviews. The card shows the original and one suggestion. Type a follow-up, accept the suggestion as one undoable edit, or dismiss it. Each chapter has one active Codex conversation. **Start new chat** replaces that chapter's active conversation and keeps its earlier history available in Codex.
 
@@ -18,7 +18,7 @@ Installed `desktop/dist/refine-compact-425ab7b-regular/win-unpacked` with all 40
 
 ## Background reviews and reviewer selection
 
-**Status.** Steps 9, 10, and 12 are implemented in the Windows development build. Step 11 passed the live Codex app-server probe. A review stays with its originating script. Page navigation, returning to that tab, and wording edits outside the reviewed context can leave the suggestion eligible for Accept.
+**Status.** Background reviews, passage remapping, and Custom reviewer slots are in the regular Windows installation. A review stays with its originating script. Page navigation, returning to that tab, and wording edits outside the reviewed context can leave the suggestion eligible for Accept.
 
 ### Background review
 
@@ -73,7 +73,15 @@ All blank rows in **Custom** request a main-only pass. Label it **No independent
   The disposable **`node scripts/test-refine-e2e.js --live-custom`** run selected Sol at medium and two Lunas at high through the real dropdowns. The initial review created Sub 1 `01a21d2e-6f8c-7cd1-930c-dc4e3d32b397` and Sub 2 `01a21d2e-80d8-7191-8657-210ede6f5df3`. Each returned a fresh vote in its own chat on follow-up in chapter chat `01a21d2d-fa6c-7843-9570-92b40ece7f54`. Their archived turn data confirmed the models and efforts. The CLI's file tools still reported the required fixture instruction revision inaccessible, so the editor left Accept disabled on both live turns. The controlled-response suite verified acceptance and Undo, and the focused checks rejected missing, swapped, wrong-model, stale, and wrong-wording ballots.
 
   The default prompt is unchanged. The Custom request adds the roster and the exact child reply fields, with child IDs only for rows being reused. The live requests were 1,338 and 1,580 UTF-8 bytes, including the synthetic passage and follow-up, with no copied instruction bodies or image attachments. The short fixture rules were seeded once for this test. Saved chat and per-slot evidence is in `desktop/dist/refine-step12-live-evidence.json`.
-- [ ] **13. Verify the Windows package.** Run the disposable-profile Refine suite for background work, script-tab switches, restore and dismiss, safe acceptance after unrelated edits, changed or repeated selections, and saved rosters after restart. Include duplicate reviewers, missing or wrong-model replies, stale votes, changed rosters, chapter-rule refresh, autosave, and Undo. Check whether Codex can read the fixture's actual `AGENTS.md` when launched by the package before verifying a live Accept. Keep the work in focused local commits outside the compiled panel bundle. For a regular install, retain the existing local fixes and preserve the official updater with the usual verified backup and package checks.
+- [x] **13. Verify and install the Windows package.** Fetched upstream `3ea72f3`, advanced local `main` by fast-forward, and merged upstream and the Refine branch into `local/regular-install` in a separate worktree. Resolved the panel bundle conflict by reapplying the existing store adapter to the new upstream bundle. The integrated source includes the previous regular-install commit and every active local feature and fix branch.
+
+  **Instruction read.** The inherited Codex host environment reproduced `registered Core process has no package identity` in a read-only CLI probe. The same probe read a disposable file under standalone settings. The Windows Refine harness now excludes the transient host's package and tool-routing identifiers for its test processes. App sandbox permissions, user settings, and the Refine prompt are unchanged. The packaged run checked the actual `AGENTS.md` on both turns using different markers present only in the file.
+
+  **Live Accept.** Using the packaged executable and a disposable profile, two `gpt-6-luna` reviewers at high effort voted in separate child chats and each reused its own chat on follow-up. The parent used `gpt-6.2-sol` at medium. The live edit wrote `Morning!` → `Good morning.` to the TXT and recorded three approvals in the chat. One Undo restored the exact original UTF-8 BOM/CRLF bytes. The test archived the chats and removed its fixtures. Per-turn evidence is in `desktop/dist/refine-step13-live-evidence.json`.
+
+  **Package checks.** All 99 applicable focused tests passed, with four optional Photoshop ATN checks skipped. The ATN fixture now supplies the Motion Blur distance required by the existing builder. The same regression suites passed before and after installation in disposable profiles. They cover Refine, chapter-chat persistence, two-way TXT sync, chapter restart and original Save destinations, startup page navigation, PSD color modes, Prepare CLRD, Firefly startup, local text detection, Windows font recovery, and synthetic Generative Fill controls.
+
+  **Regular installation.** Installed `desktop/dist/regular-3ea72f3-step13/win-unpacked` from `local/regular-install`. The package was built from `89c6dce`, and subsequent commits through `0a774f2` changed test files only. All 40 installed package files matched the verified package. The updater feed and uninstaller matched the verified 43-file backup, and official automatic updates remain enabled. Installed archive SHA-256 is `E39E0B9AA8E8C3A792619E603BEA22BB05B929F5CA446ED189F9827BC8675956`. Rollback is at `desktop/dist/local-backups/20261127-211345155-before-3ea72f3-refine-step13/typer-studio`.
 
 ## Tracked issues
 
