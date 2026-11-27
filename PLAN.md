@@ -18,7 +18,7 @@ Installed `desktop/dist/refine-compact-425ab7b-regular/win-unpacked` with all 40
 
 ## Background reviews and reviewer selection
 
-**Status.** Steps 9 and 10 are complete in the Windows development build. A review stays with its originating script. Page navigation, returning to that tab, and wording edits outside the reviewed context can leave the suggestion eligible for Accept.
+**Status.** Steps 9 and 10 are complete in the Windows development build, and step 11 passed the live Codex app-server probe. A review stays with its originating script. Page navigation, returning to that tab, and wording edits outside the reviewed context can leave the suggestion eligible for Accept.
 
 ### Background review
 
@@ -53,7 +53,19 @@ All blank rows in **Custom** request a main-only pass. Label it **No independent
   The disposable Windows Electron test reviewed a later page while an edit on an earlier page autosaved. It switched to another script tab and returned both manually and via **Go to selection**. Accept applied the exact replacement at its shifted offsets and a single Undo restored the reviewed wording while preserving the unrelated edit in the editor and TXT. A separate check confirmed that changing the original wording blocked both the jump and Accept. The mapper checks also covered repeated wording, changed markers, changed adjacent context, and changes to the linked English file. The standalone TXT sync suite passed.
 
   The review prompt stays the same. Range anchors and local revalidation stay inside TypeR. A focused test verified that shifting the selected text leaves the submitted prompt identical. The prompt still uses selected wording, mapped Japanese, nearby context, raw paths, and `AGENTS.md` paths and revisions. Instruction contents and raw image attachments stay out of the request.
-- [ ] **11. Prove the custom roster with a disposable chapter.** Check what the installed Codex app-server and native subagent tool can run before enabling the picker. Verify Sol with one Astra, Sol with one Astra and two distinct Lunas, and a main-only pass. Confirm actual models, distinct child chat IDs, fresh completion evidence, and the supported roster size. Exercise a chapter whose default roster differs and a follow-up in the same chapter chat. Record any limits or model reroutes.
+- [x] **11. Prove the custom roster with a disposable chapter.** The 2026-11-27 Windows test used the installed Codex CLI `0.172.0` app-server and native subagents. Each turn used a new stdio server and resumed the same read-only chapter chat. **Sol** ran at medium effort on all six parent turns.
+
+  | Requested roster | Initial turn | Follow-up |
+  | --- | --- | --- |
+  | Sol alone | `gpt-6.2-sol`, zero child chats | Same chapter chat, zero child chats |
+  | Sol + Astra | One `gpt-6.2-astra` child at medium | Same Astra chat, fresh vote |
+  | Sol + Astra + two Lunas | Same Astra chat plus two new `gpt-6-luna` chats at high | Reused Astra and each Luna by its own chat ID, with a fresh vote from each |
+
+  **Evidence.** The parent chat was `01a21d1b-a633-78a3-ba0f-00b6c5c07da8`. Astra used `01a21d1c-210f-7b71-86f3-f669ee189ba1`. Luna 1 used `01a21d1f-002b-70b0-9a46-c074e7baa8a6` and Luna 2 used `01a21d1f-14fb-77f0-8957-950c1169d7f1`. Each child reply matched the current slot receipt, root turn ID, and exact candidate. Saved turn contexts confirmed the model and effort for all six parent and eight child turns. The server emitted zero model reroutes. Three child reviewers worked on one turn. Larger rosters were outside this test. [App-server protocol](https://learn.chatgpt.com/docs/app-server)
+
+  **Fixture setup.** The chapter's fallback was Terra at medium, and none of the explicit rosters ran Terra. The preliminary Sol turn completed alone, but the CLI's shell could not open the fixture instructions because the registered Core process lacked package identity. The roster test loaded the short synthetic rule once into the disposable chat and confirmed Sol could identify it on each turn. The TypeR prompt and application code were untouched.
+
+  The four test chats were archived and the unchanged fixture was removed. The local probe and evidence are in `desktop/dist/verify-refine-rosters.cjs` and `desktop/dist/refine-roster-step11-evidence.json`. The preliminary file lookup result is in `desktop/dist/refine-roster-native-instructions-probe.json`.
 - [ ] **12. Add reviewer rows and verify each assignment.** Pass stable row IDs and a snapshot of the selected roster with the compact request. The current audit matches by model name, so match Custom evidence by slot, requested model, distinct child chat, and fresh receipt. Count each verified vote once and check it against the exact candidate. On follow-up, reuse the child for each unchanged row, start a fresh child for a new or changed row, and collect fresh votes. Keep **Chapter rules** as the default for existing profiles and make unavailable saved selections visible before sending.
 - [ ] **13. Verify the Windows package.** Extend the disposable-profile Refine suite to cover background work on the same page and other pages, script-tab switches, restore and dismiss, safe acceptance after unrelated changes, changed or repeated selections, and saved rosters after restart. Include duplicate reviewers, missing or wrong-model replies, stale votes, changed rosters, chapter-rule refresh, autosave, and Undo. Keep the work in focused local commits outside the compiled panel bundle. For a regular install, retain the existing local fixes and preserve the official updater with the usual verified backup and package checks.
 
