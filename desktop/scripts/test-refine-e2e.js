@@ -38,12 +38,15 @@ fs.writeFileSync(ruleFile, liveCustom ? customRules(ruleMarkers[0]) : [
   "The editor and reviewer must both approve the exact replacement before it may be accepted. Report the reviewer by full model ID. Disclose any missing review.",
   "The English style sheet for this fixture renders 行こう。 as \"Let's go.\" and もう遅いよ。 as \"It's late.\". A follow-up may request a more idiomatic alternate for the second section. Keep the original section markers and use straight apostrophes.",
 ].join("\n"));
+// A standalone TypeR launch has no inherited Codex task or tool routing.
+// Drop those host identifiers for this fixture process and its children.
+for (const name of [
+  "CODEX_WINDOWS_REGISTERED_CORE", "CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY", "CODEX_APP_TOOLS_PIPE_PATH",
+  "CODEX_APP_RUNTIME_CLI_PATH", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "CODEX_SESSION_ID",
+  "CODEX_THREAD_ID", "CODEX_TOOL_CALL_ID",
+]) delete process.env[name];
 const env = { ...process.env, TYPER_TEST: "1", TYPER_TEST_API: "1", TYPER_NO_UPDATE: "1", TYPER_USER_DATA: path.join(work, "profile") };
 delete env.ELECTRON_RUN_AS_NODE;
-// Match the standalone TypeR launch. The agent host supplies these per-process
-// package identifiers, which its unpackaged test children cannot inherit.
-delete env.CODEX_WINDOWS_REGISTERED_CORE;
-delete env.CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY;
 let app, page, panel, threadId;
 const ids = new Set();
 const card = () => page.getByRole("region", { name: "Refine translation", includeHidden: true });
