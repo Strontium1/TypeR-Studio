@@ -1,6 +1,6 @@
 # Refine a translation in TypeR Desktop
 
-**Status, 2026-11-27.** Steps 1–8 passed. The regular Windows app includes upstream `425ab7b`, the Firefly fix `d1ea0a0`, the Refine model and tag fixes `6683283`, and the compact request `80ea2b2` from `feat/refine-model-picker`. Its bundled content ID is `6f67a024e86cd7ad`.
+**Status, 2026-11-27.** Steps 1–8 passed. The regular Windows app includes upstream `425ab7b`, the Firefly fix `d1ea0a0`, and Refine through deleted-chat recovery `168b63e` on `feat/refine-model-picker`. Its bundled content ID is `334d6e2a1ae27091`.
 
 Highlight English in the script editor and click **Refine** beside Bold and Italic. Use the arrow beside **Refine** to choose the main Codex model and reasoning effort before running the review. Choices are saved per TypeR profile and used for later one-click reviews. The card shows the original and one suggestion. Type a follow-up, accept the suggestion as one undoable edit, or dismiss it. Each chapter has one active Codex conversation. **Start new chat** replaces that chapter's active conversation and keeps its earlier history available in Codex.
 
@@ -17,6 +17,12 @@ The Chapter 17 page 24 selection measured 26,252 bytes of request text with one 
 Installed `desktop/dist/refine-compact-425ab7b-regular/win-unpacked` with all 40 package files verified and the official updater feed preserved. Installed archive SHA-256 is `145EDA25B7D3168794C4A80D7307D0223FA8247764C8755B808A8F9ED1F433A1`. Rollback backup is `desktop/dist/local-backups/20261127-105009581-before-refine-compact-prompt/typer-studio`.
 
 ## Tracked issues
+
+- [x] **Refine gets stuck on a deleted Codex chapter chat (2026-11-27).** Chapter 17 still pointed at a thread whose resume returned `no rollout found`. Replaced that one saved link with a fresh resumable chat and verified zero model turns and an unchanged `en.txt`. The previous binding is backed up at `desktop/dist/chapter-chats-before-repair-1795751740648.json`.
+
+  Commit `168b63e` makes relinking or running Refine recover when Codex reports that the exact saved thread is missing. An initial review retries once in the replacement chat. A follow-up remains in the draft field and prompts for a fresh initial review. Provider failures retain the saved link. The disposable-profile tests covered a real missing-rollout response, chapter isolation, a restart, and the initial-review and follow-up paths with simulated replies.
+
+  The source and Windows package passed both Refine and chapter-chat suites. The installed package contains 40 verified files and preserves the official update feed. Installed archive SHA-256 is `511C86B76E66D8439BEA34B6B9035B0E9DBA13784CF9A388062D8189D0694B93`. Rollback backup is `desktop/dist/local-backups/20261127-105949669-before-refine-chat-recovery/typer-studio`.
 
 - [x] **Refine rejects a full thought line when the approved wording omits its tag (2026-11-27).** In Chapter 17, page 24, both reviewers approved a wording-only replacement for a selection including `(): `. The replacement check interpreted the omitted marker as a deletion. Refine now copies the selected original marker onto the approved wording, preserves the recorded vote verbatim, and validates the final edit before enabling Accept. Tests still reject changed tags, notes, and line counts. The original Chapter 17 case was verified read-only.
 
