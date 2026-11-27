@@ -13,14 +13,14 @@ const work = fs.mkdtempSync(path.join(desktop, "dist", "refine-check-"));
 const root = path.join(work, "Manga");
 const chapter = path.join(root, "Sample series", "Chapter 1");
 const file = path.join(chapter, "en.txt");
-const original = 'Page 1\n"": Come on, let us go.\n// It is late.\n"": Fine.\n\nPage 2\n"": Morning!\n';
+const original = 'Page 1\n"": Come on, let us go.\n// It is late.\n(): Fine.\n\nPage 2\n"": Morning!\n';
 const selected = "Come on, let us go.\n// It is late.";
 const first = "Let's go.\n// It's late.";
 const second = "Let's go.\n// It's getting late.";
 const fileBytes = text => Buffer.from("\uFEFF" + text.replace(/\n/g, "\r\n"));
 fs.mkdirSync(path.join(chapter, "raws"), { recursive: true });
 fs.writeFileSync(file, fileBytes(original));
-fs.writeFileSync(path.join(chapter, "jp.txt"), '001.png:\n"": 行こう。\n// もう遅いよ。\n"": うん。\n\n002.png:\n"": おはよう！\n');
+fs.writeFileSync(path.join(chapter, "jp.txt"), '001.png:\n"": 行こう。\n// もう遅いよ。\n(): うん。\n\n002.png:\n"": おはよう！\n');
 const ruleFile = path.join(root, "AGENTS.md");
 fs.writeFileSync(ruleFile, [
   "For every review and follow-up, obtain one independent review from gpt-6-luna with high reasoning effort via the native subagent tool. Continue that reviewer for follow-ups. Pass the raw page path, Japanese, context, and the current user question and rules to the reviewer.",
@@ -63,25 +63,34 @@ async function launch() {
       const { createChapterChats } = load("./src/chapter-chats");
       const { createRefine } = load("./src/refine");
       const link = createChapterChats(app.getPath("userData"), () => { throw Error("Unexpected picker"); });
-      global.refineChecks = { mode: "", accepted: [], pending: 0 };
+      global.refineChecks = { mode: "", accepted: [], pending: 0, requests: [] };
       const checks = global.refineChecks;
       const service = createRefine(link, {
-        async review({ question, signal, passage }) {
+        async models() {
+          return { defaultModel: "fixture-astra", defaultEffort: "high", models: [
+            { id: "fixture-astra", name: "Fixture Astra", defaultEffort: "medium", efforts: ["medium", "high", "xhigh"] },
+            { id: "fixture-luna", name: "Fixture Luna", defaultEffort: "low", efforts: ["low", "medium"] },
+          ] };
+        },
+        async review({ question, signal, passage, modelOptions }) {
+          checks.requests.push(modelOptions);
           checks.pending++;
           try {
             if (checks.mode === "hold") await new Promise((_, reject) => {
               checks.release = () => reject(Error("Disconnected test reply"));
               signal.addEventListener("abort", () => reject(Error("Review cancelled")), { once: true });
             });
-            const candidate = question ? "Let's go.\n// It's getting late." : "Let's go.\n// It's late.";
+            const candidate = checks.mode === "badTag" ? 'OT: That’s fine.' : passage.selected === '(): Fine.' ? 'That’s fine.' :
+              question ? "Let's go.\n// It's getting late." : "Let's go.\n// It's late.";
             if (!passage.images.length) throw Error("Missing image");
             return { candidate, summary: "Synthetic review", approved: true, reviewers: [
               { model: "fixture", vote: "APPROVE", suggestion: candidate, reason: "Matches the fixture." }], missing: [] };
           } finally { checks.pending--; }
         },
-        async record({ passage, result }) {
+        async record({ passage, result, replacement }) {
           if (checks.mode === "auditFailure") throw Error("Test audit connection closed");
-          checks.accepted.push([passage.selected, result.candidate]);
+          checks.accepted.push([passage.selected, replacement]);
+          checks.lastVote = result.candidate;
         },
       });
       ipcMain.removeHandler("chapter-refine");
@@ -125,8 +134,8 @@ async function prepare() {
   await waitText(original);
 }
 const waitText = text => panel.waitForFunction(text => window.testStore.getState().text === text, text);
-async function choose() {
-  const row = panel.locator('.text-line[data-line-index="1"] .text-line-text');
+async function choose({ text = selected, configure = false, line = 1 } = {}) {
+  const row = panel.locator(`.text-line[data-line-index="${line}"] .text-line-text`);
   if (await row.count()) {
     await row.scrollIntoViewIfNeeded();
     // Click the visible script exactly as a user entering in-panel edit mode.
@@ -141,8 +150,9 @@ async function choose() {
     if (start < 0) throw Error("Selection missing");
     el.setSelectionRange(start, start + text.length);
     el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-  }, selected);
-  try { await panel.locator(".text-format-toolbar").getByRole("button", { name: "Refine", exact: true }).click({ timeout: 8000 }); }
+  }, text);
+  const control = configure ? "Refine options" : "Refine";
+  try { await panel.locator(".text-format-toolbar").getByRole("button", { name: control, exact: true }).click({ timeout: 8000 }); }
   catch (error) {
     const info = await panel.evaluate(() => {
       const editor = document.querySelector("textarea.text-area"), state = window.testStore.getState();
@@ -209,10 +219,38 @@ async function simulated() {
   assert.deepEqual(fs.readFileSync(file), fileBytes(original));
   assert.deepEqual(await app.evaluate(() => global.refineChecks.accepted), [[selected, first]]);
   await undo();
+
+  const taggedLine = { text: "(): Fine.", line: 3 };
+  await setMode("badTag"); await choose(taggedLine);
+  const validation = card().getByRole("status");
+  await validation.filter({ hasText: /Replacement changes a tag/ }).waitFor();
+  assert.doesNotMatch(await validation.innerText(), /remote method/);
+  assert.ok(await accept().isDisabled());
+  await setMode("");
+  await card().getByRole("button", { name: "Review again" }).click();
+  await approved("(): That’s fine.");
+  await accept().click(); await card().waitFor({ state: "detached" });
+  await waitText(original.replace(taggedLine.text, "(): That’s fine."));
+  assert.equal(await app.evaluate(() => global.refineChecks.lastVote), "That’s fine.");
+  await undo();
+
   await manage("Enable two-way sync");
-  await choose(); await approved(first);
+  const beforeOptions = await app.evaluate(() => global.refineChecks.requests.length);
+  await choose({ configure: true });
+  const model = card().getByLabel("Model", { exact: true });
+  const effort = card().getByLabel("Reasoning effort", { exact: true });
+  await card().getByRole("status").filter({ hasText: /Choose the model/ }).waitFor();
+  assert.equal(await app.evaluate(() => global.refineChecks.requests.length), beforeOptions);
+  await model.selectOption("fixture-astra"); await effort.selectOption("xhigh");
+  await card().getByRole("button", { name: "Run review" }).click(); await approved(first);
+  assert.deepEqual(await app.evaluate(() => global.refineChecks.requests.at(-1)), { model: "fixture-astra", effort: "xhigh" });
+  await model.selectOption("fixture-luna");
+  assert.equal(await effort.inputValue(), "");
+  assert.equal(await effort.locator('option[value="xhigh"]').count(), 0);
+  await effort.selectOption("medium");
   await card().getByRole("textbox").fill("Make only the second section say It's getting late.");
   await card().getByRole("textbox").press("Enter"); await approved(second);
+  assert.deepEqual(await app.evaluate(() => global.refineChecks.requests.at(-1)), { model: "fixture-luna", effort: "medium" });
   await accept().click(); await card().waitFor({ state: "detached" }); await waitDisk(original.replace(selected, second));
   await undo(); await waitDisk(original);
   await setMode("hold"); await choose();
@@ -227,9 +265,10 @@ async function simulated() {
   await waitText(original); assert.equal(await card().count(), 0);
   const saved = threadId; await chatId(); assert.equal(threadId, saved);
   await choose(); await approved(first);
+  assert.deepEqual(await app.evaluate(() => global.refineChecks.requests.at(-1)), { model: "fixture-luna", effort: "medium" });
   await panel.evaluate(() => { const store = window.testStore; store.dispatch({ type: "setText", text: store.getState().text + "QC: Test edit\n" }); });
   assert.ok(!await card().count() || await accept().isDisabled());
-  console.log("PASS packaged selection, one-click link, dismissal, rule changes, exact read-only edit, duplicate Accept, Undo, follow-up and two-way bytes, tab switch, restart while pending and concurrent edit");
+  console.log("PASS one-click Refine, tagged selection, exact replacement and Undo, picker and compatible efforts, follow-up and restart preferences, two-way bytes, stale selection and chapter instructions");
 }
 async function liveReview() {
   await choose();

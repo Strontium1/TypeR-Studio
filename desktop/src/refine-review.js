@@ -3,6 +3,7 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { withCodex } = require("./codex-chat");
+const { resolveRefineModel } = require("./refine-models");
 
 const OUTPUT_SCHEMA = {
   type: "object", additionalProperties: false,
@@ -60,6 +61,7 @@ function promptFor({ passage, instructions, question, previous, reviewId }) {
   const request = {
     task: "Review the selected manga translation under the current chapter workflow. Follow the supplied current AGENTS.md files as authoritative; do not use a hardcoded reviewer list, vote threshold, or reviewer policy. Compare against Japanese and images. Give an exact candidate string for only the selected editable text, or null to keep it. Report the current required reviewer roster, exact reviewer suggestions and votes as observed, and distinguish missing/incomplete reviews. Set reuseRequired only if current instructions require keeping prior reviewer sessions, and set fallbackAuthorized only if the instructions explicitly permit the specific unavailable-review fallback. `approved` is true only if current instructions' process has completed and authorizes this exact candidate (or current wording).",
     selection: passage.selected,
+    replacementRules: "Use the selection as the replacement template. Keep any selected original tags, continuation markers, notes, page headers, blank lines and line breaks exactly as they appear. Edit only the selected wording. Never add a marker that falls outside the selection. Vote on the exact candidate string and pass the same template to reviewers.",
     japanese: passage.japanese || entries.map(item => item.japanese).filter(Boolean).join("\n"),
     context: passage.context || "",
     location: passage.location || entries.map(item => `Page ${item.page}, entry ${item.entry}${item.sections > 1 ? `, ${item.sections} sections` : ""} (${item.filename})`).join("; "),
@@ -184,7 +186,7 @@ async function auditReviewers(rpc, activities, rootTurnId, reviewId, approvedCan
   return { confirmed, missing: [...new Set(missing)] };
 }
 
-async function reviewPassage({ directory, root, threadId, passage, instructions, question, previous, signal, onProgress }) {
+async function reviewPassage({ directory, root, threadId, passage, instructions, question, previous, modelOptions, signal, onProgress }) {
   if (!threadId) throw new Error("Link this chapter to a Codex chat first.");
   if (!passage || typeof passage.selected !== "string") throw new Error("The selected passage is missing.");
   // The main process passes a bounded instruction snapshot freshly read for
@@ -207,12 +209,15 @@ async function reviewPassage({ directory, root, threadId, passage, instructions,
     const options = { cwd: directory, sandbox: "read-only", approvalPolicy: "never" };
     const opened = await rpc("thread/resume", { ...options, threadId, excludeTurns: true });
     if (opened.thread?.id !== threadId || opened.sandbox?.type !== "readOnly") throw new Error("Could not resume the requested read-only chapter chat.");
+    const modelSelection = await resolveRefineModel(rpc, directory, opened, modelOptions);
+    if (signal?.aborted) throw new Error("Review cancelled.");
     let activeTurn;
     const abort = () => { if (activeTurn) rpc("turn/interrupt", { threadId, turnId: activeTurn }).catch(() => {}); };
     signal?.addEventListener("abort", abort, { once: true });
     try {
       onProgress?.("Reviewing the selected wording…");
-      const { turn } = await rpc("turn/start", { threadId, input: promptFor({ passage, instructions: currentInstructions, question, previous, reviewId }), outputSchema: OUTPUT_SCHEMA });
+      const { turn } = await rpc("turn/start", { threadId, ...modelSelection,
+        input: promptFor({ passage, instructions: currentInstructions, question, previous, reviewId }), outputSchema: OUTPUT_SCHEMA });
       activeTurn = turn.id;
       if (signal?.aborted) abort();
       const deadline = Date.now() + 10 * 60 * 1000;
@@ -255,7 +260,7 @@ async function reviewPassage({ directory, root, threadId, passage, instructions,
   });
 }
 
-async function recordAcceptance({ directory, threadId, passage, result, reviewId }) {
+async function recordAcceptance({ directory, threadId, passage, result, replacement = result?.candidate, reviewId }) {
   if (!threadId || !result || typeof result.candidate !== "string") throw new Error("There is no exact reviewed wording to record.");
   return withCodex(async rpc => {
     const opened = await rpc("thread/resume", { cwd: directory, sandbox: "read-only", approvalPolicy: "never", threadId, excludeTurns: true });
@@ -263,7 +268,7 @@ async function recordAcceptance({ directory, threadId, passage, result, reviewId
     const location = passage.location || passage.context?.entries?.map(item => ({ page: item.page, entry: item.entry, image: item.image, filename: item.filename, sections: item.sectionIndexes })).filter(Boolean) || [];
     const tally = (result.reviewers || []).reduce((counts, reviewer) => { const vote = reviewer.vote || "UNSPECIFIED"; counts[vote] = (counts[vote] || 0) + 1; return counts; }, {});
     await rpc("thread/inject_items", { threadId, items: [{ type: "message", role: "developer", content: [{ type: "input_text", text: JSON.stringify({
-      type: "TypeR accepted translation review", reviewId, parentTurnId: result.parentTurnId || null, location, before: passage.selected, after: result.candidate,
+      type: "TypeR accepted translation review", reviewId, parentTurnId: result.parentTurnId || null, location, before: passage.selected, after: replacement,
       reviewers: result.reviewers, evidence: result.evidence || [], missing: result.missing, tally,
       editorDecision: { vote: result.approved ? "APPROVE" : "REJECT", candidate: result.candidate, reason: result.summary }, approved: result.approved,
     }) }] }] });

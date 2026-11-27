@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { mapPassage, validateReplacement } = require("../src/refine-passage");
+const { mapPassage, preserveSelectedMarkers, validateReplacement } = require("../src/refine-passage");
 
 async function fixture() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "typer-refine-"));
@@ -36,13 +36,17 @@ async function fixture() {
     assert.equal(validateReplacement(mapped, "same words"), true);
     assert.throws(() => validateReplacement(mapped, ""));
     const wholeLine = await mapPassage({ directory, text: en, start: en.indexOf('"": Same'), end: en.indexOf("\n", en.indexOf('"": Same')) });
-    assert.throws(() => validateReplacement(wholeLine, "OT: injected tag"), /tag/);
+    assert.equal(preserveSelectedMarkers(wholeLine, "Different words."), '"": Different words.');
+    assert.equal(validateReplacement(wholeLine, preserveSelectedMarkers(wholeLine, "Different words.")), true);
+    assert.throws(() => validateReplacement(wholeLine, preserveSelectedMarkers(wholeLine, "OT: injected tag")), /tag/);
     const secondEntry = en.indexOf("Same words", en.indexOf("Same words") + 1);
     const multiStart = en.indexOf("here.", secondEntry);
     const multiEnd = en.lastIndexOf("words") + "words".length;
     const multiline = await mapPassage({ directory, text: en, start: multiStart, end: multiEnd });
     assert.equal(multiline.selected, "here.\n// More words");
     assert.equal(validateReplacement(multiline, "again.\n// Revised words"), true);
+    assert.equal(preserveSelectedMarkers(multiline, "again.\nRevised words"), "again.\n// Revised words");
+    assert.equal(preserveSelectedMarkers(multiline, "again.\n// Revised words"), "again.\n// Revised words");
     assert.throws(() => validateReplacement(multiline, "again.\n// Revised words\n"), /line count/);
     const edited = en.replace("More words here.", "Different words here.");
     const later = edited.indexOf("Third");
@@ -51,6 +55,8 @@ async function fixture() {
     const noteCross = await mapPassage({ directory, text: withNote, start: withNote.indexOf("More words"), end: withNote.indexOf("Third") + 5 });
     assert.equal(validateReplacement(noteCross, noteCross.selected.replace("Third", "Last")), true);
     assert.throws(() => validateReplacement(noteCross, noteCross.selected.replace("Pending detail", "Discarded")), /note/);
+    const changedNote = preserveSelectedMarkers(noteCross, noteCross.selected.replace("Pending detail", "Discarded"));
+    assert.throws(() => validateReplacement(noteCross, changedNote), /note/);
     assert.throws(() => validateReplacement(multiline, "again.\n//\rwrong"));
     await assert.rejects(mapPassage({ directory, text: en, start, end: start + 5, sourceName: "../en.txt" }), /filename/);
 

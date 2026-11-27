@@ -1,13 +1,15 @@
 // Keep review authority in the desktop process. A card identifies a tab binding,
 // never a directory to read, a thread to resume, or an arbitrary edit to record.
-const { mapPassage, validateReplacement } = require("./refine-passage");
+const { mapPassage, preserveSelectedMarkers, validateReplacement } = require("./refine-passage");
 const { readInstructions, reviewPassage, recordAcceptance } = require("./refine-review");
+const { refineModels } = require("./refine-models");
 
 function createRefine(chapterChats, services = {}) {
   const cards = new Map();
   const activeThreads = new Set();
   const review = services.review || reviewPassage;
   const record = services.record || recordAcceptance;
+  const models = services.models || refineModels;
   const obsolete = () => new Error("The chapter, selection, or review instructions changed. Run Refine again.");
 
   function discard(card) {
@@ -26,6 +28,7 @@ function createRefine(chapterChats, services = {}) {
   }
 
   async function run(action, request, progress = () => {}) {
+    if (action === "models") return models();
     const { profile, tab, source, expectedThread, reviewId: id } = request;
     if (typeof id !== "string" || !/^[a-z0-9-]{1,80}$/i.test(id)) throw new Error("Invalid Refine card.");
     const owner = JSON.stringify([profile, tab, source, expectedThread]);
@@ -36,17 +39,17 @@ function createRefine(chapterChats, services = {}) {
       return true;
     }
     if (action === "applied") {
-      if (!card?.validated || request.candidate !== card.result.candidate) throw obsolete();
+      if (!card?.validated || request.candidate !== card.replacement) throw obsolete();
       if (!card.recording) {
         card.recording = record({
-          ...card.link, passage: card.passage, result: card.result, reviewId: id,
+          ...card.link, passage: card.passage, result: card.result, replacement: card.replacement, reviewId: id,
         }).then(() => { cards.delete(id); return true; }).finally(() => { card.recording = null; });
       }
       return card.recording;
     }
     if (action === "validate") {
       if (!card?.result?.approved || card.controller || card.validating || card.validated ||
-          request.candidate !== card.result.candidate || !matches(card, request)) throw obsolete();
+          request.candidate !== card.replacement || !matches(card, request)) throw obsolete();
       card.validating = true;
       try {
         const link = await binding(request);
@@ -55,7 +58,7 @@ function createRefine(chapterChats, services = {}) {
         // The source files can be edited independently while the card is open.
         const current = await mapPassage({ ...card.input, directory: link.directory });
         if (JSON.stringify(current) !== JSON.stringify(card.passage) || cards.get(id) !== card) throw obsolete();
-        validateReplacement(current, card.result.candidate);
+        validateReplacement(current, card.replacement);
         card.validated = true;
         return true;
       } finally { card.validating = false; }
@@ -86,17 +89,20 @@ function createRefine(chapterChats, services = {}) {
       const instructions = await readInstructions(link.root, link.directory);
       currentCard();
       const result = await review({ ...link, passage, instructions, previous, question: request.question || "",
+        modelOptions: request.modelOptions,
         signal: controller.signal, onProgress: message => { if (!controller.signal.aborted) progress({ reviewId: id, message }); } });
       currentCard();
       const latest = await binding(request);
       currentCard();
       if (link.root !== latest.root) throw obsolete();
-      if (result.approved) validateReplacement(passage, result.candidate);
+      const replacement = preserveSelectedMarkers(passage, result.candidate);
+      if (result.approved) validateReplacement(passage, replacement);
       card.link = link;
       card.rules = JSON.stringify(instructions);
       card.passage = passage;
       card.result = result;
-      return { candidate: result.candidate, approved: result.approved, summary: result.summary,
+      card.replacement = replacement;
+      return { candidate: replacement, approved: result.approved, summary: result.summary,
         reviewers: result.reviewers, missing: result.missing };
     } finally {
       card.controller = null;

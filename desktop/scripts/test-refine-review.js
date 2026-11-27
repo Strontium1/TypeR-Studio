@@ -4,6 +4,7 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { readInstructions, parseChildEvidence, reviewDecision, requireCompletedTurn } = require("../src/refine-review");
+const { resolveRefineModel } = require("../src/refine-models");
 
 (async () => {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), "typer-refine-review-"));
@@ -47,6 +48,23 @@ const { readInstructions, parseChildEvidence, reviewDecision, requireCompletedTu
     const removedReviewer = reviewDecision({ candidate, approved: true, requiredReviewers: ["gpt-6.1-terra"], missing: [], fallbackAuthorized: false, reuseRequired: true }, [{ ...approve, model: "gpt-6.1-terra", threadId: "terra-new", votedCandidate: candidate }], [], "old", [], [{ model: "gpt-6-luna", threadId: "luna-old" }]);
     assert.equal(removedReviewer.approved, true, "a reviewer removed from the refreshed roster does not block the turn");
     await assert.rejects(async () => requireCompletedTurn({ status: "interrupted" }), /interrupted/);
+    const rpc = async (method, params) => {
+      if (method === "config/read") {
+        assert.equal(params.cwd, chapter);
+        return { config: { model: "astra", model_reasoning_effort: "high" } };
+      }
+      assert.equal(method, "model/list");
+      const model = (id, fallback, levels) => ({ model: id, defaultReasoningEffort: fallback,
+        supportedReasoningEfforts: levels.map(reasoningEffort => ({ reasoningEffort })), inputModalities: ["image", "text"] });
+      if (!params.cursor) return { data: [model("astra", "medium", ["medium", "high"])], nextCursor: "page2" };
+      return { data: [model("luna", "medium", ["medium"]), { ...model("text-only", "medium", ["medium"]), inputModalities: ["text"] }] };
+    };
+    const resumed = { model: "luna", reasoningEffort: "medium" };
+    assert.deepEqual(await resolveRefineModel(rpc, chapter, resumed), { model: "astra", effort: "high" });
+    assert.deepEqual(await resolveRefineModel(rpc, chapter, resumed, { model: "luna" }), { model: "luna", effort: "medium" });
+    assert.deepEqual(await resolveRefineModel(rpc, chapter, resumed, { effort: "medium" }), { model: "astra", effort: "medium" });
+    await assert.rejects(resolveRefineModel(rpc, chapter, resumed, { model: "text-only" }), /unavailable for image review/);
+    await assert.rejects(resolveRefineModel(rpc, chapter, resumed, { model: "luna", effort: "high" }), /effort is unavailable/);
     console.log("Refine instruction refresh and boundary checks passed.");
   } finally { await fs.rm(base, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

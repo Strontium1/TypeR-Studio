@@ -201,6 +201,24 @@ function lineKind(line) {
   return { kind: "printable", fixed: "" };
 }
 
+// A review can vote on the balloon wording alone. Copy any selected tag or
+// section marker from the original while leaving every reviewed word intact.
+function preserveSelectedMarkers(passage, replacement) {
+  if (typeof replacement !== "string") return replacement;
+  const original = passage.selected.split("\n"), proposed = replacement.split("\n");
+  if (original.length !== proposed.length) return replacement;
+  const { text, start } = passage.guard;
+  const startsAtLine = start === 0 || text[start - 1] === "\n" || (start === 1 && text[0] === "\uFEFF");
+  return proposed.map((line, index) => {
+    if (!index && !startsAtLine) return line;
+    const marker = lineKind(original[index]);
+    if (["tag", "continuation"].includes(marker.kind) && original[index].length > marker.fixed.length && lineKind(line).kind === "printable") {
+      return marker.fixed + line;
+    }
+    return line;
+  }).join("\n");
+}
+
 /** Reject structural edits and require a non-empty replacement. */
 function validateReplacement(passage, replacement) {
   if (!passage || typeof passage.selected !== "string") throw new Error("The reviewed passage is invalid or stale.");
@@ -226,4 +244,4 @@ function validateReplacement(passage, replacement) {
   return true;
 }
 
-module.exports = { mapPassage, validateReplacement };
+module.exports = { mapPassage, preserveSelectedMarkers, validateReplacement };
