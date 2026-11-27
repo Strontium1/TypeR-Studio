@@ -200,9 +200,11 @@
 
   /* What Photoshop keeps of a text only in the document's own text block (`Txt2`), not in the
      layer's: its kerning as the Character panel names it (Metrics, Optical, or a number: a
-     layer's own data says Metrics for all three) and its Contextual alternates. Found by saving
-     one text in each state from Photoshop 2026: in each run's style sheet, key 11 is the
-     kerning (0 a number, 1 Metrics, 2 Optical) and key 20 the alternates. */
+     layer's own data says Metrics for all three), its Contextual alternates, and its language
+     when it is Chinese, Japanese or Korean (a layer's own data says English for them all).
+     Found by saving one text in each state from Photoshop 2026: in each run's style sheet,
+     key 11 is the kerning (0 a number, 1 Metrics, 2 Optical), key 20 the alternates and key 38
+     the language, in the block's own numbers (see TEXT_LANGUAGES in photoshop.js). */
   // The block's own writing: dictionaries << /key value >>, lists [ ], names, numbers, and
   // strings ( ) in UTF-16 behind a mark. Read into a tree that goes back into the very same
   // bytes, so that what TypeR leaves alone in a block stays as Photoshop wrote it:
@@ -349,6 +351,7 @@
         const model = dig(entry, "0");
         const kerning = [];
         const contextual = [];
+        const language = [];
         listAt(model, "6", "0").forEach((run) => {
           const head = dig(run, "0", "0");
           const sheet = dig(head, "6");
@@ -356,17 +359,19 @@
           const said = (key) => wordOf(dig(sheet, key) || dig(parent, key));
           const pair = said("11");
           const alternates = said("20");
+          const spoken = said("38");
           for (let i = 0, length = wordOf(dig(run, "1")) || 0; i < length; i++) {
             kerning.push(pair);
             contextual.push(alternates);
+            language.push(spoken);
           }
         });
         const runs = [];
         contextual.forEach((alternates, at) => {
           const pair = kerning[Math.max(0, at - 1)];
           const last = runs[runs.length - 1];
-          if (last && last.kerning === pair && last.contextual === alternates) last.length++;
-          else runs.push({ length: 1, kerning: pair, contextual: alternates });
+          if (last && last.kerning === pair && last.contextual === alternates && last.language === language[at]) last.length++;
+          else runs.push({ length: 1, kerning: pair, contextual: alternates, language: language[at] });
         });
         return { text: stringOf(dig(model, "0")), runs };
       });
@@ -425,9 +430,13 @@
   // Whether an entry of the block is of these very characters: the block ends each text with
   // a return of its own (a text that ends with an empty line has two)
   const blockHas = (entryText, value) => entryText === value + "\r" || entryText === value;
-  // The kerning and the Contextual alternates of each run, from the document's text block: a
-  // run is cut where they change inside it. Only when the block has this very text: a layer
-  // the block doesn't follow keeps what its own data says. True when the block had the text.
+  // The kerning, the Contextual alternates and the language of each run, from the document's
+  // text block: a run is cut where they change inside it. Only when the block has this very
+  // text: a layer the block doesn't follow keeps what its own data says. True when the block
+  // had the text.
+  // The block's language is only heard for Chinese, Japanese and Korean, and where the layer
+  // says English, as Photoshop writes them: any other language is in the layer's own data,
+  // and TypeR once gave the block the layer's numbers, where a Croatian text is a Chinese one.
   const blockStyles = (ranges, value, block) => {
     if (!block || !block.runs.length || !blockHas(block.text, value)) return false;
     const cuts = [];
@@ -446,6 +455,8 @@
         if (KERNING_IN[run.kerning]) textStyle.autoKern = KERNING_IN[run.kerning];
         else if (run.kerning === 1) delete textStyle.autoKern;
         if (typeof run.contextual === "boolean") textStyle.contextualLigatures = run.contextual;
+        const spoken = PS().textLanguageOfBlock(run.language);
+        if (spoken && (!textStyle.textLanguage || textStyle.textLanguage === "englishLanguage")) textStyle.textLanguage = spoken;
         const last = out[out.length - 1];
         if (last && last.to === start && JSON.stringify(last.textStyle) === JSON.stringify(textStyle)) last.to = end;
         else out.push({ from: start, to: end, textStyle });
@@ -844,17 +855,19 @@
     });
   };
   // What a text layer's own data can't say (see textBlockOf), kept for TypeR itself: a text set
-  // in Optical, or with its Contextual alternates off, comes back so from a PSD TypeR wrote.
+  // in Optical, with its Contextual alternates off, or in Chinese, Japanese or Korean, comes
+  // back so from a PSD TypeR wrote.
   // Each entry: the layer's name and text, then for each run its length, its kerning (2 for
-  // Optical) and its alternates (0 when off). The file's text block says the same to Photoshop
+  // Optical), its alternates (0 when off) and its language (the block's number for these
+  // languages, 0 for any other). The file's text block says the same to Photoshop
   // (see textBlockOut) and is believed first; this list speaks for the texts with no entry
   // there (see blockModel).
   const lettersForSave = (doc) => doc.state.layers
-    .filter((layer) => layer.kind === "text" && layer.params.layerText.textStyleRange.some((range) => range.textStyle.autoKern === "opticalKern" || range.textStyle.contextualLigatures === false))
+    .filter((layer) => layer.kind === "text" && layer.params.layerText.textStyleRange.some((range) => range.textStyle.autoKern === "opticalKern" || range.textStyle.contextualLigatures === false || PS().textLanguageBlockOnly(range.textStyle.textLanguage)))
     .map((layer) => ({
       name: layer.name,
       text: layer.params.layerText.textKey,
-      runs: layer.params.layerText.textStyleRange.map((range) => [range.to - range.from, range.textStyle.autoKern === "opticalKern" ? 2 : 0, range.textStyle.contextualLigatures === false ? 0 : 1]),
+      runs: layer.params.layerText.textStyleRange.map((range) => [range.to - range.from, range.textStyle.autoKern === "opticalKern" ? 2 : 0, range.textStyle.contextualLigatures === false ? 0 : 1, PS().textLanguageBlockOnly(range.textStyle.textLanguage)]),
     }));
   const attachLetters = (layers, xmp) => {
     const taken = new Set();
@@ -863,7 +876,7 @@
       const layer = layers.find((item) => item.kind === "text" && !taken.has(item) && !saidByBlock.has(item.params.layerText.textStyleRange) && item.name === entry.name && item.params.layerText.textKey === entry.text);
       if (!layer) return;
       taken.add(layer);
-      const runs = entry.runs.filter((run) => Array.isArray(run) && run[0] > 0).map((run) => ({ length: run[0], kerning: run[1] === 2 ? 2 : undefined, contextual: run[2] === 0 ? false : undefined }));
+      const runs = entry.runs.filter((run) => Array.isArray(run) && run[0] > 0).map((run) => ({ length: run[0], kerning: run[1] === 2 ? 2 : undefined, contextual: run[2] === 0 ? false : undefined, language: run[3] || undefined }));
       blockStyles(layer.params.layerText.textStyleRange, entry.text, { text: entry.text, runs });
     });
   };
@@ -1559,14 +1572,14 @@
   // What a layer's data says of a run of letters and of a paragraph, as textToPsd and the
   // PSD library write them. Photoshop gives each of these a key in the block; a text with
   // anything else gets no entry (it is read from its layer, as before).
-  const BLOCK_STYLE = { fontSize: [1, "real"], fauxBold: [2], fauxItalic: [3], autoLeading: [4], leading: [5, "real"], horizontalScale: [6, "real"], verticalScale: [7, "real"], tracking: [8], baselineShift: [9, "real"], fontCaps: [12], fontBaseline: [13], strikethrough: [15, "flag"], underline: [16, "flag"], ligatures: [18], dLigatures: [19], language: [38], fillColor: [53, "paint"], strokeColor: [54, "paint"], strokeFlag: [57], fillFirst: [58], outlineWidth: [63, "real"] };
-  const BLOCK_STYLE_ALSO = ["font", "autoKerning", "kerning"];
+  const BLOCK_STYLE = { fontSize: [1, "real"], fauxBold: [2], fauxItalic: [3], autoLeading: [4], leading: [5, "real"], horizontalScale: [6, "real"], verticalScale: [7, "real"], tracking: [8], baselineShift: [9, "real"], fontCaps: [12], fontBaseline: [13], strikethrough: [15, "flag"], underline: [16, "flag"], ligatures: [18], dLigatures: [19], baselineDirection: [35], fillColor: [53, "paint"], strokeColor: [54, "paint"], strokeFlag: [57], fillFirst: [58], outlineWidth: [63, "real"] };
+  const BLOCK_STYLE_ALSO = ["font", "autoKerning", "kerning", "language"];
   const BLOCK_PARAGRAPH = { justification: "left", firstLineIndent: 0, startIndent: 0, endIndent: 0, spaceBefore: 0, spaceAfter: 0, autoHyphenate: true, hyphenatedWordSize: 6, preHyphen: 2, postHyphen: 2, consecutiveHyphens: 8, zone: 36, autoLeading: 1.2, leadingType: 0, hanging: false };
   const BLOCK_JUSTIFY = { left: 0, right: 1, center: 2 };
-  const BLOCK_TEXT = ["text", "transform", "antiAlias", "shapeType", "style", "paragraphStyle", "boxBounds", "warp", "styleRuns"];
+  const BLOCK_TEXT = ["text", "transform", "antiAlias", "shapeType", "orientation", "style", "paragraphStyle", "boxBounds", "warp", "styleRuns"];
   // The anti-aliasing has a key in an entry too, but for Smooth (seen in the files of three
-  // versions of Photoshop for these four)
-  const BLOCK_ANTI_ALIAS = { crisp: 1, strong: 2, smooth: 3, sharp: 4 };
+  // versions of Photoshop for these four, and of Photoshop 2026 for None)
+  const BLOCK_ANTI_ALIAS = { none: 0, crisp: 1, strong: 2, smooth: 3, sharp: 4 };
   const blockValue = (value, kind) => {
     if (kind === "real") return blockReal(value);
     if (kind === "flag") return value ? "1" : "0";
@@ -1575,13 +1588,13 @@
   };
   // A text's entry: its characters, its paragraphs, its runs of letters and the pairs kerned
   // by hand, with `fontAt(name)` the font's place in the block. `said`: what the block alone
-  // says, letter by letter (see blockSaysOf). The block says a pair's kerning on its first
-  // letter, the layer's data on its second: Photoshop moves both one letter back, a hand
-  // kerning's number from the first letter of its run only.
+  // says, or says its own way, letter by letter (see blockSaysOf). The block says a pair's
+  // kerning on its first letter, the layer's data on its second: Photoshop moves both one
+  // letter back, a hand kerning's number from the first letter of its run only.
   // Null for a text with something Photoshop's own conversion was not read for.
   const blockModel = (text, said, fontAt) => {
     const smoothing = BLOCK_ANTI_ALIAS[text.antiAlias];
-    if (Object.keys(text).some((key) => !BLOCK_TEXT.includes(key)) || (text.shapeType !== "box" && text.shapeType !== "point") || !smoothing) return null;
+    if (Object.keys(text).some((key) => !BLOCK_TEXT.includes(key)) || (text.shapeType !== "box" && text.shapeType !== "point") || smoothing === undefined) return null;
     const value = String(text.text || "").replace(/\r?\n/g, "\r") + "\r";
     const paragraph = Object.assign({}, BLOCK_PARAGRAPH, text.paragraphStyle);
     if (Object.keys(paragraph).some((key) => !(key in BLOCK_PARAGRAPH)) || BLOCK_JUSTIFY[paragraph.justification] === undefined) return null;
@@ -1620,7 +1633,7 @@
       Object.keys(BLOCK_STYLE).forEach((name) => {
         if (style[name] !== undefined) keys.push([BLOCK_STYLE[name][0], blockValue(style[name], BLOCK_STYLE[name][1])]);
       });
-      keys.push([11, String(pair)], [14, "0"], [20, String(Boolean(said.alternates[at]))], [92, "0.0"]);
+      keys.push([11, String(pair)], [14, "0"], [20, String(Boolean(said.alternates[at]))], [38, blockWhole(said.language[at])], [92, "0.0"]);
       return "<< " + keys.sort((a, b) => a[0] - b[0]).map(([key, word]) => `/${key} ${word}`).join(" ") + " >>";
     };
     const runs = [];
@@ -1649,26 +1662,31 @@
       + (smoothing !== BLOCK_ANTI_ALIAS.smooth ? ` /10 << /0 ${smoothing} /2 true >>` : "")
       + " >>";
   };
-  // The frame a text is set in: a point, or its box as a path of four sides. `fresh`: as
-  // Photoshop writes them since the block's version 14
+  // The frame a text is set in: a point, or its box as a path of four sides, and which way
+  // its lines run when they are vertical (as Photoshop 2026 writes the frames of the vertical
+  // texts saved from here). `fresh`: as Photoshop writes them since the block's version 14
   const blockFrame = (text, fresh) => {
     const last = fresh ? " /22 .025" : "";
-    if (text.shapeType !== "box") return `<< /0 << /2 << /6 [ -1.0 -1.0 ] /11 << /4 -1 /18 -1.0${last} >> >> >> >>`;
+    const way = text.orientation === "vertical" ? " /1 2" : "";
+    if (text.shapeType !== "box") return `<< /0 << /2 <<${way} /6 [ -1.0 -1.0 ] /11 << /4 -1 /18 -1.0${last} >> >> >> >>`;
     const [left, top, right, bottom] = (text.boxBounds || [0, 0, 0, 0]).map(blockReal);
     const corners = [[left, top], [right, top], [right, bottom], [left, bottom], [left, top]];
     const path = [];
     for (let k = 0; k < 4; k++) path.push(...corners[k], ...corners[k], ...corners[k + 1], ...corners[k + 1]);
-    return `<< /0 << /1 << /0 [ ${path.join(" ")} ] >> /2 << /0 1 /6 [ -2.0 -2.0 ] /10 << /0 2 /1 0.0 >> /11 << /4 -2 /18 -2.0${last} >> >> >> >>`;
+    return `<< /0 << /1 << /0 [ ${path.join(" ")} ] >> /2 << /0 1${way} /6 [ -2.0 -2.0 ] /10 << /0 2 /1 0.0 >> /11 << /4 -2 /18 -2.0${last} >> >> >> >>`;
   };
   // What the block alone says of a text set here, place by place in the text as the file has
-  // it (its letters, then the closing return): in Optical, with its Contextual alternates
+  // it (its letters, then the closing return): in Optical, with its Contextual alternates,
+  // and its language, which the block numbers its own way (Croatian is 29 in a layer's data
+  // and 31 here, where 29 is Chinese: read back from files Photoshop 2026 saved)
   const blockSaysOf = (layer, text) => {
     const lt = layer.params.layerText;
     const length = String(lt.textKey || "").length;
     const ranges = lt.textStyleRange || [];
-    const of = (style) => ({ optical: Boolean(style) && style.autoKern === "opticalKern" && !style.kerning, alternates: !style || style.contextualLigatures !== false });
+    const of = (style) => ({ optical: Boolean(style) && style.autoKern === "opticalKern" && !style.kerning, alternates: !style || style.contextualLigatures !== false, language: PS().textLanguageBlockNumber(style && style.textLanguage) });
     const optical = [];
     const alternates = [];
+    const language = [];
     // One style for the whole text, as textToPsd writes it when the runs don't cover it
     const whole = text.styleRuns ? null : of(ranges[0] && ranges[0].textStyle);
     for (let at = 0; at < length; at++) {
@@ -1676,11 +1694,13 @@
       const here = whole || of(range && range.textStyle);
       optical.push(here.optical);
       alternates.push(here.alternates);
+      language.push(here.language);
     }
-    const end = whole || (length ? { optical: optical[length - 1], alternates: alternates[length - 1] } : of(ranges[0] && ranges[0].textStyle));
+    const end = whole || (length ? { optical: optical[length - 1], alternates: alternates[length - 1], language: language[length - 1] } : of(ranges[0] && ranges[0].textStyle));
     optical.push(end.optical);
     alternates.push(end.alternates);
-    return { optical, alternates };
+    language.push(end.language);
+    return { optical, alternates, language };
   };
   const base64Of = (bytes) => {
     let binary = "";

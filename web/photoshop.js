@@ -107,17 +107,27 @@
   const sizePxOf = (textStyle, resolution) => ((textStyle.impliedFontSize || textStyle.size || 14) * resolution) / 72;
 
   // Photoshop's text languages: the name a layer gives them, the number a PSD file gives
-  // them (both read back from Photoshop) and how the language writes itself
+  // them (both read back from Photoshop) and how the language writes itself. A file numbers
+  // a text's language twice, in the layer's own data and in the document's text block (see
+  // textBlockOut in psd.js), which Photoshop believes first: the fourth is the block's
+  // number where it isn't the layer's. The layer's data has no number for Chinese, Japanese
+  // and Korean (null): Photoshop writes English there, and the block alone says them.
+  // Photoshop's scripting names one Chinese, the Traditional one. It has no name for the
+  // Simplified one, whose texts say no language at all to a script: its name here is TypeR's
+  // own, and its number was found by the forms Photoshop 2026 draws. Of the block's numbers,
+  // 64 alone turns the characters of PingFang TC into the mainland's, as 29 turns those of
+  // PingFang SC into Taiwan's.
   const TEXT_LANGUAGES = [
     ["englishLanguage", 0, "English (US)"], ["ukenglishLanguage", 14, "English (UK)"], ["standardFrenchLanguage", 2, "Français"], ["canadianFrenchLanguage", 3, "Français (Canada)"],
     ["spanishLanguage", 12, "Español"], ["italianLanguage", 7, "Italiano"], ["germanLanguageReformed1996", 4, "Deutsch"], ["oldGermanLanguage", 5, "Deutsch (1901)"], ["swissGermanLanguageOldRules", 6, "Deutsch (Schweiz)"],
     ["standardPortugueseLanguage", 10, "Português"], ["brazilianPortugueseLanguage", 11, "Português (Brasil)"], ["kdutchLanguageOldRules", 15, "Nederlands"], ["catalanLanguage", 17, "Català"],
     ["danishLanguage", 16, "Dansk"], ["swedishLanguage", 13, "Svenska"], ["bokmalNorwegianLanguage", 8, "Norsk bokmål"], ["nynorskNorwegianLanguage", 9, "Norsk nynorsk"], ["finnishLanguage", 1, "Suomi"], ["icelandicLanguage", 27, "Íslenska"],
-    ["polishLanguage", 23, "Polski"], ["czechLanguage", 22, "Čeština"], ["slovakLanguage", 36, "Slovenčina"], ["hungarianLanguage", 28, "Magyar"], ["romanianLanguage", 24, "Română"], ["croatianLanguage", 29, "Hrvatski"], ["slovenianLanguage", 31, "Slovenščina"],
-    ["lithuanianLanguage", 34, "Lietuvių"], ["latvianLanguage", 35, "Latviešu"], ["turkishLanguage", 26, "Türkçe"], ["greekLanguage", 25, "Ελληνικά"], ["russianLanguage", 18, "Русский"], ["ukranianLanguage", 19, "Українська"], ["bulgarianLanguage", 20, "Български"], ["serbianLanguage", 21, "Српски"],
-    ["arabicLanguage", 37, "العربية"], ["hebrewLanguage", 30, "עברית"],
+    ["polishLanguage", 23, "Polski"], ["czechLanguage", 22, "Čeština"], ["slovakLanguage", 36, "Slovenčina", 38], ["hungarianLanguage", 28, "Magyar"], ["romanianLanguage", 24, "Română"], ["croatianLanguage", 29, "Hrvatski", 31], ["slovenianLanguage", 31, "Slovenščina", 33],
+    ["lithuanianLanguage", 34, "Lietuvių", 36], ["latvianLanguage", 35, "Latviešu", 37], ["turkishLanguage", 26, "Türkçe"], ["greekLanguage", 25, "Ελληνικά"], ["russianLanguage", 18, "Русский"], ["ukranianLanguage", 19, "Українська"], ["bulgarianLanguage", 20, "Български"], ["serbianLanguage", 21, "Српски"],
+    ["arabicLanguage", 37, "العربية", 39], ["hebrewLanguage", 30, "עברית", 32],
+    ["simplifiedChineseLanguage", null, "简体中文", 64], ["chineseLanguage", null, "繁體中文", 29], ["japaneseLanguage", null, "日本語", 30], ["koreanLanguage", null, "한국어", 63],
   ];
-  const INTERFACE_TEXT_LANGUAGE = { fr: "standardFrenchLanguage", es: "spanishLanguage", it: "italianLanguage", de: "germanLanguageReformed1996", pt: "brazilianPortugueseLanguage", ru: "russianLanguage", uk: "ukranianLanguage", pl: "polishLanguage", nl: "kdutchLanguageOldRules", tr: "turkishLanguage", ar: "arabicLanguage" };
+  const INTERFACE_TEXT_LANGUAGE = { fr: "standardFrenchLanguage", es: "spanishLanguage", it: "italianLanguage", de: "germanLanguageReformed1996", pt: "brazilianPortugueseLanguage", ru: "russianLanguage", uk: "ukranianLanguage", pl: "polishLanguage", nl: "kdutchLanguageOldRules", tr: "turkishLanguage", ar: "arabicLanguage", zh: "simplifiedChineseLanguage", ja: "japaneseLanguage", ko: "koreanLanguage" };
   const DEFAULT_TEXT_LANGUAGE = INTERFACE_TEXT_LANGUAGE[window.TYPER_I18N.lang] || "englishLanguage";
   // Other names Photoshop gives the same languages, in styles made by the plugin
   // The same languages as the browser names them. A font made for several languages draws some
@@ -130,6 +140,11 @@
     swedishLanguage: "sv", bokmalNorwegianLanguage: "nb", nynorskNorwegianLanguage: "nn", finnishLanguage: "fi", icelandicLanguage: "is", polishLanguage: "pl", czechLanguage: "cs",
     slovakLanguage: "sk", hungarianLanguage: "hu", romanianLanguage: "ro", croatianLanguage: "hr", slovenianLanguage: "sl", lithuanianLanguage: "lt", latvianLanguage: "lv",
     turkishLanguage: "tr", greekLanguage: "el", russianLanguage: "ru", ukranianLanguage: "uk", bulgarianLanguage: "bg", serbianLanguage: "sr", arabicLanguage: "ar", hebrewLanguage: "he",
+    // Chinese, Japanese and Korean share their ideographs, and each region draws some of them
+    // its own way: a font made for several regions (PingFang, Source Han) draws the forms of
+    // the text's language, as in Photoshop, and a letter the font lacks comes from a font of
+    // that language. Photoshop's Traditional Chinese draws Taiwan's forms.
+    simplifiedChineseLanguage: "zh-Hans", chineseLanguage: "zh-Hant", japaneseLanguage: "ja", koreanLanguage: "ko",
   };
   // A text with no language is in the language of new text, as the Character panel shows it
   // and as it is saved: drawn, put in capitals and hyphenated the same way everywhere
@@ -138,10 +153,26 @@
   const TEXT_LANGUAGE_NUMBERS = TEXT_LANGUAGES.reduce((numbers, [name, number]) => Object.assign(numbers, { [name]: number }), { standardGermanLanguage: 4, swissGermanLanguage: 6, dutchLanguage: 15 });
   const textLanguageNumber = (name) => {
     const number = TEXT_LANGUAGE_NUMBERS[name];
-    return number === undefined ? TEXT_LANGUAGE_NUMBERS[app.textDefaults.language] : number;
+    return (number === undefined ? TEXT_LANGUAGE_NUMBERS[app.textDefaults.language] : number) || 0;
   };
   const textLanguageName = (number) => {
-    const language = TEXT_LANGUAGES.find((item) => item[1] === number);
+    const language = number == null ? null : TEXT_LANGUAGES.find((item) => item[1] === number);
+    return language ? language[0] : undefined;
+  };
+  // The block has a number of its own for the three names the layer's data folds into others
+  const TEXT_LANGUAGE_BLOCK_NUMBERS = TEXT_LANGUAGES.reduce((numbers, [name, number, , block]) => Object.assign(numbers, { [name]: block === undefined ? number : block }), { standardGermanLanguage: 42, swissGermanLanguage: 44, dutchLanguage: 43 });
+  const textLanguageBlockNumber = (name) => {
+    const number = TEXT_LANGUAGE_BLOCK_NUMBERS[name];
+    return number === undefined ? TEXT_LANGUAGE_BLOCK_NUMBERS[app.textDefaults.language] : number;
+  };
+  // The languages the block alone says: the block's number of such a text's language (0 for
+  // any other language), and the language of such a number
+  const textLanguageBlockOnly = (name) => {
+    const language = TEXT_LANGUAGES.find((item) => item[0] === (name || app.textDefaults.language));
+    return language && language[1] === null ? language[3] : 0;
+  };
+  const textLanguageOfBlock = (number) => {
+    const language = TEXT_LANGUAGES.find((item) => item[1] === null && item[3] === number);
     return language ? language[0] : undefined;
   };
 
@@ -318,13 +349,15 @@
   // `wide`: for a Chinese or Japanese character, which the browser may take from another font
   const uprightBaseOf = (textStyle, wide) => {
     const css = cssFont(textStyle, INK_SIZE);
-    const key = Fonts.generation + "|" + css + "|" + (wide ? 1 : 0);
+    const key = Fonts.generation + "|" + css + "|" + languageTagOf(textStyle) + "|" + (wide ? 1 : 0);
     if (!uprightBases.has(key)) {
       if (uprightBases.size > 500) uprightBases.clear();
       const own = ownGlyph(textStyle, FULL_IDEOGRAPHS[0]);
       let base;
       if (own || wide) {
         measureCtx.font = css;
+        // The ideographs as the text's language has them drawn, not as the text measured last
+        if ("lang" in measureCtx) measureCtx.lang = languageTagOf(textStyle);
         const m = measureCtx.measureText(FULL_IDEOGRAPHS);
         const high = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
         base = high > INK_SIZE * 0.5 ? 0.5 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2 / INK_SIZE : 0.88;
@@ -15760,12 +15793,23 @@
   // Photoshop always names the unit, and the style window can't open without one. It is
   // this model's unit, whatever the style the layer was made from said.
   // The panel reads `size`: it is given the size the text shows, in the unit it is told
+  // Simplified Chinese has a number in a PSD and no name in Photoshop: its own layers say no
+  // language at all. A style the panel takes says none either, or TypeR for Photoshop would
+  // hand Photoshop a name it refuses. (A text the panel restyles keeps its own language.)
+  const languageForPanel = (textStyle) => {
+    if (textStyle && textStyle.textLanguage === "simplifiedChineseLanguage") delete textStyle.textLanguage;
+    return textStyle;
+  };
   const textProps = (layer, doc) => {
     const props = Object.assign(clone(layer.params), { typeUnit: typeUnitAt(doc.resolution) });
     ((props.layerText && props.layerText.textStyleRange) || []).forEach((range) => {
       if (range.textStyle && range.textStyle.impliedFontSize) range.textStyle.size = range.textStyle.impliedFontSize;
       lengthsInTypeUnit(range.textStyle, doc.resolution);
+      languageForPanel(range.textStyle);
     });
+    // As Photoshop says it, beside the text's shape: a style the panel takes from a layer
+    // drops the shape (a box, a point) and keeps this, so a vertical text makes a vertical style
+    if (props.layerText) props.layerText.orientation = verticalOf(props.layerText) ? "vertical" : "horizontal";
     return props;
   };
 
@@ -15909,10 +15953,14 @@
     }
     lt.textStyleRange = ranges.length ? ranges : [{ from: 0, to: clean.length, textStyle: base }];
     lt.paragraphStyleRange = [{ from: 0, to: clean.length, paragraphStyle: Object.assign({ alignment: "center", autoLeadingPercentage: 1.2 }, lt.paragraphStyleRange && lt.paragraphStyleRange[0] && lt.paragraphStyleRange[0].paragraphStyle) }];
-    // A vertical text stays vertical, and so does the text made from a vertical style. A
-    // style that says nothing of it follows the Type tool, as a text typed does.
-    const vertical = source.layerText && source.layerText.textShape ? verticalOf(source.layerText) : app.textDefaults.orientation === "vertical";
+    // A vertical text stays vertical, and so does the text made from a vertical style (the
+    // panel's styles keep a text's orientation without its shape). Any other style follows
+    // the Type tool, as a text typed does: the panel's styles all say horizontal, whether
+    // it was chosen or not.
+    const says = source.layerText || {};
+    const vertical = says.textShape ? verticalOf(says) : says.orientation === "vertical" || app.textDefaults.orientation === "vertical";
     lt.textShape = [{ textType: "point", orientation: vertical ? "vertical" : "horizontal" }];
+    delete lt.orientation;
     return params;
   };
   // The panel's Text Direction ("rtl" or "ltr"), set on every paragraph as Photoshop's
@@ -16774,7 +16822,7 @@
             typeUnit: typeUnitAt(resolution),
             paragraphStyle: params.layerText.paragraphStyleRange[0].paragraphStyle,
             stroke: stroke || null,
-            runs: params.layerText.textStyleRange.map((range) => lengthsInTypeUnit(clone(range.textStyle), resolution)),
+            runs: params.layerText.textStyleRange.map((range) => languageForPanel(lengthsInTypeUnit(clone(range.textStyle), resolution))),
           })),
         });
       } catch (error) {
@@ -16840,6 +16888,8 @@
         }
       }
       if (!data || !data.trigger || data.trigger.source !== "rectangle") result.rawPath = ringsToPath(read.rings);
+      // New text is vertical here when the Type tool is: the panel fits it in columns
+      if (app.textDefaults.orientation === "vertical") result.vertical = true;
       return JSON.stringify(result);
     },
     smartPasteMeasure(data) {
@@ -16853,7 +16903,9 @@
       const measure = () => JSON.stringify(requests.map((request) => {
         const lt = followTextDefaults(paramsInPoints(request.params, doc.resolution)).layerText;
         const key = String(lt.textKey || "").split(/\r\n?|\n/)[0];
-        const line = Object.assign({}, lt, { textKey: key, textClickPoint: { horizontal: 50, vertical: 50 }, textShape: [{ textType: "point", orientation: "horizontal" }] });
+        // A vertical text is fitted column by column: the line is measured standing
+        const line = Object.assign({}, lt, { textKey: key, textClickPoint: { horizontal: 50, vertical: 50 }, textShape: [{ textType: "point", orientation: verticalOf(lt) ? "vertical" : "horizontal" }] });
+        delete line.orientation;
         const b = layoutLayer({ params: { layerText: line } }, doc).box;
         return { bounds: { left: b.left, top: b.top, right: b.right, bottom: b.bottom } };
       }));
@@ -16877,6 +16929,8 @@
           layers = paintOnCleanLayer(layers, () => op);
         }
         const params = followTextDefaults(paramsInPoints(session.text.params, doc.resolution));
+        // The shape says which way the text runs: Photoshop's second word for it is the panel's
+        delete params.layerText.orientation;
         // As the panel does on a black bubble, on a dark one: white text
         whiteOnDarkBubble(doc, plan, params, session.text.stroke);
         let layer = newTextLayer(doc, params, session.text.stroke, session.layerName);
@@ -17055,6 +17109,9 @@
     DEFAULT_TEXT_LANGUAGE,
     textLanguageNumber,
     textLanguageName,
+    textLanguageBlockNumber,
+    textLanguageBlockOnly,
+    textLanguageOfBlock,
     drawOp,
     renderGradient,
     labRange,
