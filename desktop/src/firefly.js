@@ -112,7 +112,8 @@ const createFirefly = ({ changed = () => {}, parent = () => null } = {}) => {
     adobe();
     login = new BrowserWindow({
       width: 1000, height: 760, show: false, title: "Adobe Firefly", autoHideMenuBar: true,
-      parent: parent() || undefined,
+      // A hidden owned window can leave a blank frame over its editor on Windows.
+      parent: process.platform === "win32" ? undefined : parent() || undefined,
       webPreferences: { partition: PARTITION, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
     });
     secure(login.webContents);
