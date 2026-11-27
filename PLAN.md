@@ -1,16 +1,24 @@
 # Refine a translation in TypeR Desktop
 
-**Status, 2026-11-27.** Steps 1–8 passed. The regular Windows app includes upstream `425ab7b` and the rebased Refine commit `c64447d`. Its bundled content ID is `01b869cee3e39726`. The Firefly window issue below remains open.
+**Status, 2026-11-27.** Steps 1–8 passed. The regular Windows app includes upstream `425ab7b`, Refine `c64447d`, and the Firefly fix `d1ea0a0` from `fix/windows-firefly-startup-window`. Its bundled content ID is `01b869cee3e39726`.
 
 Highlight English in the script editor and click **Refine** beside Bold and Italic. A card offers one suggestion immediately after review, with the original still visible. Type a follow-up to refine the suggestion, accept it as one undoable edit, or dismiss it. Each chapter has one active Codex conversation. **Start new chat** replaces that chapter's active conversation and keeps its earlier history available in Codex.
 
 **The chapter owns the review workflow.** Codex follows the instructions applicable in the chapter directory, including inherited rules and closer overrides. Those files govern reviewer selection, reasoning effort, follow-ups, consensus, and any fallback when a reviewer is unavailable. TypeR supplies the passage, displays the outcome, and applies the user's accepted edit. Changing reviewers takes an instruction-file edit alone.
 
-## Open issues
+## Tracked issues
 
-- [ ] **Adobe Firefly window stays visible and clicks pass through it (Windows, 2026-11-27).** In the regular TypeR app, a blank window titled **Adobe Firefly** covered the editor. A right-click inside the rectangle opened the script editor's context menu underneath it. The rectangle survived resizing and minimizing/restoring the editor. Windows reported the Firefly helper hidden during an earlier inspection. TypeR creates this helper when restoring an existing Adobe session. The cause of the visible frame and its relationship to the upstream update are unverified.
+- [x] **Adobe Firefly window stays visible and clicks pass through it (Windows, 2026-11-27).** Confirmed after rebuilding from upstream `425ab7b`. A blank **Adobe Firefly** frame covered the editor. A click inside it reached the script editor underneath. Windows reported the Firefly helper hidden. Resizing and minimizing/restoring the editor left the frame in place.
 
-  After installing the upstream refresh, retest a normal startup with an existing Adobe session. Check the actual displayed editor and input handling. Close this issue once background session restoration leaves the editor clear and explicit **Connect to Adobe** still opens a working, dismissible sign-in window.
+  **Reproduced the trigger.** On startup, `web/generative.js` asks for Adobe status. A saved Adobe session makes `desktop/src/firefly.js` create a hidden `BrowserWindow` owned by the editor, which may still be waiting for its first `ready-to-show` event. A disposable TypeR profile with a simulated saved Adobe session showed the same frame. A two-window Electron 45.2.1 test reproduced it when the hidden owned window was created before the editor first showed. The helper reported `isVisible() === false` and logged no `show` event. Computer Use captured its blank native frame over the visible editor. The exact internal cause in the Windows window compositor or Electron remains unverified.
+
+  **Comparison tests.** The frame was absent when the test created the helper after the editor first showed, when it omitted the window owner, and when it loaded the simulated Adobe session in a detached `WebContentsView`. The detached view read the mock session without creating a second `BrowserWindow`. A fresh TypeR profile showed only the editor at startup. Explicit Connect opened the simulated sign-in and hid the window cleanly on success. The diagnostic runs used disposable profiles and generated no Adobe requests.
+
+  **Fix.** Waiting for the first show event cleared a normal launch, but the overlay returned in a disposable maximized startup even though the editor had already shown. Commit `d1ea0a0` keeps the Firefly window independent of the editor on Windows. It still uses the same persistent Adobe session for account restoration and opens a sign-in window when requested.
+
+  **Verification.** The previous Windows package failed `desktop/scripts/test-firefly-startup-window.js` at the ownership assertion. The source, rebuilt package, and installed executable passed simulated session restoration, credit lookup, explicit connect, cancellation, and teardown. A disposable editor started with saved maximized bounds and stayed clear when restored to its normal size. The full Firefly smoke test passed with its mock provider selection and GPT Image expectations updated, including a clean TypeR exit with the Adobe helper open. The rebuilt package passed the Generative Fill controls tests. The installed app opened with the normal Adobe session, displayed its current credit balance, and left the editor clear. The saved-session prompt for `003.psd` was dismissed with **Cancel**, leaving the recovered tab open.
+
+  **Deployment.** Fetched and rebased `fix/windows-firefly-startup-window` onto `origin/main` at `425ab7b`. Built Windows x64 at `desktop/dist/firefly-independent-425ab7b-regular/win-unpacked` and installed it in the regular app directory. All 40 installed package files matched the build and the official updater feed matched the backup. Installed archive SHA-256 is `C8ADCCA07EE65319642620412E8C1B9A49D0549BE2D057553EF0460446F2EA29`. The previous installation was verified file by file in `desktop/dist/local-backups/20261127-085057593-before-firefly-startup-fix/typer-studio`.
 
 ## Implementation checklist
 

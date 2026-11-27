@@ -13,6 +13,7 @@ async function main() {
   const env = { ...process.env, TYPER_TEST: "1", TYPER_TEST_API: "1", TYPER_USER_DATA: profile, TYPER_NO_UPDATE: "1", TYPER_UPDATE_SITE: "http://127.0.0.1:9" };
   delete env.ELECTRON_RUN_AS_NODE;
   const app = await _electron.launch({ executablePath: require("electron"), args: [path.resolve(__dirname, "..")], env });
+  const child = app.process();
   try {
     // Automated Adobe windows must not steal focus from the user's own signed-in app.
     await app.evaluate(({ app, BrowserWindow }) => {
@@ -89,6 +90,7 @@ async function main() {
     });
     await page.evaluate(async () => {
       window.addEventListener("typer-firefly-credits", event => { window.creditTestState = event.detail; });
+      window.TypeRGenerative.save({ ...window.TypeRGenerative.load(), service: "adobe" });
       await window.TypeRGenerative.adobeStatus();
       const menu = window.TypeRApp.MENUS.flatMap(entry => entry[1] || []);
       menu.find(entry => entry?.label === "Settings…").action();
@@ -192,12 +194,12 @@ async function main() {
       }, { model });
       assert.equal(facts.selected, model);
       assert.equal(facts.name, definition.name);
-      assert.equal(facts.aligned, true);
+      assert.equal(facts.aligned, !definition.mask);
       assert.deepEqual(facts.size, [602, 394]);
       const request = await app.evaluate(() => global.fireflyRequest);
       assert.equal(request.model, model);
-      assert.equal(request.prompt, image5.defaultPrompt);
       if (definition.mask) {
+        assert.match(request.prompt, /^Fill the selected area/);
         const alpha = await page.evaluate(async base64 => {
           const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
           const canvas = document.createElement("canvas"); canvas.width = image.width; canvas.height = image.height;
@@ -205,7 +207,10 @@ async function main() {
           return { size: [canvas.width, canvas.height], inside: ctx.getImageData(40, 50, 1, 1).data[3], outside: ctx.getImageData(200, 100, 1, 1).data[3] };
         }, request.mask);
         assert.deepEqual(alpha, { size: [301, 197], inside: 0, outside: 255 });
-      } else assert.equal(request.mask, null);
+      } else {
+        assert.equal(request.prompt, image5.defaultPrompt);
+        assert.equal(request.mask, null);
+      }
     }
     console.log("ok eight Adobe partners: persisted model choices, labels, cleanup prompt, JPEG output, GPT alpha masks and Gemini reference-only input");
 
@@ -301,12 +306,12 @@ async function main() {
     console.log("ok no renderer errors");
     // A hidden Adobe window must not keep TypeR running after its workspace closes.
     await page.evaluate(() => { window.TypeRDesktop.firefly.connect(); });
-    const exited = new Promise((done) => app.process().once("exit", done));
+    const exited = new Promise((done) => child.once("exit", done));
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().startsWith("typer://app/"))?.destroy()).catch(() => {});
     await Promise.race([exited, new Promise((_resolve, reject) => { const timer = setTimeout(() => reject(Error("Adobe window kept the app running")), 10000); timer.unref(); })]);
     console.log("ok closing TypeR also closes its Adobe session window");
   } finally {
-    const exited = new Promise((done) => { if (app.process().exitCode !== null) done(); else app.process().once("exit", done); });
+    const exited = new Promise((done) => { if (child.exitCode !== null) done(); else child.once("exit", done); });
     await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
     await exited;
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
