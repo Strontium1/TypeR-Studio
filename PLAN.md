@@ -1,10 +1,16 @@
 # Refine a translation in TypeR Desktop
 
-**Status, 2026-11-27.** Steps 1–8 passed. Refine is installed in the regular Windows app. The local feature commit is `92917b7`. The rebase against freshly fetched `origin/main` at `d325ed9` reported the branch was up to date. The installed build has content ID `868bc6324fde825c`.
+**Status, 2026-11-27.** Steps 1–8 passed. The regular Windows app includes upstream `425ab7b` and the rebased Refine commit `c64447d`. Its bundled content ID is `01b869cee3e39726`. The Firefly window issue below remains open.
 
 Highlight English in the script editor and click **Refine** beside Bold and Italic. A card offers one suggestion immediately after review, with the original still visible. Type a follow-up to refine the suggestion, accept it as one undoable edit, or dismiss it. Each chapter has one active Codex conversation. **Start new chat** replaces that chapter's active conversation and keeps its earlier history available in Codex.
 
 **The chapter owns the review workflow.** Codex follows the instructions applicable in the chapter directory, including inherited rules and closer overrides. Those files govern reviewer selection, reasoning effort, follow-ups, consensus, and any fallback when a reviewer is unavailable. TypeR supplies the passage, displays the outcome, and applies the user's accepted edit. Changing reviewers takes an instruction-file edit alone.
+
+## Open issues
+
+- [ ] **Adobe Firefly window stays visible and clicks pass through it (Windows, 2026-11-27).** In the regular TypeR app, a blank window titled **Adobe Firefly** covered the editor. A right-click inside the rectangle opened the script editor's context menu underneath it. The rectangle survived resizing and minimizing/restoring the editor. Windows reported the Firefly helper hidden during an earlier inspection. TypeR creates this helper when restoring an existing Adobe session. The cause of the visible frame and its relationship to the upstream update are unverified.
+
+  After installing the upstream refresh, retest a normal startup with an existing Adobe session. Check the actual displayed editor and input handling. Close this issue once background session restoration leaves the editor clear and explicit **Connect to Adobe** still opens a working, dismissible sign-in window.
 
 ## Implementation checklist
 
@@ -68,7 +74,17 @@ Highlight English in the script editor and click **Refine** beside Bold and Ital
 
 ## Implementation references
 
-### Regular Windows installation
+### Windows refresh onto `425ab7b` (2026-11-27)
+
+All 22 local commits were rebased. Upstream already supplied the WebAssembly content type, so the rebase kept its single entry. The pre-rebase branch is `backup/refine-before-upstream-425ab7b-20261127`.
+
+The regular Win64 build is `desktop/dist/refresh-425ab7b-regular/win-unpacked`. All 40 installed package files matched it by SHA-256. The executable and `resources/app.asar` were replaced after verifying a 42-file backup at `desktop/dist/local-backups/20261127-before-upstream-425ab7b/typer-studio`. The official updater feed is intact. Installed archive SHA-256 is `D9A61BC2A8E8EAD63647B25016E1E49C6D707BA38C4E13C94A5BA13DF310EC75`.
+
+The packaged editor passed Refine with controlled reviewer replies, chapter chat reset and persistence, two-way TXT sync, chapter recovery, Windows font recovery, offline WebGPU detection, and synthetic Generative Fill. An upgrade test created an unsaved chapter with the previous executable and restored it with the new one after the document database migrated from v1 to v2. To repeat it, run `node scripts/test-chapter-session.js "<new exe>" "<previous exe>"` from `desktop`.
+
+The installed executable repeated the Refine, chapter recovery, TXT sync, font, offline detection and synthetic Generative Fill checks in disposable profiles. A further launch seeded with the signed upstream content manifest `4d8cde8aa9ba36d7` selected the bundled Refine build and passed the cache and range-response checks. The saved Adobe session and its click-through window need a separate visual retest under the open issue.
+
+### Initial Refine installation on `d325ed9`
 
 The final build of TypeR Studio 0.1.7 uses Electron 45.2.1 and the regular profile. Refine rereads instructions from the nearest ancestor named `Manga` through the linked chapter. Outside that layout the initial boundary is the chapter. **Sync TXT → Chapter chat → Choose instructions root…** selects a different ancestor for that chapter. **Start new chat** starts fresh for its linked tabs in the active profile.
 

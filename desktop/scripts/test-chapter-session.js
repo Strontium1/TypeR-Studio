@@ -11,9 +11,9 @@ delete env.ELECTRON_RUN_AS_NODE;
 const exe = process.argv[2] || require("electron");
 const args = process.argv[2] ? [] : [DESKTOP];
 let app, page;
-const launch = async () => {
+const launch = async (executable = exe) => {
   const start = Date.now();
-  app = await _electron.launch({ executablePath: exe, args, env });
+  app = await _electron.launch({ executablePath: executable, args, env });
   page = await app.firstWindow();
   await page.waitForFunction(() => document.querySelector("dialog.onboard[open]") || window.TypeRApp?.booted, null, { timeout: 45000 });
   if (await page.$("dialog.onboard[open]")) await page.click("dialog.onboard .onboard__skip");
@@ -24,7 +24,7 @@ const exit = async () => {
   await page.evaluate(() => window.TypeRSession.lastChapter()); // wait for the metadata transaction
   await page.waitForFunction(() => window.TypeRPhotoshop.app.docs.every(window.TypeRSession.isKept));
   await page.waitForFunction(() => new Promise((resolve, reject) => {
-    const request = indexedDB.open("typer-web-documents", 1);
+    const request = indexedDB.open("typer-web-documents");
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
       const db = request.result;
@@ -51,7 +51,8 @@ const snapshot = () => page.evaluate(() => ({
 }));
 
 (async () => {
-  await launch();
+  // An optional second executable creates the chapter using the previous installed version.
+  await launch(process.argv[3] || exe);
   const bytes = await page.evaluate(async () => {
     const canvas = document.createElement("canvas"); canvas.width = canvas.height = 32;
     canvas.getContext("2d").fillRect(0, 0, 32, 32);
