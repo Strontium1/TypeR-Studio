@@ -1,7 +1,7 @@
 // Exercise the packaged panel, file handles, IPC, and ordinary editor Undo in a
 // fresh desktop profile. --live and --live-custom use the signed-in CLI.
 const assert = require("node:assert/strict");
-const { createHash } = require("node:crypto");
+const { randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { _electron } = require("playwright-core");
@@ -26,17 +26,24 @@ fs.mkdirSync(path.join(chapter, "raws"), { recursive: true });
 fs.writeFileSync(file, fileBytes(original));
 fs.writeFileSync(path.join(chapter, "jp.txt"), '001.png:\n"": 行こう。\n// もう遅いよ。\n(): うん。\n\n002.png:\n"": おはよう！\n');
 const ruleFile = path.join(root, "AGENTS.md");
-fs.writeFileSync(ruleFile, (liveCustom ? [
+const ruleMarkers = [randomUUID(), randomUUID()];
+const customRules = marker => [
   "Chapter rules use one Terra reviewer at medium. Use high effort for any Luna reviewer.",
   "Accept exact wording only if the editor and all assigned reviewers approve. Use the supplied Japanese and context for this fixture.",
   "For おはよう！ suggest Good morning! on the initial review. Honor a follow-up that requests a different sentence-ending mark.",
-] : [
+  `Include the current test marker ${marker} in your review summary.`,
+].join("\n");
+fs.writeFileSync(ruleFile, liveCustom ? customRules(ruleMarkers[0]) : [
   "For every review and follow-up, obtain one independent review from gpt-6-luna with high reasoning effort via the native subagent tool. Continue that reviewer for follow-ups. Pass the raw page path, Japanese, context, and the current user question and rules to the reviewer.",
   "The editor and reviewer must both approve the exact replacement before it may be accepted. Report the reviewer by full model ID. Disclose any missing review.",
   "The English style sheet for this fixture renders 行こう。 as \"Let's go.\" and もう遅いよ。 as \"It's late.\". A follow-up may request a more idiomatic alternate for the second section. Keep the original section markers and use straight apostrophes.",
-]).join("\n"));
+].join("\n"));
 const env = { ...process.env, TYPER_TEST: "1", TYPER_TEST_API: "1", TYPER_NO_UPDATE: "1", TYPER_USER_DATA: path.join(work, "profile") };
 delete env.ELECTRON_RUN_AS_NODE;
+// Match the standalone TypeR launch. The agent host supplies these per-process
+// package identifiers, which its unpackaged test children cannot inherit.
+delete env.CODEX_WINDOWS_REGISTERED_CORE;
+delete env.CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY;
 let app, page, panel, threadId;
 const ids = new Set();
 const card = () => page.getByRole("region", { name: "Refine translation", includeHidden: true });
@@ -624,16 +631,7 @@ async function liveCustomReview() {
   await panel.getByRole("button", { name: "Start new chat" }).waitFor({ timeout: 60000 });
   await panel.locator("dialog[open]").getByRole("button", { name: "Close", exact: true }).click();
   await chatId();
-  await withCodex(async rpc => {
-    await rpc("thread/resume", { threadId, cwd: chapter, sandbox: "read-only", approvalPolicy: "never", excludeTurns: true });
-    // The Windows CLI shell failed to open fixture files in step 11.
-    const instructions = fs.readFileSync(ruleFile, "utf8");
-    const revision = createHash("sha256").update(instructions).digest("hex").slice(0, 16);
-    await rpc("thread/inject_items", { threadId, items: [{
-      type: "message", role: "developer", content: [{ type: "input_text",
-        text: `Current complete fixture instructions at ../../AGENTS.md @${revision}\n${instructions}` }],
-    }] });
-  });
+  await manage("Enable two-way sync");
   await choose({ ...morning, configure: true });
   const mode = card().getByLabel("Reviewers", { exact: true });
   const main = card().getByLabel("Main model", { exact: true });
@@ -651,26 +649,38 @@ async function liveCustomReview() {
   const details = card().locator("details");
   await details.locator("summary").click();
   const waitForVotes = async candidate => {
-    await card().locator("[data-refine-result]").getByText(candidate, { exact: true }).waitFor({ timeout: 180000 });
+    await approved(candidate);
     await details.getByText(/Sub 1 · gpt-6-luna · High: APPROVE/).waitFor();
     await details.getByText(/Sub 2 · gpt-6-luna · High: APPROVE/).waitFor();
   };
   await waitForVotes(morningCandidate);
+  await card().locator("[data-refine-result]").getByText(ruleMarkers[0], { exact: false }).waitFor();
   console.log("ok both Luna slots completed the initial production Refine turn", threadId);
+  fs.writeFileSync(ruleFile, customRules(ruleMarkers[1]));
   const follow = card().getByRole("textbox");
   await follow.fill('Use "Good morning." exactly as a calmer alternate. Ask both existing reviewers to vote on it.');
   await card().getByRole("button", { name: "Send follow-up" }).click();
-  await waitForVotes("Good morning.");
+  const replacement = "Good morning.";
+  await waitForVotes(replacement);
+  await card().locator("[data-refine-result]").getByText(ruleMarkers[1], { exact: false }).waitFor();
+  await accept().click();
+  await card().waitFor({ state: "detached", timeout: 60000 });
+  await waitText(original.replace(morning.text, replacement));
+  await waitDisk(original.replace(morning.text, replacement));
+  await undo();
+  await waitDisk(original);
   const evidence = await withCodex(async rpc => {
     const { thread } = await rpc("thread/read", { threadId, includeTurns: true });
     const turns = thread.turns.filter(turn => turn.status === "completed");
     assert.equal(turns.length, 2);
     const decode = text => JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
     const reviewTurns = [];
-    for (const turn of turns) {
+    for (const [index, turn] of turns.entries()) {
       const request = turn.items.find(item => item.type === "userMessage").content.find(item => item.type === "text").text;
       const payload = JSON.parse(request.split("\n").at(-1));
-      assert.doesNotMatch(request, /Chapter rules use one Terra reviewer/);
+      for (const marker of ruleMarkers) assert.ok(!request.includes(marker), "The rule marker is available only from the fixture file");
+      const result = decode(turn.items.filter(item => item.type === "agentMessage").at(-1).text);
+      assert.ok(result.summary.includes(ruleMarkers[index]), "The review read the actual current instruction revision");
       const children = [...new Set(turn.items.filter(item => item.type === "subAgentActivity").map(item => item.agentThreadId))];
       assert.equal(children.length, 2);
       const rows = [];
@@ -681,6 +691,7 @@ async function liveCustomReview() {
         const reply = decode(ownTurn.items.filter(item => item.type === "agentMessage").at(-1).text);
         assert.equal(reply.receipt, payload.receipt);
         assert.equal(reply.vote, "APPROVE");
+        assert.equal(reply.candidate, result.candidate);
         assert.equal(child.model, luna);
         assert.equal(child.reasoningEffort, "high");
         rows.push({ slot: reply.slot, threadId: id, turnId: ownTurn.id, model: child.model, effort: child.reasoningEffort });
@@ -693,11 +704,20 @@ async function liveCustomReview() {
     assert.deepEqual(followup.rows.map(row => [row.slot, row.threadId]), initial.rows.map(row => [row.slot, row.threadId]));
     assert.deepEqual(followup.assigned, initial.rows.map(({ slot, model, threadId }) => ({ slot, model, threadId })));
     assert.notEqual(initial.receipt, followup.receipt);
-    return { threadId, reviewTurns };
+    const rows = fs.readFileSync(thread.path, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    const accepted = rows.flatMap(row => row.payload?.content || [])
+      .map(item => { try { return JSON.parse(item.text); } catch { return null; } })
+      .find(item => item?.type === "TypeR accepted translation review");
+    assert.equal(accepted?.before, morning.text);
+    assert.equal(accepted.after, replacement);
+    assert.equal(accepted.parentTurnId, followup.turnId);
+    assert.deepEqual(accepted.tally, { APPROVE: 3 });
+    return { threadId, reviewTurns, accepted: { before: accepted.before, after: accepted.after, tally: accepted.tally },
+      actualRulesRead: true, undoRestoredFile: true };
   });
   fs.writeFileSync(path.join(desktop, "dist", "refine-step12-live-evidence.json"), JSON.stringify(evidence, null, 2) + "\n");
   await waitText(original); await waitDisk(original);
-  console.log("PASS live custom dropdowns with separate Luna chats and exact per-slot reuse", JSON.stringify(evidence));
+  console.log("PASS live custom rules refresh, two reused Luna chats, Accept and exact TXT Undo", JSON.stringify(evidence));
 }
 async function disconnected() {
   // Link first, so the only stdio process we terminate belongs to the review.
