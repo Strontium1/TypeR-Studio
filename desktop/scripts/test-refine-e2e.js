@@ -315,6 +315,7 @@ async function disconnected() {
   await panel.locator("dialog[open]").getByRole("button", { name: "Close", exact: true }).click();
   await chatId();
   await choose();
+  await card().getByRole("status").filter({ hasText: /^Reviewing/ }).waitFor();
   const terminated = await app.evaluate(async () => {
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline) {

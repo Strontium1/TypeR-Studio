@@ -1,12 +1,16 @@
 # Refine a translation in TypeR Desktop
 
-**Status, 2026-11-27.** Steps 1–8 passed. The regular Windows app includes upstream `425ab7b`, Refine `c64447d`, and the Firefly fix `d1ea0a0` from `fix/windows-firefly-startup-window`. Its bundled content ID is `01b869cee3e39726`.
+**Status, 2026-11-27.** Steps 1–8 passed. The regular Windows app includes upstream `425ab7b`, the Firefly fix `d1ea0a0`, and Refine model and tag fixes `6683283` from `feat/refine-model-picker`. Its bundled content ID is `6f67a024e86cd7ad`.
 
-Highlight English in the script editor and click **Refine** beside Bold and Italic. A card offers one suggestion immediately after review, with the original still visible. Type a follow-up to refine the suggestion, accept it as one undoable edit, or dismiss it. Each chapter has one active Codex conversation. **Start new chat** replaces that chapter's active conversation and keeps its earlier history available in Codex.
+Highlight English in the script editor and click **Refine** beside Bold and Italic. Use the arrow beside **Refine** to choose the main Codex model and reasoning effort before running the review. Choices are saved per TypeR profile and used for later one-click reviews. The card shows the original and one suggestion. Type a follow-up, accept the suggestion as one undoable edit, or dismiss it. Each chapter has one active Codex conversation. **Start new chat** replaces that chapter's active conversation and keeps its earlier history available in Codex.
 
 **The chapter owns the review workflow.** Codex follows the instructions applicable in the chapter directory, including inherited rules and closer overrides. Those files govern reviewer selection, reasoning effort, follow-ups, consensus, and any fallback when a reviewer is unavailable. TypeR supplies the passage, displays the outcome, and applies the user's accepted edit. Changing reviewers takes an instruction-file edit alone.
 
+The picker uses Codex's model list and the effort levels supported by each model. **Codex default** uses the chapter's effective Codex configuration. A review or follow-up applies the selected options within the same chapter conversation.
+
 ## Tracked issues
+
+- [x] **Refine rejects a full thought line when the approved wording omits its tag (2026-11-27).** In Chapter 17, page 24, both reviewers approved a wording-only replacement for a selection including `(): `. The replacement check interpreted the omitted marker as a deletion. Refine now copies the selected original marker onto the approved wording, preserves the recorded vote verbatim, and validates the final edit before enabling Accept. Tests still reject changed tags, notes, and line counts. The original Chapter 17 case was verified read-only.
 
 - [x] **Adobe Firefly window stays visible and clicks pass through it (Windows, 2026-11-27).** Confirmed after rebuilding from upstream `425ab7b`. A blank **Adobe Firefly** frame covered the editor. A click inside it reached the script editor underneath. Windows reported the Firefly helper hidden. Resizing and minimizing/restoring the editor left the frame in place.
 
@@ -19,6 +23,12 @@ Highlight English in the script editor and click **Refine** beside Bold and Ital
   **Verification.** The previous Windows package failed `desktop/scripts/test-firefly-startup-window.js` at the ownership assertion. The source, rebuilt package, and installed executable passed simulated session restoration, credit lookup, explicit connect, cancellation, and teardown. A disposable editor started with saved maximized bounds and stayed clear when restored to its normal size. The full Firefly smoke test passed with its mock provider selection and GPT Image expectations updated, including a clean TypeR exit with the Adobe helper open. The rebuilt package passed the Generative Fill controls tests. The installed app opened with the normal Adobe session, displayed its current credit balance, and left the editor clear. The saved-session prompt for `003.psd` was dismissed with **Cancel**, leaving the recovered tab open.
 
   **Deployment.** Fetched and rebased `fix/windows-firefly-startup-window` onto `origin/main` at `425ab7b`. Built Windows x64 at `desktop/dist/firefly-independent-425ab7b-regular/win-unpacked` and installed it in the regular app directory. All 40 installed package files matched the build and the official updater feed matched the backup. Installed archive SHA-256 is `C8ADCCA07EE65319642620412E8C1B9A49D0549BE2D057553EF0460446F2EA29`. The previous installation was verified file by file in `desktop/dist/local-backups/20261127-085057593-before-firefly-startup-fix/typer-studio`.
+
+### Refine picker deployment
+
+Built Windows x64 on `feat/refine-model-picker` at `6683283`. All 40 installed files matched `desktop/dist/refine-picker-425ab7b-regular/win-unpacked`, and the official update feed was preserved. Installed archive SHA-256 is `5A1678BBCF3D79594A823EBAE24A255847702B978F1AD8298CC7111A1ABD931B`. The previous installation is backed up in `desktop/dist/local-backups/20261127-095028723-before-refine-model-picker/typer-studio`.
+
+The source, packaged editor, and installed executable passed simulated reviews, including choosing options before sending, filtering effort levels, keeping choices through restart, changing models on a follow-up in the same chapter chat, full-line tag preservation, exact Undo, and stale edit protection. The installed executable passed the Firefly startup check. The installed Codex server listed 10 image-capable options, with GPT-6.2 Astra and high reasoning configured as the default. The catalog check did not submit a model turn.
 
 ## Implementation checklist
 
@@ -46,7 +56,7 @@ Highlight English in the script editor and click **Refine** beside Bold and Ital
 
   **Participation evidence.** The test matched app-server subagent activity and child thread IDs to completed child turns. Each reviewer's own final reply carried the current request ID and an opaque receipt from its assignment. Child thread metadata confirmed `gpt-6.2-sol` at medium effort, `gpt-6.1-terra` at medium, and `gpt-6-luna` at high. The server reported zero model reroutes. The parent and reviewer chats were archived and the fixtures removed.
 
-  **Implementation decision.** Keep the manga root as the upper boundary for chapter instructions. Before every Refine and follow-up, read the current project instruction files down to the chapter and send the complete ordered set as the current instructions for that request. Have Codex apply closer overrides, retain other inherited rules, and pass the effective instructions to participating reviewers, including reused reviewers. This handles a removed file as well as an edited one. Keep model names and effort settings in the instruction files. This check covered the project's ordinary `AGENTS.md` hierarchy.
+  **Implementation decision.** Keep the manga root as the upper boundary for chapter instructions. Before every Refine and follow-up, read the current project instruction files down to the chapter and send the complete ordered set as the current instructions for that request. Have Codex apply closer overrides, retain other inherited rules, and pass the effective instructions to participating reviewers, including reused reviewers. This handles a removed file as well as an edited one. Keep reviewer model names and effort settings in the instruction files. This check covered the project's ordinary `AGENTS.md` hierarchy.
 
 - [x] **3. Link the chapter and start fresh when needed.** Implemented and tested on Windows on 2026-11-27 in the TypeR Desktop development build.
 
