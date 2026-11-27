@@ -3,9 +3,62 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { readInstructions, promptFor, parseChildEvidence, reviewDecision, requireCompletedTurn } = require("../src/refine-review");
-const { resolveRefineModel } = require("../src/refine-models");
+const { readInstructions, promptFor, parseChildEvidence, reviewDecision, requireCompletedTurn,
+  customRoster, auditReviewers, decideCustom } = require("../src/refine-review");
+const { resolveRefineModel, reviewerLimit } = require("../src/refine-models");
 const { MissingChapterThread, resumeChapterThread } = require("../src/codex-chat");
+
+async function checkCustomReview() {
+  const luna = "gpt-6-luna", astra = "gpt-6.2-astra";
+  const slots = [{ slot: 1, model: luna }, { slot: 2, model: luna }];
+  const models = [{ id: luna }, { id: astra }];
+  const initial = customRoster(slots, models, null);
+  assert.deepEqual(initial, slots);
+  assert.throws(() => customRoster([slots[0], slots[0]], models, null), /each custom reviewer slot/);
+  assert.throws(() => customRoster([{ slot: 3, model: "gone" }], models, null), /Sub 3 model is unavailable/);
+  assert.throws(() => customRoster(slots, models, 1), /allows 1/);
+  assert.equal(reviewerLimit({ agents: { max_concurrent_threads_per_session: 2, max_threads: 5 } }), 2);
+  assert.equal(reviewerLimit({ agents: { enabled: false, max_threads: 3 } }), 0);
+  assert.equal(reviewerLimit({}), null);
+
+  const candidate = "A fresh suggestion.";
+  const result = { candidate, approved: true, editorVote: "APPROVE", summary: "Ready." };
+  const receipt = "fresh-turn";
+  const ids = ["luna-a", "luna-b"];
+  const activity = (kind, names = ids) => names.map(agentThreadId => ({ kind, agentThreadId, model: luna, reasoningEffort: "high" }));
+  const child = (id, slot, change = {}) => ({
+    id, parentThreadId: "parent", model: luna, reasoningEffort: "high",
+    turns: [{ rootTurnId: "root", status: "completed", items: [{ type: "agentMessage", text: JSON.stringify({
+      slot, receipt, candidate, suggestion: null, vote: "APPROVE", reason: "Matches.", ...change,
+    }) }] }],
+  });
+  const run = (children, roster, {
+    activities = activity("started"), rerouted = new Set(), decision = result,
+  } = {}) => auditReviewers(async (_, { threadId }) => ({ thread: children.find(thread => thread.id === threadId) }),
+    activities, "root", receipt, candidate, { parentId: "parent", rerouted })
+    .then(audit => decideCustom(decision, audit, roster, "old"));
+  const first = await run([child(ids[0], 1), child(ids[1], 2)], initial);
+  assert.ok(first.approved);
+  assert.deepEqual(first.reviewers.map(row => [row.slot, row.threadId]), [[1, ids[0]], [2, ids[1]]]);
+  const followup = customRoster(slots, models, null, first);
+  assert.deepEqual(followup.map(row => row.threadId), ids);
+  assert.ok((await run([child(ids[0], 1), child(ids[1], 2)], followup, { activities: activity("interacted") })).approved);
+  assert.deepEqual(customRoster([{ slot: 1, model: astra }, slots[1]], models, null, first),
+    [{ slot: 1, model: astra }, { ...slots[1], threadId: ids[1] }]);
+  assert.deepEqual(customRoster([slots[1]], models, null, first), [{ ...slots[1], threadId: ids[1] }]);
+  assert.ok(!(await run([child(ids[0], 2), child(ids[1], 1)], followup, { activities: activity("interacted") })).approved, "Same-model children cannot switch slots");
+  assert.ok(!(await run([child(ids[0], 1), child(ids[1], 2)], initial, { activities: activity("interacted") })).approved, "A new slot must start its own chat");
+  assert.ok(!(await run([child(ids[0], 1), child(ids[1], 1)], initial)).approved, "One slot cannot count twice");
+  assert.ok(!(await run([child(ids[0], 1)], initial, { activities: activity("started", ids.slice(0, 1)) })).approved);
+  assert.ok(!(await run([child(ids[0], 1), { ...child(ids[1], 2), model: astra }], initial)).approved);
+  assert.ok(!(await run([child(ids[0], 1), { ...child(ids[1], 2), parentThreadId: "another-parent" }], initial)).approved);
+  assert.ok(!(await run([child(ids[0], 1), child(ids[1], 2)], initial, { rerouted: new Set([ids[1]]) })).approved);
+  assert.ok(!(await run([child(ids[0], 1), child(ids[1], 2, { receipt: "stale" })], initial)).approved);
+  assert.ok(!(await run([child(ids[0], 1), child(ids[1], 2, { candidate: "Different wording." })], initial)).approved);
+  assert.ok((await run([], [], { activities: [] })).approved, "Main-only uses the editor vote");
+  assert.ok(!(await run([], [], { activities: [], decision: { ...result, approved: false } })).approved, "Chapter can require independent review");
+  assert.ok(!(await run([child(ids[0], 1)], [], { activities: activity("started", ids.slice(0, 1)) })).approved, "Main-only blocks unexpected child activity");
+}
 
 (async () => {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), "typer-refine-review-"));
@@ -51,6 +104,16 @@ const { MissingChapterThread, resumeChapterThread } = require("../src/codex-chat
     assert.equal(followup.priorCandidate, previous.candidate, "A follow-up names the exact candidate on its card");
     assert.deepEqual(followup.priorReviewers, [{ model: "luna", threadId: "reviewer-chat" }]);
     assert.equal(followup.priorResult, undefined);
+    const explicit = [{ slot: 1, model: "luna", threadId: "luna-1" }, { slot: 2, model: "luna", threadId: "luna-2" }];
+    const custom = promptFor({ directory: chapter, passage, instructions: found, previous, reviewId: "current", customReviewers: explicit });
+    assert.equal(custom.length, 1);
+    assert.deepEqual(unpack(custom).customReviewers, explicit);
+    assert.equal(unpack(custom).priorReviewers, undefined);
+    assert.doesNotMatch(custom[0].text, /root refreshed|chapter override/);
+    assert.deepEqual(unpack(promptFor({ directory: chapter, passage, instructions: found, customReviewers: [] })).customReviewers, []);
+    assert.equal(unpack(makeInput(found, "", { ...previous, reviewerSessions: explicit })).priorReviewers, undefined,
+      "Switching back to Chapter rules does not reuse the custom children");
+    await checkCustomReview();
 
     const receipt = "review-uuid";
     const candidate = `\"He's kind.\"\n// (and she's kind, too!)`;

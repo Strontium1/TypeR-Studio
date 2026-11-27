@@ -4,7 +4,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { mapPassage, preserveSelectedMarkers, validateReplacement } = require("../src/refine-passage");
+const { mapPassage, remapPassage, preserveSelectedMarkers, validateReplacement } = require("../src/refine-passage");
+const { promptFor } = require("../src/refine-review");
 
 async function fixture() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "typer-refine-"));
@@ -50,6 +51,24 @@ async function fixture() {
     assert.equal(preserveSelectedMarkers(multiline, "again.\nRevised words"), "again.\n// Revised words");
     assert.equal(preserveSelectedMarkers(multiline, "again.\n// Revised words"), "again.\n// Revised words");
     assert.throws(() => validateReplacement(multiline, "again.\n// Revised words\n"), /line count/);
+    const shifted = en.replace("Page 1\n", "Page 1\n# An unrelated note\n");
+    const relocated = await remapPassage(mapped, { directory, text: shifted });
+    assert.equal(relocated.context.entries[0].entry, 2);
+    assert.equal(relocated.context.range.start, shifted.lastIndexOf("Same words") + 5);
+    const prompt = passage => promptFor({ directory, passage, instructions: [], reviewId: "fixture" });
+    assert.deepEqual(prompt(relocated), prompt(mapped), "Remapping does not add local anchors or unrelated text to the prompt");
+    await assert.rejects(remapPassage(mapped, { directory, text: en.replace("here.\n//", "again.\n//") }), /reviewed lines/);
+    const changedMarker = en.replace('"": Same words here.\n//', '"":  Same words here.\n//');
+    await assert.rejects(remapPassage(mapped, { directory, text: changedMarker }), /reviewed lines/);
+    const changedContext = en.replace("Same words here.", "A changed neighbouring line.");
+    await assert.rejects(remapPassage(mapped, { directory, text: changedContext }), /context changed/);
+    const pageTwo = await mapPassage({ directory, text: en, start: en.indexOf("Third"), end: en.indexOf("Third") + 5 });
+    const autosaved = en.replace("More words here.", "A longer unrelated line.");
+    await fs.writeFile(path.join(directory, "en.txt"), autosaved);
+    assert.equal((await remapPassage(pageTwo, { directory, text: autosaved })).context.range.start, autosaved.indexOf("Third"));
+    await fs.writeFile(path.join(directory, "en.txt"), autosaved.replace("Third entry.", "Another entry."));
+    await assert.rejects(remapPassage(pageTwo, { directory, text: autosaved }), /reviewed lines/);
+    await fs.writeFile(path.join(directory, "en.txt"), "\uFEFF" + en);
     const edited = en.replace("More words here.", "Different words here.");
     const later = edited.indexOf("Third");
     assert.equal((await mapPassage({ directory, text: edited, baseline: en, start: later, end: later + 5 })).selected, "Third");

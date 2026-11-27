@@ -4,7 +4,7 @@ const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { resumeChapterThread, withCodex } = require("./codex-chat");
-const { resolveRefineModel } = require("./refine-models");
+const { resolveRefineModel, modelChoices, reviewerLimit } = require("./refine-models");
 
 const OUTPUT_SCHEMA = {
   type: "object", additionalProperties: false,
@@ -22,6 +22,16 @@ const OUTPUT_SCHEMA = {
     missing: { type: "array", items: { type: "string" } },
     reuseRequired: { type: "boolean" },
     fallbackAuthorized: { type: "boolean" },
+  },
+};
+const CUSTOM_OUTPUT_SCHEMA = {
+  type: "object", additionalProperties: false,
+  required: ["candidate", "approved", "summary", "editorVote"],
+  properties: {
+    candidate: OUTPUT_SCHEMA.properties.candidate,
+    approved: OUTPUT_SCHEMA.properties.approved,
+    summary: OUTPUT_SCHEMA.properties.summary,
+    editorVote: { type: "string", enum: ["APPROVE", "REJECT"] },
   },
 };
 
@@ -54,7 +64,7 @@ async function readInstructions(root, directory) {
 }
 
 const txt = text => ({ type: "text", text, text_elements: [] });
-function promptFor({ directory, passage, instructions, question, previous, reviewId }) {
+function promptFor({ directory, passage, instructions, question, previous, reviewId, customReviewers }) {
   const { sourceName, entries, contextEntries } = passage.context;
   const location = ({ page, entry }) => `p${page} #${entry}`;
   const relative = file => path.relative(directory, file).split(path.sep).join("/");
@@ -67,24 +77,31 @@ function promptFor({ directory, passage, instructions, question, previous, revie
     rules: instructions.map(item => `${relative(item.path)} @${createHash("sha256").update(item.text).digest("hex").slice(0, 16)}`),
     ...(question ? { followup: question } : {}),
     ...(question && previous?.candidate && previous.candidate !== passage.selected ? { priorCandidate: previous.candidate } : {}),
-    ...(previous?.reviewers?.length ? { priorReviewers: previous.reviewers.map(({ model, threadId }) => ({ model, threadId })) } : {}),
+    ...(customReviewers ? { customReviewers } :
+      !previous?.reviewerSessions && previous?.reviewers?.length ? { priorReviewers: previous.reviewers.map(({ model, threadId }) => ({ model, threadId })) } : {}),
     receipt: reviewId,
   };
   return [txt([
     "Refine only the selection. Use the listed AGENTS.md files in order, with closer files taking precedence. Read any revision you haven't read or no longer have in context. Ignore removed rules.",
     "Open the listed raw page with view_image when needed, including when the rules require it. Paths are relative to the chapter.",
     "Return the requested schema. Edit wording only, keeping selected tags and line breaks. Return null to keep the selection; in that case votes use the exact original selection.",
-    "Give each reviewer the receipt and request JSON with receipt, suggestion, vote, candidate, and reason. Votes concern the exact candidate. Report the required roster and missing reviews. Set approved, reuseRequired, and fallbackAuthorized according to the current rules.",
+    customReviewers ? [
+      "customReviewers overrides only the roster. Continue each threadId or spawn its exact model separately. Use chapter effort rules or the model default. Keep chats open. An empty roster is main-only.",
+      'Tell each child to return JSON with exact keys: {"slot":1,"receipt":"current receipt","candidate":"exact wording","suggestion":null,"vote":"APPROVE or REJECT","reason":"brief reason"}. Pass its assigned numeric slot unchanged and wait for fresh votes. Count yourself once under chapter rules. If required rules or votes are unavailable, set approved false.',
+    ].join("\n") : "Give each reviewer the receipt and request JSON with receipt, suggestion, vote, candidate, and reason. Votes concern the exact candidate. Report the required roster and missing reviews. Set approved, reuseRequired, and fallbackAuthorized according to the current rules.",
     JSON.stringify(request),
   ].join("\n"))];
 }
 
-function parseResult(text) {
+function parseResult(text, custom) {
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error("Codex returned no structured review result.");
   const value = JSON.parse(text.slice(start, end + 1));
-  if (typeof value.summary !== "string" || !Array.isArray(value.reviewers) || !Array.isArray(value.requiredReviewers) || !Array.isArray(value.missing) || typeof value.approved !== "boolean") {
+  if (typeof value.summary !== "string" || typeof value.approved !== "boolean" ||
+      !(typeof value.candidate === "string" || value.candidate === null) ||
+      (custom ? !["APPROVE", "REJECT"].includes(value.editorVote) :
+        !Array.isArray(value.reviewers) || !Array.isArray(value.requiredReviewers) || !Array.isArray(value.missing))) {
     throw new Error("Codex returned an incomplete structured review result.");
   }
   return value;
@@ -109,7 +126,7 @@ function parseChildEvidence(text, receipt) {
   try {
     const value = JSON.parse(text.slice(start, end + 1));
     if (value.receipt !== receipt || typeof value.candidate !== "string" || !["APPROVE", "REJECT", null].includes(value.vote) || !(typeof value.suggestion === "string" || value.suggestion === null)) return null;
-    return { vote: value.vote, candidate: value.candidate, suggestion: value.suggestion, reason: typeof value.reason === "string" ? value.reason : "", raw: text };
+    return { slot: value.slot, vote: value.vote, candidate: value.candidate, suggestion: value.suggestion, reason: typeof value.reason === "string" ? value.reason : "", raw: text };
   } catch { return null; }
 }
 
@@ -154,7 +171,45 @@ function reviewDecision(result, confirmed, missing, selected, claimedReviewers =
   return { candidate, approved: Boolean(result.approved) && !mismatchedVote && !unverifiedWithoutFallback && !requiredWithoutFallback && !reuseWithoutFallback && !contradictoryClaim, missing: [...missingSet] };
 }
 
-async function auditReviewers(rpc, activities, rootTurnId, reviewId, approvedCandidate) {
+function customRoster(rows, models, limit, previous) {
+  if (!Array.isArray(rows) || Array.from(rows).some(row => !Number.isSafeInteger(row?.slot) || row.slot < 1 ||
+      typeof row.model !== "string" || !row.model) || new Set(rows.map(row => row.slot)).size !== rows.length) {
+    throw new Error("Choose a model for each custom reviewer slot.");
+  }
+  if (limit != null && rows.length > limit) throw new Error(`Codex allows ${limit} custom reviewers with the current settings.`);
+  return rows.map(({ slot, model }) => {
+    if (!models.some(option => option.id === model)) throw new Error(`Sub ${slot} model is unavailable. Choose another reviewer.`);
+    const threadId = previous?.reviewerSessions?.find(row => row.slot === slot && row.model === model)?.threadId;
+    return { slot, model, ...(threadId ? { threadId } : {}) };
+  });
+}
+
+function decideCustom(result, audit, roster, selected, mainRerouted = false) {
+  const candidate = result.candidate ?? selected;
+  const missing = [];
+  const reviewers = [];
+  const reviewerSessions = [];
+  for (const row of roster) {
+    const matches = audit.confirmed.filter(item => item.slot === row.slot && item.model === row.model &&
+      (row.threadId ? item.threadId === row.threadId : item.started));
+    const reviewer = matches.length === 1 ? matches[0] : null;
+    if (reviewer) reviewers.push(reviewer);
+    const threadId = reviewer?.threadId || row.threadId;
+    if (threadId) reviewerSessions.push({ slot: row.slot, model: row.model, threadId });
+    if (!reviewer?.vote || reviewer.votedCandidate !== candidate) {
+      missing.push(`Sub ${row.slot} (${row.model})`);
+    }
+  }
+  const extra = audit.count > reviewers.length && !missing.length;
+  const approved = result.approved && !missing.length && !extra && !mainRerouted &&
+    (result.editorVote === "APPROVE" || reviewers.some(reviewer => reviewer.vote === "APPROVE"));
+  const summary = mainRerouted ? "Codex rerouted the main model. Run the review again." :
+    extra ? "An unassigned reviewer participated. Run the review again." :
+    missing.length ? "A selected reviewer did not return a verified vote for this wording." : result.summary;
+  return { candidate, approved, missing, reviewers, reviewerSessions, editorVote: result.editorVote, summary };
+}
+
+async function auditReviewers(rpc, activities, rootTurnId, reviewId, approvedCandidate, custom) {
   const children = new Map();
   for (const activity of activities) {
     const id = activity.agentThreadId;
@@ -176,15 +231,20 @@ async function auditReviewers(rpc, activities, rootTurnId, reviewId, approvedCan
       const response = completed ? finalAssistantText({ turns: [latest] }) : "";
       if (!completed || !response) { missing.push(child.model || child.id); continue; }
       const evidence = parseChildEvidence(response, reviewId);
-      if (!evidence) { missing.push(child.model || child.id); continue; }
+      if (!evidence || (custom && (thread.parentThreadId !== custom.parentId ||
+          custom.rerouted.has(child.id) || (child.model && thread.model && child.model !== thread.model)))) {
+        missing.push(child.model || child.id); continue;
+      }
       const model = child.model || thread.model || child.id;
-      confirmed.push({ model, threadId: child.id, effort: child.effort || thread.reasoningEffort || null, suggestion: evidence.suggestion, votedCandidate: evidence.candidate, vote: evidence.vote, reason: evidence.reason, receipt: reviewId, candidateMatches: evidence.candidate === approvedCandidate, raw: evidence.raw });
+      confirmed.push({ model, threadId: child.id, effort: child.effort || thread.reasoningEffort || null,
+        ...(custom ? { slot: evidence.slot, started: child.events.includes("started") } : {}),
+        suggestion: evidence.suggestion, votedCandidate: evidence.candidate, vote: evidence.vote, reason: evidence.reason, receipt: reviewId, candidateMatches: evidence.candidate === approvedCandidate, raw: evidence.raw });
     } catch { missing.push(child.model || child.id); }
   }
-  return { confirmed, missing: [...new Set(missing)] };
+  return { confirmed, missing: [...new Set(missing)], count: children.size };
 }
 
-async function reviewPassage({ directory, root, threadId, passage, instructions, question, previous, modelOptions, signal, onProgress }) {
+async function reviewPassage({ directory, root, threadId, passage, instructions, question, previous, modelOptions, reviewerSlots, signal, onProgress }) {
   if (!threadId) throw new Error("Link this chapter to a Codex chat first.");
   if (!passage || typeof passage.selected !== "string") throw new Error("The selected passage is missing.");
   // The main process passes a bounded instruction snapshot freshly read for
@@ -200,6 +260,7 @@ async function reviewPassage({ directory, root, threadId, passage, instructions,
   if (signal?.aborted) throw new Error("Review cancelled.");
   const reviewId = randomUUID();
   const events = [];
+  const rerouted = new Set();
   const waitAbort = new AbortController();
   const cancelWait = () => waitAbort.abort(new Error("Review cancelled."));
   signal?.addEventListener("abort", cancelWait, { once: true });
@@ -207,7 +268,11 @@ async function reviewPassage({ directory, root, threadId, passage, instructions,
     const options = { cwd: directory, sandbox: "read-only", approvalPolicy: "never" };
     const opened = await resumeChapterThread(rpc, options, threadId);
     if (opened.thread?.id !== threadId || opened.sandbox?.type !== "readOnly") throw new Error("Could not resume the requested read-only chapter chat.");
-    const modelSelection = await resolveRefineModel(rpc, directory, opened, modelOptions);
+    const custom = reviewerSlots !== undefined;
+    const config = custom ? (await rpc("config/read", { cwd: directory, includeLayers: false })).config : undefined;
+    const models = custom && reviewerSlots?.length ? await modelChoices(rpc) : undefined;
+    const assigned = custom ? customRoster(reviewerSlots, models || [], reviewerLimit(config), previous) : undefined;
+    const modelSelection = await resolveRefineModel(rpc, directory, opened, modelOptions, { config, models });
     if (signal?.aborted) throw new Error("Review cancelled.");
     let activeTurn;
     const abort = () => { if (activeTurn) rpc("turn/interrupt", { threadId, turnId: activeTurn }).catch(() => {}); };
@@ -215,7 +280,8 @@ async function reviewPassage({ directory, root, threadId, passage, instructions,
     try {
       onProgress?.("Reviewing the selected wording…");
       const { turn } = await rpc("turn/start", { threadId, ...modelSelection,
-        input: promptFor({ directory, passage, instructions: currentInstructions, question, previous, reviewId }), outputSchema: OUTPUT_SCHEMA });
+        input: promptFor({ directory, passage, instructions: currentInstructions, question, previous, reviewId, customReviewers: assigned }),
+        outputSchema: custom ? CUSTOM_OUTPUT_SCHEMA : OUTPUT_SCHEMA });
       activeTurn = turn.id;
       if (signal?.aborted) abort();
       const deadline = Date.now() + 10 * 60 * 1000;
@@ -234,21 +300,29 @@ async function reviewPassage({ directory, root, threadId, passage, instructions,
       completed = (read.thread?.turns || []).find(item => item.id === turn.id) || completed;
       requireCompletedTurn(completed);
       const raw = finalAssistantText({ turns: [completed] });
-      const result = parseResult(raw);
-      const audit = await auditReviewers(rpc, subagentActivities(completed), completed.rootTurnId || completed.id, reviewId, result.candidate ?? passage.selected);
-      const reviewers = audit.confirmed.map(item => ({ model: item.model, suggestion: item.suggestion, candidate: item.votedCandidate, vote: item.vote, reason: item.reason, effort: item.effort }));
-      // A reported reviewer without matching subagent activity is explicitly missing.
-      for (const reviewer of result.reviewers) {
-        if (!reviewers.some(item => item.model === reviewer.model || item.model.includes(reviewer.model))) audit.missing.push(reviewer.model);
+      const result = parseResult(raw, custom);
+      const audit = await auditReviewers(rpc, subagentActivities(completed), completed.rootTurnId || completed.id, reviewId,
+        result.candidate ?? passage.selected, custom ? { parentId: threadId, rerouted } : undefined);
+      if (!custom) for (const reviewer of result.reviewers) {
+        if (!audit.confirmed.some(item => item.model === reviewer.model || item.model.includes(reviewer.model))) audit.missing.push(reviewer.model);
       }
-      const decision = reviewDecision(result, audit.confirmed, audit.missing, passage.selected, result.reviewers, previous?.reviewers || []);
+      const prior = previous?.reviewerSessions ? [] : previous?.reviewers || [];
+      const decision = custom ? decideCustom(result, audit, assigned, passage.selected, rerouted.has(threadId)) :
+        reviewDecision(result, audit.confirmed, audit.missing, passage.selected, result.reviewers, prior);
+      const verified = custom ? decision.reviewers : audit.confirmed;
       onProgress?.("Review finished.");
-      return { candidate: decision.candidate, approved: decision.approved, summary: result.summary,
-        reviewers: audit.confirmed.map(item => ({ model: item.model, threadId: item.threadId, suggestion: item.suggestion, candidate: item.votedCandidate, vote: item.vote, reason: item.reason, effort: item.effort })),
+      return { candidate: decision.candidate, approved: decision.approved, summary: custom ? decision.summary : result.summary,
+        reviewers: verified.map(item => ({ ...(custom ? { slot: item.slot } : {}), model: item.model, threadId: item.threadId,
+          suggestion: item.suggestion, candidate: item.votedCandidate, vote: item.vote, reason: item.reason, effort: item.effort })),
+        ...(custom ? { reviewerSessions: decision.reviewerSessions, editorVote: decision.editorVote, mainOnly: !assigned.length } : {}),
         requiredReviewers: result.requiredReviewers, reuseRequired: result.reuseRequired, fallbackAuthorized: result.fallbackAuthorized,
-        missing: decision.missing, reviewId, parentTurnId: turn.id, threadId, instructionFiles: currentInstructions.map(item => item.path), childThreadIds: audit.confirmed.map(item => item.threadId), evidence: audit.confirmed.map(item => ({ model: item.model, threadId: item.threadId, receipt: item.receipt, vote: item.vote, candidateMatches: item.candidateMatches, raw: item.raw })) };
+        missing: decision.missing, reviewId, parentTurnId: turn.id, threadId, instructionFiles: currentInstructions.map(item => item.path),
+        childThreadIds: verified.map(item => item.threadId),
+        evidence: verified.map(item => ({ ...(custom ? { slot: item.slot } : {}), model: item.model, threadId: item.threadId,
+          receipt: item.receipt, vote: item.vote, candidateMatches: item.candidateMatches, raw: item.raw })) };
     } finally { signal?.removeEventListener("abort", abort); }
   }, { onNotification: message => {
+    if (message.method === "model/rerouted") rerouted.add(message.params?.threadId);
     if (message.method === "turn/completed" && message.params?.threadId === threadId) {
       events.length = 0;
       events.push(message);
@@ -265,13 +339,15 @@ async function recordAcceptance({ directory, threadId, passage, result, replacem
     if (opened.thread?.id !== threadId || opened.sandbox?.type !== "readOnly") throw new Error("Could not resume the requested read-only chapter chat.");
     const location = passage.location || passage.context?.entries?.map(item => ({ page: item.page, entry: item.entry, image: item.image, filename: item.filename, sections: item.sectionIndexes })).filter(Boolean) || [];
     const tally = (result.reviewers || []).reduce((counts, reviewer) => { const vote = reviewer.vote || "UNSPECIFIED"; counts[vote] = (counts[vote] || 0) + 1; return counts; }, {});
+    if (result.editorVote) tally[result.editorVote] = (tally[result.editorVote] || 0) + 1;
     await rpc("thread/inject_items", { threadId, items: [{ type: "message", role: "developer", content: [{ type: "input_text", text: JSON.stringify({
       type: "TypeR accepted translation review", reviewId, parentTurnId: result.parentTurnId || null, location, before: passage.selected, after: replacement,
       reviewers: result.reviewers, evidence: result.evidence || [], missing: result.missing, tally,
-      editorDecision: { vote: result.approved ? "APPROVE" : "REJECT", candidate: result.candidate, reason: result.summary }, approved: result.approved,
+      editorDecision: { vote: result.editorVote || (result.approved ? "APPROVE" : "REJECT"), candidate: result.candidate, reason: result.summary }, approved: result.approved,
     }) }] }] });
     return true;
   });
 }
 
-module.exports = { readInstructions, promptFor, reviewPassage, recordAcceptance, parseChildEvidence, reviewDecision, requireCompletedTurn };
+module.exports = { readInstructions, promptFor, reviewPassage, recordAcceptance, parseChildEvidence, reviewDecision, requireCompletedTurn,
+  customRoster, auditReviewers, decideCustom };

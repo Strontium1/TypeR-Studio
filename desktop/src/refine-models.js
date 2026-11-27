@@ -22,25 +22,31 @@ async function refineModels() {
     const { config } = await rpc("config/read", { includeLayers: false });
     const models = await modelChoices(rpc);
     const defaultModel = config.model || models.find(option => option.isDefault)?.id;
-    return { models, defaultModel, defaultEffort: config.model_reasoning_effort };
+    return { models, defaultModel, defaultEffort: config.model_reasoning_effort, reviewerLimit: reviewerLimit(config) };
   });
 }
 
-async function resolveRefineModel(rpc, directory, opened, requested) {
+function reviewerLimit(config) {
+  if (config.agents?.enabled === false) return 0;
+  const limit = config.agents?.max_concurrent_threads_per_session ?? config.agents?.max_threads;
+  return Number.isSafeInteger(limit) && limit >= 0 ? limit : null;
+}
+
+async function resolveRefineModel(rpc, directory, opened, requested, { config, models } = {}) {
   const { model, effort } = requested || {};
   if ((model != null && (typeof model !== "string" || model.length > 128)) ||
       (effort != null && (typeof effort !== "string" || effort.length > 32))) {
     throw new Error("Choose a model and reasoning effort from the Refine options.");
   }
-  const { config } = await rpc("config/read", { cwd: directory, includeLayers: false });
+  config ||= (await rpc("config/read", { cwd: directory, includeLayers: false })).config;
   const defaultModel = config.model || opened.model;
   const defaultEffort = config.model_reasoning_effort || opened.reasoningEffort;
   if (!model && !effort) return { model: defaultModel, effort: defaultEffort };
-  const option = (await modelChoices(rpc)).find(choice => choice.id === (model || defaultModel));
+  const option = (models || await modelChoices(rpc)).find(choice => choice.id === (model || defaultModel));
   if (!option) throw new Error("That model is unavailable for image review. Choose another Refine model.");
   if (effort && !option.efforts.includes(effort)) throw new Error("That reasoning effort is unavailable for this model.");
   const configuredEffort = option.id === defaultModel && option.efforts.includes(defaultEffort) ? defaultEffort : null;
   return { model: option.id, effort: effort || configuredEffort || option.defaultEffort };
 }
 
-module.exports = { refineModels, resolveRefineModel };
+module.exports = { refineModels, resolveRefineModel, modelChoices, reviewerLimit };
