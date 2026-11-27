@@ -17,6 +17,8 @@ const original = 'Page 1\n"": Come on, let us go.\n// It is late.\n(): Fine.\n\n
 const selected = "Come on, let us go.\n// It is late.";
 const first = "Let's go.\n// It's late.";
 const second = "Let's go.\n// It's getting late.";
+const morning = { text: "Morning!", line: 6 };
+const morningCandidate = "Good morning!";
 const fileBytes = text => Buffer.from("\uFEFF" + text.replace(/\n/g, "\r\n"));
 fs.mkdirSync(path.join(chapter, "raws"), { recursive: true });
 fs.writeFileSync(file, fileBytes(original));
@@ -91,6 +93,7 @@ async function launch() {
               signal.addEventListener("abort", () => reject(Error("Review cancelled")), { once: true });
             });
             const candidate = checks.mode === "badTag" ? 'OT: That’s fine.' : passage.selected === '(): Fine.' ? 'That’s fine.' :
+              passage.selected === "Morning!" ? "Good morning!" :
               question ? "Let's go.\n// It's getting late." : "Let's go.\n// It's late.";
             if (!passage.images.length) throw Error("Missing image");
             return { candidate, summary: "Synthetic review", approved: true, reviewers: [
@@ -185,10 +188,10 @@ async function approved(candidate) {
   }
   throw Error("Expected an approved candidate. Card reads " + await card().innerText());
 }
-async function undo() {
+async function undo(expected = original) {
   await panel.locator("textarea.text-area").focus();
   await page.keyboard.press("Control+z");
-  await waitText(original);
+  await waitText(expected);
 }
 async function waitDisk(text) {
   for (let i = 0; i < 80; i++) {
@@ -324,10 +327,12 @@ async function backgroundReview() {
   assert.ok(await editor.evaluate(el => el === document.activeElement), "Completion leaves keyboard focus in the script editor");
   await restore.click();
   await card().getByText(first, { exact: true }).waitFor();
-  assert.ok(await accept().isDisabled(), "The old snapshot cannot apply over unrelated work");
-  await card().getByRole("button", { name: "Dismiss" }).click();
+  assert.ok(await accept().isDisabled(), "The suggestion is disabled while another script tab is active");
   await panel.evaluate(id => window.testStore.dispatch({ type: "switchTab", id }), previousTab);
   await waitText(edited);
+  await card().getByText(/reviewed lines or their context changed/i).waitFor();
+  assert.ok(await accept().isDisabled(), "Changing a line used as review context requires a new review");
+  await card().getByRole("button", { name: "Dismiss" }).click();
   await panel.evaluate(text => window.testStore.dispatch({ type: "setText", text }), original);
   await waitText(original);
   await waitDisk(original);
@@ -346,6 +351,69 @@ async function backgroundReview() {
   await card().waitFor({ state: "detached" });
   await setMode("");
   console.log("ok background canvas, layer and script work, drag and resize, minimize and restore, draft retention, error and cancel; Accept and Undo after repeated page navigation, guarded after a script edit or tab switch");
+}
+async function remappedReview() {
+  const go = () => card().getByRole("button", { name: "Go to selection", exact: true });
+  const dismiss = () => card().getByRole("button", { name: "Dismiss", exact: true }).click();
+  const editor = panel.locator("textarea.text-area");
+  const edit = async (before, after) => {
+    await editor.evaluate((el, before) => {
+      const index = el.value.indexOf(before);
+      if (index < 0) throw Error("Test text missing");
+      el.focus();
+      el.setSelectionRange(index, index + before.length);
+    }, before);
+    await page.keyboard.insertText(after);
+  };
+  await setMode("hold");
+  await choose(morning);
+  await pendingReview(1);
+  await edit("Fine.", "Fine, if you insist.");
+  const elsewhere = original.replace("Fine.", "Fine, if you insist.");
+  await waitText(elsewhere);
+  await waitDisk(elsewhere);
+  const { origin, away } = await panel.evaluate(() => {
+    const store = window.testStore;
+    const origin = store.getState().currentTabId;
+    store.dispatch({ type: "addTab" });
+    return { origin, away: store.getState().currentTabId };
+  });
+  await app.evaluate(() => global.refineChecks.release());
+  await card().getByText(morningCandidate, { exact: true }).waitFor();
+  assert.ok(await accept().isDisabled());
+  const switchTab = id => panel.evaluate(id => window.testStore.dispatch({ type: "switchTab", id }), id);
+  await switchTab(origin);
+  await approved(morningCandidate);
+  await switchTab(away);
+  await go().click();
+  const start = elsewhere.indexOf(morning.text);
+  await panel.waitForFunction(({ start, expected }) => {
+    const el = document.querySelector("textarea.text-area");
+    return document.activeElement === el && el.selectionStart === start &&
+      el.value.slice(el.selectionStart, el.selectionEnd) === expected;
+  }, { start, expected: morning.text });
+  assert.equal(await panel.evaluate(() => window.testStore.getState().currentTabId), origin);
+  await accept().click();
+  await card().waitFor({ state: "detached" });
+  await waitDisk(elsewhere.replace(morning.text, morningCandidate));
+  await undo(elsewhere);
+  await waitDisk(elsewhere);
+
+  await setMode("");
+  await choose(morning);
+  await approved(morningCandidate);
+  await edit(morning.text, "Morning, everyone!");
+  const changed = elsewhere.replace(morning.text, "Morning, everyone!");
+  await waitText(changed);
+  await card().getByText(/reviewed lines or their context changed/i).waitFor();
+  assert.ok(await accept().isDisabled());
+  await go().click();
+  await card().getByRole("status").filter({ hasText: /reviewed lines or their context changed/i }).waitFor();
+  await waitDisk(changed);
+  await dismiss();
+  await panel.evaluate(text => window.testStore.dispatch({ type: "setText", text }), original);
+  await waitDisk(original);
+  console.log("ok Go to selection restores the original tab and shifted range; Accept and one Undo preserve unrelated autosaved text; changed reviewed lines block Go and Accept");
 }
 async function simulated() {
   await choose(); await approved(first); await chatId();
@@ -390,6 +458,7 @@ async function simulated() {
 
   await backgroundReview();
   await manage("Enable two-way sync");
+  await remappedReview();
   const beforeOptions = await app.evaluate(() => global.refineChecks.requests.length);
   await choose({ configure: true });
   const model = card().getByLabel("Model", { exact: true });
@@ -446,8 +515,6 @@ async function simulated() {
   await card().getByRole("button", { name: "Run review" }).click(); await approved(first);
   await waitText(original); await waitDisk(original);
   console.log("ok deleted chat recovery, one initial turn, unsent follow-up preserved, unrelated errors keep the chat");
-  await panel.evaluate(() => { const store = window.testStore; store.dispatch({ type: "setText", text: store.getState().text + "QC: Test edit\n" }); });
-  assert.ok(!await card().count() || await accept().isDisabled());
   console.log("PASS one-click Refine, tagged selection, exact replacement and Undo, picker and compatible efforts, follow-up and restart preferences, two-way bytes, stale selection and chapter instructions");
 }
 async function liveReview() {

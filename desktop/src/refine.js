@@ -1,6 +1,6 @@
 // Keep review authority in the desktop process. A card identifies a tab binding,
 // never a directory to read, a thread to resume, or an arbitrary edit to record.
-const { mapPassage, preserveSelectedMarkers, validateReplacement } = require("./refine-passage");
+const { mapPassage, remapPassage, preserveSelectedMarkers, validateReplacement } = require("./refine-passage");
 const { readInstructions, reviewPassage, recordAcceptance } = require("./refine-review");
 const { refineModels } = require("./refine-models");
 const { MissingChapterThread } = require("./codex-chat");
@@ -28,6 +28,15 @@ function createRefine(chapterChats, services = {}) {
     return card.text === request.text && card.start === request.start && card.end === request.end;
   }
 
+  function matchesLink(expected, actual) {
+    return expected.directory === actual.directory && expected.root === actual.root;
+  }
+
+  function remap(card, request, link) {
+    return remapPassage(card.passage, { directory: link.directory, sourceName: card.input.sourceName,
+      text: request.currentText ?? request.text });
+  }
+
   async function run(action, request, progress = () => {}) {
     if (action === "models") return models();
     const { profile, tab, source, expectedThread, reviewId: id } = request;
@@ -43,26 +52,30 @@ function createRefine(chapterChats, services = {}) {
       if (!card?.validated || request.candidate !== card.replacement) throw obsolete();
       if (!card.recording) {
         card.recording = record({
-          ...card.link, passage: card.passage, result: card.result, replacement: card.replacement, reviewId: id,
+          ...card.link, passage: card.validated, result: card.result, replacement: card.replacement, reviewId: id,
         }).then(() => { cards.delete(id); return true; }).finally(() => { card.recording = null; });
       }
       return card.recording;
     }
-    if (action === "validate") {
-      if (!card?.result?.approved || card.controller || card.validating || card.validated ||
-          request.candidate !== card.replacement || !matches(card, request)) throw obsolete();
-      card.validating = true;
+    if (action === "locate" || action === "validate") {
+      const validating = action === "validate";
+      const result = card?.result;
+      if (!result || card.controller || card.validating || card.recording || !matches(card, request) ||
+          (validating && (!result.approved || request.candidate !== card.replacement))) throw obsolete();
+      if (validating) card.validating = true;
       try {
         const link = await binding(request);
-        const rules = await readInstructions(link.root, link.directory);
-        if (link.root !== card.link.root || JSON.stringify(rules) !== card.rules) throw obsolete();
-        // The source files can be edited independently while the card is open.
-        const current = await mapPassage({ ...card.input, directory: link.directory });
-        if (JSON.stringify(current) !== JSON.stringify(card.passage) || cards.get(id) !== card) throw obsolete();
-        validateReplacement(current, card.replacement);
-        card.validated = true;
-        return true;
-      } finally { card.validating = false; }
+        if (!matchesLink(card.link, link)) throw obsolete();
+        const current = await remap(card, request, link);
+        if (validating && JSON.stringify(await readInstructions(link.root, link.directory)) !== card.rules) throw obsolete();
+        const latest = await binding(request);
+        if (!matchesLink(link, latest) || cards.get(id) !== card || card.result !== result) throw obsolete();
+        if (validating) {
+          validateReplacement(current, card.replacement);
+          card.validated = current;
+        }
+        return current.context.range;
+      } finally { if (validating) card.validating = false; }
     }
     if (action !== "review") throw new Error("Unknown Refine action.");
     if (card && (card.controller || card.validating || card.validated || !matches(card, request))) throw obsolete();
@@ -83,10 +96,11 @@ function createRefine(chapterChats, services = {}) {
     try {
       const link = await binding(request);
       currentCard();
-      card.input = { text: request.text, start: request.start, end: request.end,
+      card.input ||= { text: request.text, start: request.start, end: request.end,
         sourceName: request.sourceName, baseline: request.baseline };
-      const passage = await mapPassage({ ...card.input, directory: link.directory });
-      if (previous && JSON.stringify(passage) !== JSON.stringify(card.passage)) throw obsolete();
+      if (card.link && card.link.directory !== link.directory) throw obsolete();
+      const passage = card.passage ? await remap(card, request, link) :
+        await mapPassage({ ...card.input, directory: link.directory });
       const instructions = await readInstructions(link.root, link.directory);
       currentCard();
       let result;
@@ -106,16 +120,19 @@ function createRefine(chapterChats, services = {}) {
       currentCard();
       const latest = await binding(request);
       currentCard();
-      if (link.root !== latest.root) throw obsolete();
+      if (!matchesLink(link, latest)) throw obsolete();
       const replacement = preserveSelectedMarkers(passage, result.candidate);
-      if (result.approved) validateReplacement(passage, replacement);
+      // A concurrent autosave may change unrelated English during the model turn.
+      // Locate/Accept compare the mapped English lines again against the latest file.
+      if (result.approved) validateReplacement(passage, replacement, { checkEnglish: false });
       card.link = link;
       card.rules = JSON.stringify(instructions);
       card.passage = passage;
       card.result = result;
       card.replacement = replacement;
       return { candidate: replacement, approved: result.approved, summary: result.summary,
-        reviewers: result.reviewers, missing: result.missing };
+        reviewers: result.reviewers, missing: result.missing,
+        location: { script: passage.context.sourceName, pages: [...new Set(passage.context.entries.map(entry => entry.page))] } };
     } finally {
       card.controller = null;
       activeThreads.delete(expectedThread);

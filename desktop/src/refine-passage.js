@@ -185,11 +185,52 @@ async function mapPassage({ directory, text, start, end, baseline, sourceName })
   }
   const images = [...imageSet];
   const fingerprints = [];
-  for (const file of [realJp, ...(fileStat ? [realEn] : []), ...images]) {
+  for (const file of [realJp, ...images]) {
     const stat = await fs.stat(file);
     fingerprints.push({ file, size: stat.size, mtimeMs: stat.mtimeMs });
   }
-  return { selected, context: { sourceName: sourceName || "en.txt", range: { start, end }, entries: details, contextEntries }, images, guard: { text, start, end, fingerprints } };
+  const english = fileStat && { file: realEn, size: fileStat.size, mtimeMs: fileStat.mtimeMs,
+    entries: [...details, ...contextEntries].map(({ page, entry }) => {
+      const source = originalPages[page - 1].entries[entry - 1];
+      return linkedText.slice(source.start, source.end);
+    }) };
+  const anchors = [hits[0], hits.at(-1)].map(({ page, entry, index }) => ({
+    page: page.number, index, start: entry.start, end: entry.end,
+  }));
+  return { selected, context: { sourceName: sourceName || "en.txt", range: { start, end }, entries: details, contextEntries }, images,
+    guard: { text, start, end, anchors, english, fingerprints } };
+}
+
+/** Resolve the same reviewed passage after its absolute offsets move. */
+async function remapPassage(previous, input) {
+  const obsolete = () => new Error("The reviewed lines or their context changed. Run Refine again.");
+  const old = previous.guard;
+  const [first, last] = old.anchors;
+  if (typeof input.text !== "string") throw obsolete();
+  const pages = parsePages(input.text);
+  checkPageSequence(pages, "English");
+  const newFirst = pages[first.page - 1]?.entries[first.index];
+  const newLast = pages[last.page - 1]?.entries[last.index];
+  if (!newFirst || !newLast) throw obsolete();
+  const start = newFirst.start + old.start - first.start;
+  const end = newLast.end + old.end - last.end;
+  // Check the complete touched entries, including markers and any selected
+  // separators. A repeated phrase somewhere else cannot recover the range.
+  if (start < 0 || end > input.text.length || end <= start ||
+      input.text.slice(start, end) !== previous.selected ||
+      input.text.slice(Math.min(start, newFirst.start), Math.max(end, newLast.end)) !==
+        old.text.slice(Math.min(old.start, first.start), Math.max(old.end, last.end))) throw obsolete();
+  const current = await mapPassage({ ...input, start, end, baseline: old.text });
+  const evidence = ({ context, guard }) => [
+    context.sourceName,
+    context.entries.map(({ editableOffsets, ...entry }) => entry),
+    context.contextEntries,
+    guard.english?.file,
+    guard.english?.entries,
+    guard.fingerprints,
+  ];
+  if (JSON.stringify(evidence(current)) !== JSON.stringify(evidence(previous))) throw obsolete();
+  return current;
 }
 
 function lineKind(line) {
@@ -222,7 +263,7 @@ function preserveSelectedMarkers(passage, replacement) {
 }
 
 /** Reject structural edits and require a non-empty replacement. */
-function validateReplacement(passage, replacement) {
+function validateReplacement(passage, replacement, { checkEnglish = true } = {}) {
   if (!passage || typeof passage.selected !== "string") throw new Error("The reviewed passage is invalid or stale.");
   if (typeof replacement !== "string" || !replacement.trim()) throw new Error("Replacement text cannot be empty.");
   if (/[\r\u0000]/.test(replacement)) throw new Error("The replacement contains an invalid script character.");
@@ -239,11 +280,12 @@ function validateReplacement(passage, replacement) {
     }
     if (["blank", "header", "note"].includes(a.kind) && before[i] !== after[i]) throw new Error("Replacement cannot change notes, page headers, or blank lines.");
   }
-  for (const item of passage.guard.fingerprints || []) {
+  const { english, fingerprints = [] } = passage.guard;
+  for (const item of checkEnglish && english ? [...fingerprints, english] : fingerprints) {
     const stat = statSync(item.file, { throwIfNoEntry: false });
     if (stat?.size !== item.size || stat.mtimeMs !== item.mtimeMs) throw new Error("The chapter source changed during review. Map the passage again.");
   }
   return true;
 }
 
-module.exports = { mapPassage, preserveSelectedMarkers, validateReplacement };
+module.exports = { mapPassage, remapPassage, preserveSelectedMarkers, validateReplacement };
