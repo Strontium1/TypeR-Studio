@@ -1107,6 +1107,7 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .refine-review__settings, .refine-review__settings label { display: grid; gap: 6px; }
 .refine-review__settings { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); }
 .refine-review__settings select { min-width: 0; width: 100%; height: 28px; }
+.refine-review__reviewers { margin-top: 8px; }
 .refine-review__warning { color: var(--warn); }
 .refine-review__location { color: var(--muted); }
 .refine-review__original, .refine-review__candidate { white-space: pre-wrap; border-left: 2px solid var(--muted); padding: 4px 8px; }

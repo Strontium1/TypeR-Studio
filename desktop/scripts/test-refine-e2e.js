@@ -1,12 +1,14 @@
 // Exercise the packaged panel, file handles, IPC, and ordinary editor Undo in a
-// fresh desktop profile. --live uses the installed CLI and signed-in provider.
+// fresh desktop profile. --live and --live-custom use the signed-in CLI.
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { _electron } = require("playwright-core");
 const { withCodex } = require("../src/codex-chat");
 const desktop = path.resolve(__dirname, "..");
-const live = process.argv.includes("--live");
+const liveCustom = process.argv.includes("--live-custom");
+const live = liveCustom || process.argv.includes("--live");
 const disconnect = process.argv.includes("--disconnect");
 const executable = process.argv.slice(2).find(arg => !arg.startsWith("--"));
 const work = fs.mkdtempSync(path.join(desktop, "dist", "refine-check-"));
@@ -24,11 +26,15 @@ fs.mkdirSync(path.join(chapter, "raws"), { recursive: true });
 fs.writeFileSync(file, fileBytes(original));
 fs.writeFileSync(path.join(chapter, "jp.txt"), '001.png:\n"": 行こう。\n// もう遅いよ。\n(): うん。\n\n002.png:\n"": おはよう！\n');
 const ruleFile = path.join(root, "AGENTS.md");
-fs.writeFileSync(ruleFile, [
+fs.writeFileSync(ruleFile, (liveCustom ? [
+  "Chapter rules use one Terra reviewer at medium. Use high effort for any Luna reviewer.",
+  "Accept exact wording only if the editor and all assigned reviewers approve. Use the supplied Japanese and context for this fixture.",
+  "For おはよう！ suggest Good morning! on the initial review. Honor a follow-up that requests a different sentence-ending mark.",
+] : [
   "For every review and follow-up, obtain one independent review from gpt-6-luna with high reasoning effort via the native subagent tool. Continue that reviewer for follow-ups. Pass the raw page path, Japanese, context, and the current user question and rules to the reviewer.",
   "The editor and reviewer must both approve the exact replacement before it may be accepted. Report the reviewer by full model ID. Disclose any missing review.",
   "The English style sheet for this fixture renders 行こう。 as \"Let's go.\" and もう遅いよ。 as \"It's late.\". A follow-up may request a more idiomatic alternate for the second section. Keep the original section markers and use straight apostrophes.",
-].join("\n"));
+]).join("\n"));
 const env = { ...process.env, TYPER_TEST: "1", TYPER_TEST_API: "1", TYPER_NO_UPDATE: "1", TYPER_USER_DATA: path.join(work, "profile") };
 delete env.ELECTRON_RUN_AS_NODE;
 let app, page, panel, threadId;
@@ -67,17 +73,18 @@ async function launch() {
       const { createRefine } = load("./src/refine");
       const { MissingChapterThread } = load("./src/codex-chat");
       const link = createChapterChats(app.getPath("userData"), () => { throw Error("Unexpected picker"); });
-      global.refineChecks = { mode: "", accepted: [], pending: 0, requests: [], attempts: [] };
+      global.refineChecks = { mode: "", accepted: [], pending: 0, requests: [], attempts: [], rosters: [] };
       const checks = global.refineChecks;
       const service = createRefine(link, {
         async models() {
           return { defaultModel: "fixture-astra", defaultEffort: "high", models: [
             { id: "fixture-astra", name: "Fixture Astra", defaultEffort: "medium", efforts: ["medium", "high", "xhigh"] },
             { id: "fixture-luna", name: "Fixture Luna", defaultEffort: "low", efforts: ["low", "medium"] },
-          ] };
+          ].filter(model => checks.mode !== "unavailable" || model.id !== "fixture-luna") };
         },
-        async review({ question, signal, passage, modelOptions, threadId }) {
+        async review({ question, signal, passage, modelOptions, reviewerSlots, threadId }) {
           checks.requests.push(modelOptions);
+          checks.rosters.push(reviewerSlots ?? null);
           const attempt = { threadId, question, sent: false };
           checks.attempts.push(attempt);
           if (checks.mode === "missing") {
@@ -96,8 +103,9 @@ async function launch() {
               passage.selected === "Morning!" ? "Good morning!" :
               question ? "Let's go.\n// It's getting late." : "Let's go.\n// It's late.";
             if (!passage.images.length) throw Error("Missing image");
-            return { candidate, summary: "Synthetic review", approved: true, reviewers: [
-              { model: "fixture", vote: "APPROVE", suggestion: candidate, reason: "Matches the fixture." }], missing: [] };
+            const reviewers = (reviewerSlots ?? [{ model: "fixture" }]).map(row =>
+              ({ ...row, vote: "APPROVE", suggestion: candidate, reason: "Matches the fixture.", effort: "medium" }));
+            return { candidate, summary: "Synthetic review", approved: true, reviewers, missing: [], mainOnly: reviewerSlots?.length === 0 };
           } finally { checks.pending--; }
         },
         async record({ passage, result, replacement }) {
@@ -461,7 +469,7 @@ async function simulated() {
   await remappedReview();
   const beforeOptions = await app.evaluate(() => global.refineChecks.requests.length);
   await choose({ configure: true });
-  const model = card().getByLabel("Model", { exact: true });
+  const model = card().getByLabel("Main model", { exact: true });
   const effort = card().getByLabel("Reasoning effort", { exact: true });
   await card().getByRole("status").filter({ hasText: /Choose the model/ }).waitFor();
   assert.equal(await app.evaluate(() => global.refineChecks.requests.length), beforeOptions);
@@ -515,7 +523,63 @@ async function simulated() {
   await card().getByRole("button", { name: "Run review" }).click(); await approved(first);
   await waitText(original); await waitDisk(original);
   console.log("ok deleted chat recovery, one initial turn, unsent follow-up preserved, unrelated errors keep the chat");
+  await reviewerOptions();
   console.log("PASS one-click Refine, tagged selection, exact replacement and Undo, picker and compatible efforts, follow-up and restart preferences, two-way bytes, stale selection and chapter instructions");
+}
+async function reviewerOptions() {
+  const mode = () => card().getByLabel("Reviewers", { exact: true });
+  const sub = slot => card().getByLabel(`Sub ${slot}`, { exact: true });
+  const roster = () => app.evaluate(() => global.refineChecks.rosters.at(-1));
+  const dismiss = () => card().getByRole("button", { name: "Dismiss", exact: true }).click();
+  await dismiss();
+  await choose({ configure: true });
+  await card().getByRole("status").filter({ hasText: /Choose the model/ }).waitFor();
+  assert.equal(await mode().inputValue(), "chapter");
+  assert.equal(await sub(1).count(), 0);
+  await mode().selectOption("custom");
+  await card().getByText("No independent review", { exact: true }).waitFor();
+  await card().getByRole("button", { name: "Run review" }).click();
+  await approved(first);
+  assert.deepEqual(await roster(), []);
+  await mode().selectOption("chapter");
+  await card().getByRole("button", { name: "Review again" }).click();
+  await approved(first);
+  assert.equal(await roster(), null);
+  await mode().selectOption("custom");
+  await sub(1).selectOption("fixture-luna");
+  await sub(2).selectOption("fixture-luna");
+  assert.equal(await sub(3).inputValue(), "");
+  await card().getByRole("button", { name: "Review again" }).click();
+  await approved(first);
+  assert.deepEqual(await roster(), [{ slot: 1, model: "fixture-luna" }, { slot: 2, model: "fixture-luna" }]);
+  await sub(1).selectOption("");
+  const follow = card().getByRole("textbox");
+  await follow.fill("Review the second section again.");
+  await follow.press("Enter");
+  await approved(second);
+  assert.deepEqual(await roster(), [{ slot: 2, model: "fixture-luna" }], "Blank rows do not shift occupied slot IDs");
+  await quit(); await launch();
+  await choose();
+  await approved(first);
+  assert.equal(await mode().inputValue(), "custom");
+  assert.equal(await sub(1).inputValue(), "");
+  assert.equal(await sub(2).inputValue(), "fixture-luna");
+  assert.deepEqual(await roster(), [{ slot: 2, model: "fixture-luna" }]);
+  await accept().click(); await card().waitFor({ state: "detached" });
+  await waitDisk(original.replace(selected, first));
+  await undo(); await waitDisk(original);
+  await quit(); await launch();
+  await setMode("unavailable");
+  await choose();
+  await card().getByText(/Sub 2 is unavailable/).waitFor();
+  assert.equal(await sub(2).inputValue(), "fixture-luna");
+  assert.ok(await card().getByRole("button", { name: "Run review" }).isDisabled());
+  assert.equal(await app.evaluate(() => global.refineChecks.rosters.length), 0);
+  await mode().selectOption("chapter");
+  await card().getByRole("button", { name: "Run review" }).click();
+  await approved(first);
+  assert.equal(await roster(), null);
+  console.log("ok Chapter rules default, explicit main-only, independent duplicate UI rows, blank slot IDs, saved roster restart, unavailable model before sending");
 }
 async function liveReview() {
   await choose();
@@ -555,6 +619,86 @@ async function liveReview() {
   assert.equal(audit.parentTurnId, turns[1].id);
   console.log("PASS real app-server turns", turns.map(turn => turn.id), "reviewer threads", [...ids].slice(1), "Accepted", JSON.stringify(finalCandidate), "and one Undo");
 }
+async function liveCustomReview() {
+  await manage("Link chapter chat");
+  await panel.getByRole("button", { name: "Start new chat" }).waitFor({ timeout: 60000 });
+  await panel.locator("dialog[open]").getByRole("button", { name: "Close", exact: true }).click();
+  await chatId();
+  await withCodex(async rpc => {
+    await rpc("thread/resume", { threadId, cwd: chapter, sandbox: "read-only", approvalPolicy: "never", excludeTurns: true });
+    // The Windows CLI shell failed to open fixture files in step 11.
+    const instructions = fs.readFileSync(ruleFile, "utf8");
+    const revision = createHash("sha256").update(instructions).digest("hex").slice(0, 16);
+    await rpc("thread/inject_items", { threadId, items: [{
+      type: "message", role: "developer", content: [{ type: "input_text",
+        text: `Current complete fixture instructions at ../../AGENTS.md @${revision}\n${instructions}` }],
+    }] });
+  });
+  await choose({ ...morning, configure: true });
+  const mode = card().getByLabel("Reviewers", { exact: true });
+  const main = card().getByLabel("Main model", { exact: true });
+  await card().getByRole("status").filter({ hasText: /Choose the model/ }).waitFor();
+  assert.equal(await mode.inputValue(), "chapter");
+  await main.selectOption("gpt-6.2-sol");
+  await card().getByLabel("Reasoning effort", { exact: true }).selectOption("medium");
+  await mode.selectOption("custom");
+  const luna = "gpt-6-luna";
+  await card().getByLabel("Sub 1", { exact: true }).selectOption(luna);
+  await card().getByLabel("Sub 2", { exact: true }).selectOption(luna);
+  const nextSlot = card().getByLabel("Sub 3", { exact: true });
+  if (await nextSlot.count()) assert.equal(await nextSlot.inputValue(), "");
+  await card().getByRole("button", { name: "Run review" }).click();
+  const details = card().locator("details");
+  await details.locator("summary").click();
+  const waitForVotes = async candidate => {
+    await card().locator("[data-refine-result]").getByText(candidate, { exact: true }).waitFor({ timeout: 180000 });
+    await details.getByText(/Sub 1 · gpt-6-luna · High: APPROVE/).waitFor();
+    await details.getByText(/Sub 2 · gpt-6-luna · High: APPROVE/).waitFor();
+  };
+  await waitForVotes(morningCandidate);
+  console.log("ok both Luna slots completed the initial production Refine turn", threadId);
+  const follow = card().getByRole("textbox");
+  await follow.fill('Use "Good morning." exactly as a calmer alternate. Ask both existing reviewers to vote on it.');
+  await card().getByRole("button", { name: "Send follow-up" }).click();
+  await waitForVotes("Good morning.");
+  const evidence = await withCodex(async rpc => {
+    const { thread } = await rpc("thread/read", { threadId, includeTurns: true });
+    const turns = thread.turns.filter(turn => turn.status === "completed");
+    assert.equal(turns.length, 2);
+    const decode = text => JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+    const reviewTurns = [];
+    for (const turn of turns) {
+      const request = turn.items.find(item => item.type === "userMessage").content.find(item => item.type === "text").text;
+      const payload = JSON.parse(request.split("\n").at(-1));
+      assert.doesNotMatch(request, /Chapter rules use one Terra reviewer/);
+      const children = [...new Set(turn.items.filter(item => item.type === "subAgentActivity").map(item => item.agentThreadId))];
+      assert.equal(children.length, 2);
+      const rows = [];
+      for (const id of children) {
+        ids.add(id);
+        const { thread: child } = await rpc("thread/read", { threadId: id, includeTurns: true });
+        const ownTurn = child.turns.find(own => own.rootTurnId === (turn.rootTurnId || turn.id) && own.status === "completed");
+        const reply = decode(ownTurn.items.filter(item => item.type === "agentMessage").at(-1).text);
+        assert.equal(reply.receipt, payload.receipt);
+        assert.equal(reply.vote, "APPROVE");
+        assert.equal(child.model, luna);
+        assert.equal(child.reasoningEffort, "high");
+        rows.push({ slot: reply.slot, threadId: id, turnId: ownTurn.id, model: child.model, effort: child.reasoningEffort });
+      }
+      reviewTurns.push({ turnId: turn.id, receipt: payload.receipt, promptBytes: Buffer.byteLength(request),
+        assigned: payload.customReviewers, rows: rows.sort((a, b) => a.slot - b.slot) });
+    }
+    const [initial, followup] = reviewTurns;
+    assert.deepEqual(initial.rows.map(row => row.slot), [1, 2]);
+    assert.deepEqual(followup.rows.map(row => [row.slot, row.threadId]), initial.rows.map(row => [row.slot, row.threadId]));
+    assert.deepEqual(followup.assigned, initial.rows.map(({ slot, model, threadId }) => ({ slot, model, threadId })));
+    assert.notEqual(initial.receipt, followup.receipt);
+    return { threadId, reviewTurns };
+  });
+  fs.writeFileSync(path.join(desktop, "dist", "refine-step12-live-evidence.json"), JSON.stringify(evidence, null, 2) + "\n");
+  await waitText(original); await waitDisk(original);
+  console.log("PASS live custom dropdowns with separate Luna chats and exact per-slot reuse", JSON.stringify(evidence));
+}
 async function disconnected() {
   // Link first, so the only stdio process we terminate belongs to the review.
   await manage("Link chapter chat");
@@ -581,7 +725,8 @@ async function disconnected() {
 }
 (async () => {
   await launch(); await prepare();
-  if (live) await liveReview();
+  if (liveCustom) await liveCustomReview();
+  else if (live) await liveReview();
   else if (disconnect) await disconnected();
   else await simulated();
 })().catch(async error => {

@@ -88,7 +88,7 @@ function createRefine(chapterChats, services = {}) {
     const controller = new AbortController();
     card.controller = controller;
     activeThreads.add(expectedThread);
-    const previous = card.result;
+    const previous = card.previous;
     card.result = null;
     const currentCard = () => {
       if (controller.signal.aborted || cards.get(id) !== card) throw new Error("Review dismissed.");
@@ -106,7 +106,7 @@ function createRefine(chapterChats, services = {}) {
       let result;
       try {
         result = await review({ ...link, passage, instructions, previous, question: request.question || "",
-          modelOptions: request.modelOptions,
+          modelOptions: request.modelOptions, reviewerSlots: request.reviewerSlots,
           signal: controller.signal, onProgress: message => { if (!controller.signal.aborted) progress({ reviewId: id, message }); } });
       } catch (error) {
         if (!(error instanceof MissingChapterThread) || error.threadId !== expectedThread || request.recoverMissing === false) throw error;
@@ -129,9 +129,10 @@ function createRefine(chapterChats, services = {}) {
       card.rules = JSON.stringify(instructions);
       card.passage = passage;
       card.result = result;
+      card.previous = result;
       card.replacement = replacement;
       return { candidate: replacement, approved: result.approved, summary: result.summary,
-        reviewers: result.reviewers, missing: result.missing,
+        reviewers: result.reviewers, missing: result.missing, mainOnly: result.mainOnly,
         location: { script: passage.context.sourceName, pages: [...new Set(passage.context.entries.map(entry => entry.page))] } };
     } finally {
       card.controller = null;

@@ -102,16 +102,60 @@
       for (const value of option?.efforts || []) effort.add(new Option(effortLabel(value), value));
       effort.value = option?.efforts.includes(wanted) ? wanted : "";
     }
+    const selectedReviewers = item => item.reviewerModels.flatMap((model, index) => model ? [{ slot: index + 1, model }] : []);
+    function reviewerProblem(item) {
+      if (item.ui.reviewerMode.value !== "custom") return "";
+      const slots = selectedReviewers(item);
+      const missing = slots.find(row => !item.catalog?.models.some(option => option.id === row.model));
+      if (missing) return `Sub ${missing.slot} is unavailable. Choose another model or clear the slot.`;
+      const limit = item.catalog?.reviewerLimit;
+      return limit != null && slots.length > limit ? `Codex allows ${limit} custom reviewers with the current settings.` : "";
+    }
+    function renderReviewerRows(item, focusIndex) {
+      const { reviewerMode, reviewerRows } = item.ui;
+      reviewerRows.hidden = reviewerMode.value !== "custom";
+      if (reviewerRows.hidden) return;
+      while (item.reviewerModels.length && !item.reviewerModels.at(-1)) item.reviewerModels.pop();
+      const limit = item.catalog?.reviewerLimit;
+      const count = item.reviewerModels.length + (limit == null || selectedReviewers(item).length < limit ? 1 : 0);
+      const models = item.catalog?.models || [];
+      const fields = [];
+      for (let index = 0; index < count; index++) {
+        const select = host.createElement("select");
+        select.add(new Option("Select subagent", ""));
+        for (const option of models) select.add(new Option(option.name, option.id));
+        const current = item.reviewerModels[index] || "";
+        if (current && !models.some(option => option.id === current)) {
+          select.add(new Option(`Unavailable (${current})`, current));
+        }
+        select.value = current;
+        select.addEventListener("change", () => {
+          item.reviewerModels[index] = select.value;
+          renderReviewerRows(item, index);
+          saveOptions(item);
+          refreshControls(item);
+        });
+        fields.push(modelField(`Sub ${index + 1}`, select));
+      }
+      reviewerRows.replaceChildren(...fields);
+      if (focusIndex !== undefined) reviewerRows.querySelectorAll("select")[Math.min(focusIndex, count - 1)]?.focus();
+    }
     function refreshControls(item) {
-      const { run, send, model, effort, go, stale, accept } = item.ui;
+      const { run, send, model, effort, go, stale, accept, reviewerMode, reviewerRows, reviewerHint } = item.ui;
       const blocked = item.busy || !item.ready || item.textApplied;
       const origin = atOrigin(item);
       const ready = canUsePassage(item);
       const result = item.result;
-      run.disabled = blocked || !origin;
-      send.disabled = blocked || !item.hasRun || !ready;
+      const problem = reviewerProblem(item);
+      run.disabled = blocked || !origin || Boolean(problem);
+      send.disabled = blocked || !item.hasRun || !ready || Boolean(problem);
       model.disabled = blocked || !item.catalog;
       effort.disabled = model.disabled || !selectedModel(item)?.efforts.length;
+      reviewerMode.disabled = blocked;
+      for (const select of reviewerRows.querySelectorAll("select")) select.disabled = blocked;
+      const hint = problem || (reviewerMode.value === "custom" && !selectedReviewers(item).length ? "No independent review" : "");
+      reviewerHint.hidden = !hint;
+      if (reviewerHint.textContent !== hint) reviewerHint.textContent = hint;
       go.disabled = blocked || !result;
       accept.disabled = item.textApplied ? item.busy : blocked || !ready || !result?.approved ||
         typeof result.candidate !== "string" || result.candidate === item.selected;
@@ -124,9 +168,10 @@
       if (stale.textContent !== warning) stale.textContent = warning;
     }
     function saveOptions(item) {
-      preferences = { model: item.ui.model.value, effort: item.ui.effort.value };
+      const main = { model: item.ui.model.value, effort: item.ui.effort.value };
+      preferences = { ...main, reviewerMode: item.ui.reviewerMode.value, reviewerModels: item.reviewerModels };
       try { localStorage.setItem(preferencesKey, JSON.stringify(preferences)); } catch { /* Changes still apply for this panel session. */ }
-      return preferences;
+      return main;
     }
     function connectDrag(header) {
       let drag;
@@ -171,12 +216,27 @@
       const settings = host.createElement("div"); settings.className = "refine-review__settings";
       const model = host.createElement("select"), effort = host.createElement("select");
       model.add(new Option("Codex default", "")); effort.add(new Option("Default", ""));
-      settings.append(modelField("Model", model), modelField("Reasoning effort", effort));
+      settings.append(modelField("Main model", model), modelField("Reasoning effort", effort));
       model.addEventListener("change", () => {
         if (!active) return;
         populateEfforts(active, effort.value); saveOptions(active); refreshControls(active);
       });
       effort.addEventListener("change", () => { if (active) saveOptions(active); });
+      const reviewerMode = host.createElement("select");
+      reviewerMode.add(new Option("Chapter rules", "chapter"));
+      reviewerMode.add(new Option("Custom", "custom"));
+      reviewerMode.value = preferences.reviewerMode === "custom" ? "custom" : "chapter";
+      settings.append(modelField("Reviewers", reviewerMode));
+      const reviewerRows = host.createElement("div"); reviewerRows.className = "refine-review__settings refine-review__reviewers";
+      reviewerRows.hidden = true;
+      const reviewerHint = host.createElement("p"); reviewerHint.className = "refine-review__warning"; reviewerHint.hidden = true;
+      reviewerHint.setAttribute("aria-live", "polite");
+      reviewerMode.addEventListener("change", () => {
+        if (!active) return;
+        renderReviewerRows(active);
+        saveOptions(active);
+        refreshControls(active);
+      });
       const original = host.createElement("p"); original.className = "refine-review__original"; original.textContent = snapshot.selected;
       const result = host.createElement("div"); result.dataset.refineResult = "";
       const details = host.createElement("details"); const summary = host.createElement("summary"); summary.textContent = "Reviewer details"; details.appendChild(summary);
@@ -189,7 +249,7 @@
       const acceptButton = action("Accept", () => accept());
       acceptButton.classList.add("btn--main"); acceptButton.disabled = true;
       controls.append(run, send, go, acceptButton, action("Dismiss", () => close(true)));
-      body.append(settings, status, location, stale, original, result, details, follow, controls);
+      body.append(settings, reviewerRows, reviewerHint, status, location, stale, original, result, details, follow, controls);
       card.append(header, body);
       // Clip editor shortcuts to the editor, including Escape and Space.
       card.addEventListener("keydown", (event) => {
@@ -205,7 +265,8 @@
       host.body.append(card, restore);
       keepCardOnScreen();
       cardSize.observe(card);
-      return { status, location, stale, minimize, result, details, follow, run, send, go, model, effort, accept: acceptButton };
+      return { status, location, stale, minimize, result, details, follow, run, send, go, model, effort, accept: acceptButton,
+        reviewerMode, reviewerRows, reviewerHint };
     }
     async function start(textarea, quick) {
       if (!textarea) return;
@@ -219,7 +280,8 @@
         revision };
       await close(true);
       const ui = renderCard(snapshot);
-      active = { ...snapshot, ui, busy: true, result: null };
+      const reviewerModels = Array.isArray(preferences.reviewerModels) ? preferences.reviewerModels.map(model => typeof model === "string" ? model : "") : [];
+      active = { ...snapshot, ui, busy: true, result: null, reviewerModels };
       refreshControls(active);
       const catalog = loadCatalog().catch(() => null);
       if (desktop.onRefineProgress) active.unsubscribe = desktop.onRefineProgress((event) => {
@@ -248,19 +310,20 @@
         const modelUnavailable = preferences.model && !available?.models.some(option => option.id === preferences.model);
         ui.model.value = modelUnavailable ? "" : preferences.model || "";
         populateEfforts(active, preferences.effort);
+        renderReviewerRows(active);
         const effortUnavailable = preferences.effort && !ui.effort.value;
         active.busy = false;
         active.ready = true;
         refreshControls(active);
         if (modelUnavailable || effortUnavailable) setStatus("A saved Refine option is unavailable. Choose a model and effort, then run the review.", "Ready");
-        else if (quick) await requestReview(null);
+        else if (quick && !reviewerProblem(active)) await requestReview(null);
         else setStatus(available ? "Choose the model and effort for this review." : "Model list unavailable. You can run the review with Codex defaults.", "Ready");
       } catch (error) { if (active?.reviewId === reviewId) { active.busy = false; refreshControls(active); setStatus(refineError(error, "Could not start review."), "Failed"); } }
     }
     async function requestReview(question, recoverMissing = true) {
       const item = active;
       if (!item?.ready || item.busy || item.textApplied) return;
-      if (!atOrigin(item)) return;
+      if (!atOrigin(item) || reviewerProblem(item)) return;
       const snapshot = { text: store.getState().text, revision };
       if (!item.result && normalize(snapshot.text) !== item.text) {
         setStatus("Select the current wording and start a new review.", "Failed");
@@ -274,6 +337,7 @@
         await checkSource(item);
         checkEditor(item, snapshot);
         const response = await desktop.refine("review", { ...passageRequest(item, snapshot.text), modelOptions: saveOptions(item),
+          ...(item.ui.reviewerMode.value === "custom" ? { reviewerSlots: selectedReviewers(item) } : {}),
           recoverMissing, ...(question ? { question } : {}) });
         if (active !== item) return;
         if (response.recoveredLink) {
@@ -297,8 +361,16 @@
         const candidate = host.createElement("p"); candidate.className = "refine-review__candidate"; candidate.textContent = response.candidate || "No wording change suggested."; result.appendChild(candidate);
         const summary = host.createElement("p"); summary.textContent = response.summary || (response.approved ? "Approved under the chapter rules." : "Review is incomplete; follow up or dismiss."); result.appendChild(summary);
         const list = host.createElement("ul");
-        (response.reviewers || []).forEach((reviewer) => { const li = host.createElement("li"); li.textContent = `${reviewer.model}: ${reviewer.vote || "suggestion"}${reviewer.suggestion ? " — " + reviewer.suggestion : ""}${reviewer.reason ? " (" + reviewer.reason + ")" : ""}`; list.appendChild(li); });
+        (response.reviewers || []).forEach((reviewer) => {
+          const li = host.createElement("li");
+          const model = `${reviewer.slot ? `Sub ${reviewer.slot} · ` : ""}${reviewer.model}${reviewer.effort ? ` · ${effortLabel(reviewer.effort)}` : ""}`;
+          li.textContent = `${model}: ${reviewer.vote || "suggestion"}${reviewer.suggestion ? " — " + reviewer.suggestion : ""}${reviewer.reason ? " (" + reviewer.reason + ")" : ""}`;
+          list.appendChild(li);
+        });
         (response.missing || []).forEach((name) => { const li = host.createElement("li"); li.textContent = `${name}: missing`; list.appendChild(li); });
+        if (response.mainOnly) {
+          const label = host.createElement("li"); label.textContent = "No independent review"; list.appendChild(label);
+        }
         item.ui.details.replaceChildren(item.ui.details.querySelector("summary"), list);
         setStatus(response.approved ? "Review complete." : "Review needs a follow-up.", "Ready");
       } catch (error) { if (active === item) setStatus(refineError(error, "Review failed. Run it again or dismiss."), "Failed"); }
@@ -306,7 +378,7 @@
     }
     function submitFollowup() {
       const item = active, question = item?.ui.follow.value.trim();
-      if (!question || item.busy || item.textApplied || !canUsePassage(item)) return;
+      if (!question || item.ui.send.disabled) return;
       item.ui.follow.value = ""; requestReview(question);
     }
     async function checkPassage(item) {
