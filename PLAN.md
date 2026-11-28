@@ -159,6 +159,12 @@ Start with no option selected. **Accept** applies the selected alternative to th
 
   **Build and rollback.** The 37 files in `desktop/dist/regular-3ea72f3-pi-approval/win-unpacked` matched the installed app. Content ID is `dbf772e4e6dd890d` and archive SHA-256 is `512F3A2D23789E3CF107BED78C33C751924C4937EC8B99FFEDA17FF005A7C25B`. The official updater matched the verified 43-file rollback at `desktop/dist/local-backups/20261128-172927952-before-pi-apply/typer-studio`. Installation and live login evidence are saved beside the package.
 
+- [x] **23. Require three wording choices for each line review.** Commit `5ffd13c` asks for Minimal edit, Natural, and Shorter even when the original works. TypeR validates the count and distinct wording, retries once in the same chat for a wrong count or repeated wording, and preserves the previous choices if a focused tweak fails. The initial Page Review still recommends changes only where useful. The 25 focused tests and the controlled Windows package checks passed, including standalone Refine, opening a Page Review entry, Apply and Undo, chapter restoration, startup navigation, PSD color modes, and Prepare CLRD.
+
+  **Live Pi check.** The installed build passed five turns with `openai/gpt-6-luna` through ChatGPT sign-in on a disposable chapter. Standalone, Page Review entry, resumed standalone, and focused tweak each displayed three choices. The chapter reused one chat, and Undo restored the exact TXT bytes. Installation and live evidence are saved beside the package.
+
+  **Build and rollback.** The 37 files in `desktop/dist/regular-3ea72f3-three-options/win-unpacked` matched the regular installation built at `da1ab00`. Content ID is `2a0664c5f6a3d985` and archive SHA-256 is `44537C14339078B72C33102CDD806E47D3D2B847546245C6432395D9B5E9132C`. The official updater matched the verified 43-file rollback at `desktop/dist/local-backups/20261128-175918290-before-three-options/typer-studio`, which passed startup navigation.
+
 ### Pi context measurements
 
 These measurements are from the live Windows package with Luna at low effort on OpenCode Go. Request bytes count the user turn text. Input totals include uncached input, cache reads, and cache writes reported by Pi across the turn's provider calls. Tool bytes count serialized returned content. Latency runs from the editor action to the result.
