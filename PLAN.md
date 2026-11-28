@@ -1,6 +1,6 @@
 # Refine a translation in TypeR Desktop
 
-**Status, 2026-11-28.** The regular Windows installation includes Pi Refine, Codex Refine, and the existing local fixes. Step 20 records the installed build, live ChatGPT verification, and rollback.
+**Status, 2026-11-28.** The regular Windows installation uses Pi for Refine. Step 21 records the retirement of the Codex integration, Pi 1.7 support, live ChatGPT verification, and rollback.
 
 Highlight English in the script editor and click **Refine** beside Bold and Italic. Use the arrow beside **Refine** to choose the Pi provider, model, and reasoning effort. Choices are saved per TypeR profile and used for later one-click reviews. Pi offers standalone wording options and a Page Review draft for multi-line selections. **Start new chat** starts a fresh Pi chapter conversation.
 
@@ -147,7 +147,11 @@ Start with no option selected. **Accept** applies the selected alternative to th
 
   **Installed build and rollback.** Package `desktop/dist/regular-3ea72f3-step20-r2/win-unpacked` has content ID `fe945431506c6b59` and archive SHA-256 `BBE75D0B8C08278AA87F73030E75CE7FA72A8D6A34743F0222A89DB1DA2B04FB`. All 37 packaged files matched the regular installation. Only `TypeR Studio.exe` and `resources/app.asar` required replacement. The official updater file matched the verified 43-file pre-update backup at `desktop/dist/local-backups/20261128-163322081-before-pi-refine-step20/typer-studio`. Installation and live login evidence are in `desktop/dist/regular-3ea72f3-step20-r2/install-evidence.json` and `desktop/dist/regular-3ea72f3-step20-r2/pi-chatgpt-installed-evidence.json`. Reproduce the login test from `desktop` with `node scripts/test-refine-e2e.js "<installed exe>" --pi-chatgpt`.
 
-- [ ] **21. Retire Codex from Refine.** Open the Pi provider and model controls directly. Remove the backend selector, reviewer controls, and Codex desktop integration. Preserve the existing Pi route, chapter bindings, rules roots, and Pi histories. Old Codex preferences are ignored. Verify with a disposable profile containing saved Custom Luna slots, then install and retest with ChatGPT sign-in.
+- [x] **21. Retire Codex from Refine.** Refine opens directly to the Pi provider, model, and effort settings. Removed the backend selector, reviewer controls, and Codex desktop code in `d008bca`. The packaged migration test seeded a saved Codex backend and three Luna slots, then verified that Refine showed the saved Pi route and omitted the old controls. Old settings no longer affect review. The Pi chapter association, rules root, and history survive restart and tab changes.
+
+  **Pi version and live login.** The first installed check found that managed Pi had updated to 1.7.0. Commit `2172be9` added support for 1.7.x alongside 1.6.x. A disposable Pi 1.6.1 session reopened in 1.7.0 with the original ID and wording. Five live turns through the corrected installed executable used `openai/gpt-6-luna` via ChatGPT OAuth at low effort. The scoped chapter reader was the only tool used. The checks passed for standalone Accept, Page Review draft-only Accept, Apply, exact TXT Undo, and reuse of one chat after restart.
+
+  **Regular Windows build.** Fetched upstream `3ea72f3` and built `local/regular-install` at `d9c8ac8`. The 30 focused checks passed. Package and installed checks covered Pi migration, chapter links and restoration, startup page navigation, PSD color modes, Prepare CLRD, and TXT sync. The final package is `desktop/dist/regular-3ea72f3-pi-only-r2/win-unpacked`. Its 37 files matched the install. Content ID is `a02748c70ee69745` and archive SHA-256 is `BA91B2362250BBED731E54C1514AA1BB96B79154110CDF6B823664E8E4D64D59`. The official updater matched the verified 43-file rollback at `desktop/dist/local-backups/20261128-170232667-before-pi-only/typer-studio`, which passed a startup test. Installation hashes and live sign-in evidence are saved beside the final package.
 
 ### Pi context measurements
 
