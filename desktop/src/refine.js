@@ -11,6 +11,7 @@ function createRefine(chapterChats, services = {}) {
   const review = services.review || reviewPassage;
   const record = services.record || recordAcceptance;
   const models = services.models || refineModels;
+  const pi = services.pi;
   const obsolete = () => new Error("The chapter, selection, or review instructions changed. Run Refine again.");
 
   function discard(card) {
@@ -38,6 +39,7 @@ function createRefine(chapterChats, services = {}) {
   }
 
   async function run(action, request, progress = () => {}) {
+    if (action.startsWith("pi-") && pi) return pi.run(action, request, progress);
     if (action === "models") return models();
     const { profile, tab, source, expectedThread, reviewId: id } = request;
     if (typeof id !== "string" || !/^[a-z0-9-]{1,80}$/i.test(id)) throw new Error("Invalid Refine card.");
@@ -139,7 +141,7 @@ function createRefine(chapterChats, services = {}) {
       activeThreads.delete(expectedThread);
     }
   }
-  return { run, close() { for (const card of cards.values()) discard(card); } };
+  return { run, close() { for (const card of cards.values()) discard(card); pi?.close(); } };
 }
 
 module.exports = { createRefine };

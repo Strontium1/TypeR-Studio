@@ -4,28 +4,37 @@ const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const { _electron } = require("playwright-core");
 const { withCodex } = require("../src/codex-chat");
 const desktop = path.resolve(__dirname, "..");
-const liveCustom = process.argv.includes("--live-custom");
+const codexBaseline = process.argv.includes("--codex-baseline");
+const liveCustom = codexBaseline || process.argv.includes("--live-custom");
 const live = liveCustom || process.argv.includes("--live");
 const disconnect = process.argv.includes("--disconnect");
+const chatgptPi = process.argv.includes("--pi-chatgpt");
+const livePi = chatgptPi || process.argv.includes("--pi-live");
+const simulatedPi = process.argv.includes("--pi");
+const pi = livePi || simulatedPi;
 const executable = process.argv.slice(2).find(arg => !arg.startsWith("--"));
 const work = fs.mkdtempSync(path.join(desktop, "dist", "refine-check-"));
 const root = path.join(work, "Manga");
 const chapter = path.join(root, "Sample series", "Chapter 1");
 const file = path.join(chapter, "en.txt");
-const original = 'Page 1\n"": Come on, let us go.\n// It is late.\n(): Fine.\n\nPage 2\n"": Morning!\n';
+const greeting = codexBaseline ? "Greetings of the morning to you!" : "Morning!";
+const original = 'Page 1\n"": Come on, let us go.\n// It is late.\n(): Fine.\n\nPage 2\n"": ' + greeting + '\n';
 const selected = "Come on, let us go.\n// It is late.";
 const first = "Let's go.\n// It's late.";
 const second = "Let's go.\n// It's getting late.";
-const morning = { text: "Morning!", line: 6 };
+const morning = { text: greeting, line: 6 };
 const morningCandidate = "Good morning!";
 const fileBytes = text => Buffer.from("\uFEFF" + text.replace(/\n/g, "\r\n"));
 fs.mkdirSync(path.join(chapter, "raws"), { recursive: true });
 fs.writeFileSync(file, fileBytes(original));
 fs.writeFileSync(path.join(chapter, "jp.txt"), '001.png:\n"": 行こう。\n// もう遅いよ。\n(): うん。\n\n002.png:\n"": おはよう！\n');
 const ruleFile = path.join(root, "AGENTS.md");
+const seriesRule = path.join(path.dirname(chapter), "AGENTS.md");
+const chapterRule = path.join(chapter, "AGENTS.md");
 const ruleMarkers = [randomUUID(), randomUUID()];
 const customRules = marker => [
   "Chapter rules use one Terra reviewer at medium. Use high effort for any Luna reviewer.",
@@ -38,6 +47,15 @@ fs.writeFileSync(ruleFile, liveCustom ? customRules(ruleMarkers[0]) : [
   "The editor and reviewer must both approve the exact replacement before it may be accepted. Report the reviewer by full model ID. Disclose any missing review.",
   "The English style sheet for this fixture renders 行こう。 as \"Let's go.\" and もう遅いよ。 as \"It's late.\". A follow-up may request a more idiomatic alternate for the second section. Keep the original section markers and use straight apostrophes.",
 ].join("\n"));
+if (pi) {
+  fs.writeFileSync(ruleFile, ["TypeR Pi: manual apply allowed", "Include ROOT-LAMP in every reason.",
+    "These synthetic fixtures supply Japanese and artwork. A raw read is optional.",
+    "For a page review, recommend exactly [\"Let's go.\", \"It's late.\"] for the split dialogue and [\"Okay.\"] for the thought Fine. Include a brief reason each.",
+    "For individual split dialogue options, include [\"Let's go.\", \"It's late.\"] as Natural and [\"Let's go!\", \"It's late.\"] as Shorter. Offer a distinct Minimal edit if valid.",
+    "For standalone Fine., return [\"All right.\"] as Minimal edit, [\"Okay.\"] as Natural and [\"Sure.\"] as Shorter. For a tweak, preserve the requested option label and honor the requested wording."].join("\n"));
+  fs.writeFileSync(seriesRule, "Use SERIES-LAMP in every reason instead of the root marker.");
+  fs.writeFileSync(chapterRule, "Use CHAPTER-LAMP in every reason instead of the series marker.");
+}
 // A standalone TypeR launch has no inherited Codex task or tool routing.
 // Drop those host identifiers for this fixture process and its children.
 for (const name of [
@@ -47,6 +65,7 @@ for (const name of [
 ]) delete process.env[name];
 const env = { ...process.env, TYPER_TEST: "1", TYPER_TEST_API: "1", TYPER_NO_UPDATE: "1", TYPER_USER_DATA: path.join(work, "profile") };
 delete env.ELECTRON_RUN_AS_NODE;
+if (chatgptPi) delete env.OPENAI_API_KEY;
 let app, page, panel, threadId;
 const ids = new Set();
 const card = () => page.getByRole("region", { name: "Refine translation", includeHidden: true });
@@ -62,6 +81,7 @@ async function launch() {
     } });
   });
   page = await app.firstWindow();
+  if (pi) page.setDefaultTimeout(25000);
   await page.waitForFunction(() => document.querySelector("dialog.onboard[open]") || window.TypeRApp?.booted, null, { timeout: 60000 });
   if (await page.$("dialog.onboard[open]")) await page.click("dialog.onboard .onboard__skip");
   await page.waitForFunction(() => window.TypeRApp?.booted);
@@ -73,19 +93,69 @@ async function launch() {
   await app.evaluate(({ dialog }) => {
     dialog.showOpenDialog = async () => { throw Error("A linked TXT with a verified path unexpectedly required a folder picker"); };
   });
-  if (!live && !disconnect) {
+  if (!live && !disconnect && !livePi) {
     // Only the provider replies and the no-model audit write are controlled.
     // Load the packaged coordinator and linked chapter store in Electron main.
-    await app.evaluate(({ app, ipcMain }) => {
+    await app.evaluate(({ app, ipcMain }, simulatedPi) => {
       const appPath = app.getAppPath();
       const load = process.getBuiltinModule("module").createRequire(appPath + "/package.json");
       const { createChapterChats } = load("./src/chapter-chats");
       const { createRefine } = load("./src/refine");
+      const { createPiRefine } = load("./src/pi-refine");
+      const { discoverPi } = load("./src/pi-client");
+      const fs = process.getBuiltinModule("fs/promises"), path = process.getBuiltinModule("path");
       const { MissingChapterThread } = load("./src/codex-chat");
       const link = createChapterChats(app.getPath("userData"), () => { throw Error("Unexpected picker"); });
       global.refineChecks = { mode: "", accepted: [], pending: 0, requests: [], attempts: [], rosters: [] };
       const checks = global.refineChecks;
+      let piCounter = 0;
+      if (simulatedPi) global.piFixture = { mode: "", requests: [], records: [], pending: 0 };
+      const pi = simulatedPi ? createPiRefine(link, app.getPath("userData"), async (request, options) => {
+        const state = global.piFixture;
+        if (request.action === "catalog") {
+          if (state.mode === "missing") return discoverPi(path.join(app.getPath("userData"), "missing-pi"));
+          if (state.mode === "incompatible") {
+            const home = path.join(app.getPath("userData"), "incompatible-pi");
+            await fs.mkdir(path.join(home, "install"), { recursive: true });
+            await fs.writeFile(path.join(home, "install", "current-version"), "0.9.0");
+            return discoverPi(home);
+          }
+          return { version: "fixture", models: ["opencode-go", "openrouter"].map(provider => ({ provider,
+            id: provider === "opencode-go" ? "gpt-6-luna" : "openai/gpt-5.4-mini", name: provider, efforts: ["off", "low"], image: true })) };
+        }
+        if (request.action === "record") {
+          if (state.mode === "history-error") throw Error("Fixture history write failed");
+          state.records.push(request.record);
+          return { recorded: true };
+        }
+        state.requests.push(request.prompt);
+        if (state.mode === "provider-error") throw Error("Pi provider could not complete the review (HTTP 429).");
+        if (state.mode === "hold") {
+          state.pending++;
+          try { await new Promise((resolve, reject) => {
+            state.release = resolve;
+            options.signal.addEventListener("abort", () => reject(Error("Pi cancelled")), { once: true });
+          }); } finally { state.pending--; }
+        }
+        const body = JSON.parse(request.prompt.split("\n").at(-1));
+        const evidence = "CHAPTER-LAMP. Matches the Japanese.";
+        const change = (entry, text) => ({ id: entry.id, text, reason: evidence });
+        let answer;
+        if (request.prompt.startsWith('{"changes"')) {
+          answer = { changes: body.entries.filter(entry => entry.id !== "p2:1").map(entry => change(entry,
+            entry.edit.length === 2 ? ["Let's go.", "It's late."] : ["Okay."])) };
+        } else {
+          const wordings = body.entries[0].edit.length === 2 ? [["Come on, let's go.", "It's late."], ["Let's go.", "It's late."], ["Let's go!", "It's late."]] : [["All right."], ["Okay."], ["Sure."]];
+          const labels = ["minimal", "natural", "shorter"];
+          answer = { options: body.reviseOnly ? [{ label: body.reviseOnly, text: ["Very well."], reason: evidence }] :
+            labels.map((label, i) => ({ label, text: wordings[i], reason: evidence })), recommended: body.reviseOnly || "natural" };
+        }
+        const file = request.sessionFile || path.join(request.sessionDir, `fixture-${++piCounter}.jsonl`);
+        await fs.writeFile(file, "test");
+        return { file, sessionId: path.basename(file), route: { provider: request.route.provider, id: request.route.model }, text: JSON.stringify(answer) };
+      }) : undefined;
       const service = createRefine(link, {
+        pi,
         async models() {
           return { defaultModel: "fixture-astra", defaultEffort: "high", models: [
             { id: "fixture-astra", name: "Fixture Astra", defaultEffort: "medium", efforts: ["medium", "high", "xhigh"] },
@@ -127,7 +197,7 @@ async function launch() {
       ipcMain.removeHandler("chapter-refine");
       ipcMain.handle("chapter-refine", (_event, action, request) => service.run(action, request));
       app.on("before-quit", service.close);
-    });
+    }, simulatedPi);
   }
 }
 async function quit() {
@@ -202,6 +272,7 @@ async function approved(candidate) {
     if (await accept().isEnabled() && (await card().locator("[data-refine-result]").innerText()).includes(candidate)) return;
     const status = await card().locator("[role=status]").innerText();
     if (/failed|needs a follow-up|could not|ambiguous|invalid|did not|Error invoking/i.test(status)) break;
+    if (status === "Review complete." && !(await card().locator("[data-refine-result]").innerText()).includes(candidate)) break;
     await page.waitForTimeout(250);
   }
   throw Error("Expected an approved candidate. Card reads " + await card().innerText());
@@ -648,6 +719,8 @@ async function liveCustomReview() {
   await card().getByLabel("Sub 2", { exact: true }).selectOption(luna);
   const nextSlot = card().getByLabel("Sub 3", { exact: true });
   if (await nextSlot.count()) assert.equal(await nextSlot.inputValue(), "");
+  const durations = [];
+  let started = Date.now();
   await card().getByRole("button", { name: "Run review" }).click();
   const details = card().locator("details");
   await details.locator("summary").click();
@@ -658,14 +731,17 @@ async function liveCustomReview() {
   };
   await waitForVotes(morningCandidate);
   await card().locator("[data-refine-result]").getByText(ruleMarkers[0], { exact: false }).waitFor();
+  durations.push(Date.now() - started);
   console.log("ok both Luna slots completed the initial production Refine turn", threadId);
   fs.writeFileSync(ruleFile, customRules(ruleMarkers[1]));
   const follow = card().getByRole("textbox");
   await follow.fill('Use "Good morning." exactly as a calmer alternate. Ask both existing reviewers to vote on it.');
+  started = Date.now();
   await card().getByRole("button", { name: "Send follow-up" }).click();
   const replacement = "Good morning.";
   await waitForVotes(replacement);
   await card().locator("[data-refine-result]").getByText(ruleMarkers[1], { exact: false }).waitFor();
+  durations.push(Date.now() - started);
   await accept().click();
   await card().waitFor({ state: "detached", timeout: 60000 });
   await waitText(original.replace(morning.text, replacement));
@@ -677,6 +753,19 @@ async function liveCustomReview() {
     const turns = thread.turns.filter(turn => turn.status === "completed");
     assert.equal(turns.length, 2);
     const decode = text => JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+    function recordedTokens(file, id) {
+      const events = fs.readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(row => row.type === "event_msg");
+      let before, latest = {}, counting = false;
+      for (const { payload } of events) {
+        if (payload.type === "task_started" && payload.turn_id === id) {
+          before = latest;
+          counting = true;
+        }
+        if (payload.type === "token_count" && payload.info?.total_token_usage) latest = payload.info.total_token_usage;
+        if (payload.type === "task_complete" && payload.turn_id === id) break;
+      }
+      return counting && latest !== before ? Object.fromEntries(Object.entries(latest).map(([name, value]) => [name, value - (before[name] || 0)])) : null;
+    }
     const reviewTurns = [];
     for (const [index, turn] of turns.entries()) {
       const request = turn.items.find(item => item.type === "userMessage").content.find(item => item.type === "text").text;
@@ -697,10 +786,12 @@ async function liveCustomReview() {
         assert.equal(reply.candidate, result.candidate);
         assert.equal(child.model, luna);
         assert.equal(child.reasoningEffort, "high");
-        rows.push({ slot: reply.slot, threadId: id, turnId: ownTurn.id, model: child.model, effort: child.reasoningEffort });
+        rows.push({ slot: reply.slot, threadId: id, turnId: ownTurn.id, model: child.model, effort: child.reasoningEffort,
+          ...(codexBaseline ? { usage: recordedTokens(child.path, ownTurn.id) } : {}) });
       }
       reviewTurns.push({ turnId: turn.id, receipt: payload.receipt, promptBytes: Buffer.byteLength(request),
-        assigned: payload.customReviewers, rows: rows.sort((a, b) => a.slot - b.slot) });
+        assigned: payload.customReviewers, rows: rows.sort((a, b) => a.slot - b.slot),
+        ...(codexBaseline ? { latencyMs: durations[index], usage: recordedTokens(thread.path, turn.id) } : {}) });
     }
     const [initial, followup] = reviewTurns;
     assert.deepEqual(initial.rows.map(row => row.slot), [1, 2]);
@@ -718,7 +809,8 @@ async function liveCustomReview() {
     return { threadId, reviewTurns, accepted: { before: accepted.before, after: accepted.after, tally: accepted.tally },
       actualRulesRead: true, undoRestoredFile: true };
   });
-  fs.writeFileSync(path.join(desktop, "dist", "refine-step12-live-evidence.json"), JSON.stringify(evidence, null, 2) + "\n");
+  const name = codexBaseline ? "pi-codex-baseline-evidence.json" : "refine-step12-live-evidence.json";
+  fs.writeFileSync(path.join(desktop, "dist", name), JSON.stringify(evidence, null, 2) + "\n");
   await waitText(original); await waitDisk(original);
   console.log("PASS live custom rules refresh, two reused Luna chats, Accept and exact TXT Undo", JSON.stringify(evidence));
 }
@@ -746,10 +838,280 @@ async function disconnected() {
   assert.ok(await accept().isDisabled()); await waitText(original); await waitDisk(original);
   console.log("PASS real Codex process disconnect, no accepted edit");
 }
+async function piRegression() {
+  let host = card();
+  const status = () => host.locator("[data-refine-status]");
+  const button = (name, area = host) => area.getByRole("button", { name, exact: true });
+  const pageReview = () => host.getByRole("region", { name: "Page Review" });
+  const lineCard = () => host.locator(".pi-refine__line");
+  const radio = text => lineCard().getByRole("radio", { name: text });
+  const route = { provider: chatgptPi ? "openai" : "opencode-go", model: "gpt-6-luna", effort: "low" };
+  const routeSelect = async (provider = route.provider, model = route.model) => {
+    await host.getByLabel("Provider", { exact: true }).selectOption(provider);
+    await host.getByLabel("Pi model", { exact: true }).selectOption(model);
+    await host.getByLabel("Pi reasoning effort", { exact: true }).selectOption("low");
+  };
+  const waitReady = async (locator) => {
+    try { await locator.waitFor({ timeout: livePi ? 130000 : 15000 }); }
+    catch (error) { throw Error(`${error.message}\nRefine says: ${await status().innerText()}`); }
+  };
+  const activePiState = () => {
+    const dir = path.join(env.TYPER_USER_DATA, "pi-refine");
+    const key = fs.readdirSync(dir)[0];
+    const state = JSON.parse(fs.readFileSync(path.join(dir, key, "active.json"), "utf8"));
+    return { id: state.id, provider: state.provider, file: state.file && path.join(dir, key, state.file) };
+  };
+  const turnList = file => {
+    const entries = fs.readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+    const turns = [];
+    for (const entry of entries) {
+      if (entry.type !== "message") continue;
+      const { role, content, usage, provider, model, stopReason } = entry.message;
+      if (role === "user") turns.push({ requestBytes: Buffer.byteLength(typeof content === "string" ? content : content.map(part => part.text || "").join("")), calls: [], tools: [] });
+      if (role === "assistant") turns.at(-1)?.calls.push({ provider, model, usage, stopReason });
+      if (role === "toolResult") turns.at(-1)?.tools.push({ name: entry.message.toolName, bytes: Buffer.byteLength(JSON.stringify(content)), details: entry.message.details });
+    }
+    return { turns, entries };
+  };
+  const timing = {};
+  const timed = async (name, start, complete) => {
+    const started = Date.now();
+    await start(); await waitReady(complete());
+    timing[name] = Date.now() - started;
+  };
+  await manage("Enable two-way sync");
+  await choose({ text: "(): Fine.", line: 3, configure: true });
+  await host.getByLabel("Backend", { exact: true }).selectOption("pi");
+  await waitReady(status().filter({ hasText: /Choose an available Pi/ }));
+  console.log("Pi backend available in Refine options.");
+  assert(await host.getByLabel("Reviewers", { exact: true }).isHidden());
+  await routeSelect();
+  await timed("single", () => button("Run review").click(), lineCard);
+  const first = activePiState();
+  assert.equal(first.provider, route.provider);
+  assert.equal(await lineCard().getByRole("radio").count(), 3);
+  assert(await button("Accept", lineCard()).isDisabled());
+  assert.match(await lineCard().innerText(), /CHAPTER-LAMP/);
+  await radio(/Natural/).check();
+  await button("Accept", lineCard()).click();
+  await waitText(original.replace("Fine.", "Okay.")); await waitDisk(original.replace("Fine.", "Okay."));
+  await host.waitFor({ state: "detached" });
+  await undo(); await waitDisk(original);
+  console.log("Pi standalone Accept and Undo passed.");
+
+  const pageSelection = `${selected}\n(): Fine.`;
+  await choose({ text: pageSelection, configure: true });
+  await timed("page", () => button("Run review").click(), pageReview);
+  assert.equal(activePiState().id, first.id);
+  assert.equal(await pageReview().locator(".pi-refine__marker[data-state=proposed]").count(), 2);
+  assert.equal(await pageReview().locator(".pi-refine__row").count(), 2);
+  assert.match(await pageReview().innerText(), /Let's go\.\n\/\/ It's late\./);
+  assert.equal(await button("Apply", pageReview()).isVisible(), true);
+  const arrow = button("Refine page 1 entry 1", pageReview());
+  await timed("entry", () => arrow.press("Enter"), lineCard);
+  assert.match(await lineCard().innerText(), /Page recommendation/);
+  await radio(/Shorter/).check();
+  await button("Accept", lineCard()).click();
+  assert(await arrow.evaluate(el => el === el.ownerDocument.activeElement));
+  assert.equal(await pageReview().locator(".pi-refine__marker[data-state=accepted]").count(), 1);
+  await waitText(original); await waitDisk(original);
+  await button("Undo draft edit", pageReview()).click();
+  assert.equal(await pageReview().locator(".pi-refine__marker[data-state=proposed]").count(), 2);
+  await arrow.click();
+  await radio(/Shorter/).check();
+  await button("Dismiss", lineCard()).click();
+  assert.equal(await pageReview().locator(".pi-refine__marker[data-state=proposed]").count(), 2);
+  await arrow.click();
+  await radio(/Shorter/).check();
+  await button("Accept", lineCard()).click();
+  const applied = original.replace(selected, "Let's go!\n// It's late.").replace("Fine.", "Okay.");
+  if (simulatedPi) await app.evaluate(() => { global.piFixture.mode = "history-error"; });
+  await button("Apply", pageReview()).click();
+  await waitText(applied); await waitDisk(applied);
+  if (simulatedPi) {
+    await waitReady(button("Retry chapter log", pageReview()));
+    await app.evaluate(() => { global.piFixture.mode = ""; });
+    await button("Retry chapter log", pageReview()).click();
+    await waitText(applied);
+    assert.equal(await app.evaluate(() => global.piFixture.records.at(-1).changes.length), 2);
+  }
+  await waitReady(button("Undo apply", pageReview()));
+  await button("Undo apply", pageReview()).click();
+  await waitText(original); await waitDisk(original);
+  assert.equal(await pageReview().locator(".pi-refine__marker[data-state=accepted]").count(), 1);
+  console.log("Pi Page Review draft, Apply and Undo passed.");
+  await button("Dismiss", host.locator(".pi-refine__session")).click();
+
+  if (livePi) {
+    await quit(); await launch(); await waitText(original);
+    host = card();
+    assert.equal(activePiState().id, first.id);
+    await choose({ text: "(): Fine.", line: 3, configure: true });
+    await timed("restarted", () => button("Run review").click(), lineCard);
+    assert.equal(activePiState().id, first.id);
+    await radio(/Minimal edit/).check();
+    await lineCard().getByText("Ask for a tweak", { exact: true }).click();
+    const ask = lineCard().getByRole("textbox", { name: "Tweak request" });
+    await ask.fill("Revise the selected option to exactly Very well.");
+    await timed("followup", () => button("Send tweak", lineCard()).click(), () => radio(/Very well\./));
+    assert.equal(await lineCard().getByRole("radio").count(), 3);
+    assert.equal(activePiState().id, first.id);
+    if (chatgptPi) {
+      const { turns, entries } = turnList(first.file);
+      assert.equal(turns.length, 5);
+      assert(turns.every(turn => turn.calls.length && turn.calls.every(call => call.provider === route.provider && call.model === route.model)));
+      const applied = entries.filter(entry => entry.type === "custom" && entry.customType === "typer-accepted");
+      assert.deepEqual(applied.map(entry => entry.data.changes.length), [1, 2]);
+      fs.writeFileSync(path.join(desktop, "dist", "pi-chatgpt-installed-evidence.json"), JSON.stringify({
+        executable, auth: "Pi OAuth subscription", route, timing, sessionId: first.id,
+        turns, recorded: applied.map(entry => entry.data.changes), undoRestoredFile: true,
+      }, null, 2) + "\n");
+      console.log("PASS live Pi with ChatGPT OAuth, one GPT-6 Luna, chapter chat reuse, standalone and page Accept/Apply, exact TXT Undo");
+      return;
+    }
+    fs.writeFileSync(chapterRule, "TypeR Pi: suggestions only\nInclude RENEWED-LAMP instead of any earlier marker in every reason.");
+    await timed("changedRule", () => button("Review again").click(), () => lineCard().getByText(/RENEWED-LAMP/));
+    await radio(/Natural/).check();
+    assert(await button("Accept", lineCard()).isDisabled());
+    assert.equal(activePiState().id, first.id);
+    fs.unlinkSync(chapterRule);
+    await timed("removedRule", () => button("Review again").click(), () => lineCard().getByText(/SERIES-LAMP/));
+    await radio(/Natural/).check();
+    assert(await button("Accept", lineCard()).isEnabled());
+    assert.equal(activePiState().id, first.id);
+    await routeSelect("openrouter", "openai/gpt-5.4-mini");
+    await timed("newProvider", () => button("Review again").click(), () => status().filter({ hasText: /^openrouter/ }));
+    const second = activePiState();
+    assert.notEqual(second.id, first.id);
+    assert.equal(second.provider, "openrouter");
+    await button("Start new chat").click();
+    await waitReady(status().filter({ hasText: /fresh Pi chat/ }));
+    assert.equal(activePiState().id, undefined);
+    await timed("newChat", () => button("Run review").click(), lineCard);
+    const third = activePiState();
+    assert.notEqual(third.id, second.id);
+    const firstHistory = turnList(first.file);
+    assert(firstHistory.entries.some(entry => entry.type === "context_edit"));
+    const recordings = firstHistory.entries.filter(entry => entry.type === "custom" && entry.customType === "typer-accepted");
+    assert.deepEqual(recordings.map(entry => entry.data.changes.length), [1, 2]);
+    const evidence = { timing, first: first.id, second: second.id, third: third.id, recorded: recordings.map(entry => entry.data.changes),
+      turns: firstHistory.turns, secondTurns: turnList(second.file).turns, thirdTurns: turnList(third.file).turns };
+    fs.writeFileSync(path.join(desktop, "dist", "pi-package-live-evidence.json"), JSON.stringify(evidence, null, 2) + "\n");
+  }
+  if (simulatedPi) {
+    const dismiss = () => button("Dismiss", host.locator(".pi-refine__session")).click();
+    const setMode = mode => app.evaluate((_, mode) => { global.piFixture.mode = mode; }, mode);
+    const startPage = async () => {
+      await choose({ text: pageSelection, configure: true });
+      await button("Run review").click();
+      await waitReady(pageReview());
+    };
+    const warning = () => host.locator(".refine-review__warning:visible");
+    await manage("Disable two-way sync");
+    await startPage();
+    await button("Apply", pageReview()).click();
+    const readOnly = original.replace(selected, "Let's go.\n// It's late.").replace("Fine.", "Okay.");
+    await waitText(readOnly); await waitDisk(original);
+    await button("Undo apply", pageReview()).click();
+    await waitText(original); await waitDisk(original);
+    await dismiss();
+
+    await manage("Enable two-way sync");
+    await startPage();
+    const unrelated = original.replace("Morning!", "Good morning, everyone!");
+    await panel.evaluate(text => window.testStore.dispatch({ type: "setText", text }), unrelated);
+    await waitDisk(unrelated);
+    const originTab = await panel.evaluate(() => {
+      const store = window.testStore;
+      const id = store.getState().currentTabId;
+      store.dispatch({ type: "addTab" });
+      return id;
+    });
+    assert(await button("Apply", pageReview()).isDisabled());
+    await button("Go to selection").click();
+    assert.equal(await panel.evaluate(() => window.testStore.getState().currentTabId), originTab);
+    await panel.waitForFunction(expected => {
+      const editor = document.querySelector("textarea.text-area");
+      return editor?.value.slice(editor.selectionStart, editor.selectionEnd) === expected;
+    }, pageSelection);
+    await button("Apply", pageReview()).click();
+    await waitDisk(readOnly.replace("Morning!", "Good morning, everyone!"));
+    await button("Undo apply", pageReview()).click();
+    await waitText(unrelated); await waitDisk(unrelated);
+    await dismiss();
+    await panel.evaluate(text => window.testStore.dispatch({ type: "setText", text }), original);
+    await waitDisk(original);
+
+    await startPage();
+    const raw = path.join(chapter, "raws", "001.png");
+    fs.appendFileSync(raw, "Disposal-only source change");
+    await button("Apply", pageReview()).click();
+    await waitReady(warning().filter({ hasText: /changed/ }));
+    assert(await button("Apply", pageReview()).isDisabled());
+    await waitText(original); await waitDisk(original);
+    await dismiss();
+
+    await startPage();
+    const local = original.replace("Morning!", "Changed in TypeR.");
+    const external = original.replace("Morning!", "Changed outside TypeR.");
+    await panel.evaluate(text => window.testStore.dispatch({ type: "setText", text }), local);
+    fs.writeFileSync(file, fileBytes(external));
+    await panel.getByText("TXT paused", { exact: true }).waitFor();
+    await button("Apply", pageReview()).click();
+    await waitReady(warning().filter({ hasText: /Resolve the linked TXT change/ }));
+    await waitText(local); await waitDisk(external);
+    await dismiss();
+    fs.writeFileSync(file, fileBytes(original));
+    await manage("Reload from file"); await waitText(original); await waitDisk(original);
+
+    for (const mode of ["missing", "incompatible"]) {
+      await setMode(mode);
+      await choose({ text: pageSelection, configure: true });
+      await waitReady(status().filter({ hasText: /Pi 1\.6\.x is required/ }));
+      assert(await button("Run review").isDisabled());
+      await dismiss();
+    }
+    await setMode("");
+    await choose({ text: pageSelection, configure: true });
+    await setMode("provider-error");
+    await button("Run review").click();
+    await waitReady(status().filter({ hasText: /HTTP 429/ }));
+    await waitText(original); await waitDisk(original);
+    await setMode("hold");
+    await button("Run review").click();
+    for (let i = 0; i < 20 && !(await app.evaluate(() => global.piFixture.pending)); i++) await page.waitForTimeout(50);
+    assert.equal(await app.evaluate(() => global.piFixture.pending), 1);
+    await button("Minimize").click();
+    const newTab = await panel.evaluate(() => {
+      window.testStore.dispatch({ type: "addTab", name: "Other script" });
+      return String(window.testStore.getState().currentTabId);
+    });
+    assert(newTab);
+    await page.getByRole("button", { name: /^Refine · / }).click();
+    await dismiss();
+    for (let i = 0; i < 20 && await app.evaluate(() => global.piFixture.pending); i++) await page.waitForTimeout(50);
+    assert.equal(await app.evaluate(() => global.piFixture.pending), 0);
+    await waitDisk(original);
+  }
+  console.log(`PASS ${livePi ? "live" : "controlled"} Pi Refine, draft-only Accept, atomic Apply and one Undo with original BOM/CRLF bytes`);
+}
+async function verifyChatGPTLogin() {
+  const { discoverPi } = require("../src/pi-client");
+  const install = await discoverPi();
+  const { ModelRuntime } = await import(pathToFileURL(install.sdk));
+  const runtime = await ModelRuntime.create({ authPath: path.join(install.config, "auth.json"),
+    modelsPath: path.join(install.config, "models.json"), modelsStorePath: path.join(install.config, "models-store.json") });
+  try {
+    assert(runtime.isUsingOAuth("openai") && runtime.isUsingSubscription("openai"), "Sign in to OpenAI in Pi with a ChatGPT account before this test.");
+  } finally { await runtime.settleCredentialWrites(); }
+}
+
 (async () => {
+  if (chatgptPi) await verifyChatGPTLogin();
   await launch(); await prepare();
   if (liveCustom) await liveCustomReview();
   else if (live) await liveReview();
+  else if (pi) await piRegression();
   else if (disconnect) await disconnected();
   else await simulated();
 })().catch(async error => {
@@ -757,7 +1119,8 @@ async function disconnected() {
   process.exitCode = 1;
 }).finally(async () => {
   await quit();
-  if (fs.existsSync(path.join(env.TYPER_USER_DATA, "chapter-chats.json"))) await chatId();
+  if (fs.existsSync(path.join(env.TYPER_USER_DATA, "chapter-chats.json")) &&
+      Object.keys(JSON.parse(fs.readFileSync(path.join(env.TYPER_USER_DATA, "chapter-chats.json"), "utf8")).chapters).length) await chatId();
   if (ids.size) await withCodex(async rpc => {
     const { thread } = await rpc("thread/read", { threadId, includeTurns: true }).catch(() => ({}));
     for (const turn of thread?.turns || []) for (const item of turn.items || []) {

@@ -3,6 +3,8 @@
 window.TypeRChapterChat = async function (dialog, profile, tab, getSource) {
   const desktop = window.parent.TypeRDesktop;
   if (!desktop?.chapterChat) return;
+  let pi = false;
+  try { pi = JSON.parse(localStorage.getItem(`typer.refine.model.${profile}`))?.backend === "pi"; } catch { /* Use Codex defaults. */ }
   const section = document.createElement("section");
   const title = document.createElement("strong");
   title.textContent = "Chapter chat";
@@ -13,7 +15,7 @@ window.TypeRChapterChat = async function (dialog, profile, tab, getSource) {
   section.style.cssText = "border-top:1px solid #777;margin-top:10px;padding-top:10px";
   section.append(title, status, actions);
   dialog.appendChild(section);
-  let link, source;
+  let link, source, piSession;
   function button(label, action, hint) {
     const button = document.createElement("button");
     button.type = "button";
@@ -25,13 +27,15 @@ window.TypeRChapterChat = async function (dialog, profile, tab, getSource) {
   }
   function render(error) {
     if (!dialog.isConnected) return;
-    section.dataset.threadId = link?.threadId || "";
+    section.dataset.threadId = (pi ? piSession?.id : link?.threadId) || "";
+    const chat = pi ? piSession?.id : link?.threadId;
     status.textContent = error || (link
-      ? link.directory + " · Rules: " + (link.root || link.directory) + " · Chat " + link.threadId.slice(-8)
-      : "Link this script tab to its chapter to keep a Codex conversation.");
+      ? link.directory + " · Rules: " + (link.root || link.directory) + " · " +
+        (chat ? (pi ? "Pi chat " : "Chat ") + chat.slice(-8) : pi ? "Fresh Pi chat" : "Fresh Codex chat")
+      : "Link this script tab to its chapter to keep a review conversation.");
     actions.replaceChildren();
     if (link) {
-      button("Start new chat", "new", "Start fresh for all tabs linked to this chapter. The previous chat stays in Codex.");
+      button("Start new chat", "new", "Start fresh for all tabs linked to this chapter in the selected backend.");
       button("Change chapter folder…", "choose");
       button("Choose instructions root…", "root", "Choose the upper folder whose AGENTS.md rules apply to this chapter.");
     } else {
@@ -45,7 +49,12 @@ window.TypeRChapterChat = async function (dialog, profile, tab, getSource) {
       const scriptPath = action === "link" && source?.handle && window.parent.TypeRApp?.whereIs
         ? await window.parent.TypeRApp.whereIs(source.handle, true).catch(() => null) : null;
       const request = { profile, tab: String(tab), source: source?.linkId || source?.handle?.name || "", expectedThread: link?.threadId || null };
-      link = await desktop.chapterChat(action, request, scriptPath);
+      if (pi && action === "new") await desktop.refine("pi-new", request);
+      else {
+        const bindingAction = pi && action === "link" ? "bind" : pi && action === "choose" ? "bind-folder" : action;
+        link = await desktop.chapterChat(bindingAction, request, scriptPath);
+      }
+      if (pi && link) piSession = await desktop.refine("pi-status", request);
       render();
     } catch (error) { render(error.message); }
   }

@@ -45,14 +45,14 @@ function createChapterChats(userData, chooseFolder) {
       }
       state.roots ||= {};
       state.roots[chapterKey(directory)] = root;
-    } else if (action === "link" || action === "choose") {
+    } else if (["link", "choose", "bind", "bind-folder"].includes(action)) {
       // The main process verified this TXT handle's path during a permission check.
       // Pasted scripts and unresolved handles use the directory picker.
-      const chosen = action === "link" && scriptPath && path.extname(scriptPath).toLowerCase() === ".txt"
+      const chosen = ["link", "bind"].includes(action) && scriptPath && path.extname(scriptPath).toLowerCase() === ".txt"
         ? path.dirname(scriptPath) : await chooseFolder();
       if (!chosen) return status();
       directory = chosen;
-    } else if (action !== "new" || !directory) {
+    } else if (!["new", "ensure"].includes(action) || !directory) {
       throw new Error("Link this tab to a chapter first.");
     }
     if (action !== "root") {
@@ -60,9 +60,8 @@ function createChapterChats(userData, chooseFolder) {
       if (!(await fs.stat(directory)).isDirectory()) throw new Error("Choose a chapter folder.");
       const key = chapterKey(directory);
       const previous = state.chapters[key];
-      const threadId = await chapterThread(directory, action === "new" ? null : previous);
       state.tabs[tabKey] = { directory, source };
-      state.chapters[key] = threadId;
+      if (!["bind", "bind-folder"].includes(action)) state.chapters[key] = await chapterThread(directory, action === "new" ? null : previous);
     }
     await fs.writeFile(stateFile + ".tmp", JSON.stringify(state), { mode: 0o600 });
     await fs.rename(stateFile + ".tmp", stateFile);
