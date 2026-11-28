@@ -65,20 +65,54 @@ test("split sections, partial ranges, notes and multiple pages stay aligned", as
   assert.throws(() => pageReply("prefix {\"changes\":[]}", entries, passage), /requested review data/);
 });
 
-test("line alternatives filter duplicates and unchanged wording, and a focused reply retains the target label", async t => {
+test("line replies require three distinct alternatives, and a focused reply retains the target label", async t => {
   const fx = await fixture(t);
   const passage = await mapPassage({ directory: fx.directory, ...fx.request("(): All right.") });
   const [entry] = reviewEntries(passage);
   assert.equal(display(entry), "(): All right.");
-  const reply = lineReply(JSON.stringify({ options: [line("minimal", ["Okay."]), line("natural", ["Okay."]), line("shorter", ["All right."])], recommended: "natural" }), entry, passage);
-  assert.equal(reply.options.size, 1);
-  assert.equal(reply.recommended, "minimal");
+  const distinct = [line("minimal", ["Very well."]), line("natural", ["Okay."]), line("shorter", ["Sure."])];
+  const parse = (options, recommended = "natural", focus, otherWordings) => lineReply(JSON.stringify({ options, recommended }), entry, passage, focus, otherWordings);
+  const reply = parse(distinct);
+  assert.deepEqual([...reply.options.keys()], ["minimal", "natural", "shorter"]);
+  assert.equal(reply.recommended, "natural");
+  for (const options of [[], distinct.slice(0, 1), distinct.slice(0, 2),
+    [distinct[0], distinct[1], line("shorter", ["Okay."])],
+    [distinct[0], distinct[1], line("shorter", ["All right."])],
+    [distinct[0], distinct[1], line("Natural", ["Sure."])]]) {
+    assert.throws(() => parse(options), /three distinct/);
+  }
   const titleCase = lineReply(JSON.stringify({ options: [line("Minimal edit", ["Okay."])], recommended: "Minimal" }), entry, passage, "minimal");
   assert.equal(titleCase.options.get("minimal").label, "minimal");
   assert.equal(titleCase.recommended, "minimal");
-  assert.throws(() => lineReply(JSON.stringify({ options: [line("Natural", ["Okay."]), line("natural", ["Fine."])], recommended: "natural" }), entry, passage), /invalid option label/);
-  assert.throws(() => lineReply(JSON.stringify({ options: [line("natural", ['"": Okay.'])], recommended: "natural" }), entry, passage), /invalid wording/);
-  assert.throws(() => lineReply(JSON.stringify({ options: [line("shorter", ["Fine."])], recommended: "shorter" }), entry, passage, "natural"), /invalid option label/);
+  assert.throws(() => parse([line("natural", ['"": Okay.'])], "natural", "natural"), /invalid wording/);
+  assert.throws(() => parse([line("shorter", ["Fine."])], "shorter", "natural"), /invalid option label/);
+  assert.throws(() => parse([line("natural", ["Sure."])], "natural", "natural", [["Sure."]]), /distinct wording for the selected option/);
+});
+
+test("a line review retries once in the same chat and leaves prior options intact after a failed tweak", async t => {
+  const fx = await fixture(t);
+  const { execute, calls, replies } = transport();
+  const service = createPiRefine(async () => ({ directory: fx.directory, root: fx.root }), path.join(fx.temp, "profile"), execute);
+  const request = fx.request("Morning!");
+  const three = { options: [line("minimal", ["Good morning!"]), line("natural", ["Morning there!"]), line("shorter", ["Mornin'!"])], recommended: "minimal" };
+  replies.push({ options: [], recommended: null }, three);
+  const result = await service.run("pi-review", request);
+  assert.equal(result.line.options.length, 3);
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].prompt, /exactly three distinct alternatives.*even if the original already works/);
+  assert.match(calls[1].prompt, /Retry the last request/);
+  assert.equal(path.basename(calls[1].sessionFile), result.sessionId);
+  const tweak = { ...request, entry: result.line.entry, focus: "natural", question: "Make it warmer." };
+  const duplicate = { options: [line("natural", ["Good morning!"])], recommended: "natural" };
+  replies.push(duplicate, duplicate);
+  await assert.rejects(service.run("pi-line", tweak), /distinct wording for the selected option/);
+  assert.equal(calls.length, 4);
+  assert.deepEqual(JSON.parse(calls[2].prompt.split("\n").at(-1)).otherWordings, [["Good morning!"], ["Mornin'!"]]);
+  const token = result.line.options[1].token;
+  assert.equal((await service.run("pi-validate", { ...request, selection: [token] })).candidate, "Morning there!");
+  replies.push({ options: [line("natural", ["A very good morning!"])], recommended: "natural" });
+  const refined = await service.run("pi-line", tweak);
+  assert.deepEqual(refined.line.options.map(({ text }) => text), ['"": Good morning!', '"": A very good morning!', '"": Mornin\'!']);
 });
 
 test("page and line calls resume one session, apply exact scoped proposals, and record one batch", async t => {
@@ -98,10 +132,11 @@ test("page and line calls resume one session, apply exact scoped proposals, and 
   assert.equal(page.rows[0].recommendation.text, '"": Let\'s go.\n// It\'s late.');
   assert.equal(calls[0].sessionFile, null);
   assert(!calls[0].prompt.includes("ROOT ONE"));
-  replies.push({ options: [line("shorter", ["Let's go.", "It's getting late."])], recommended: "shorter" });
+  replies.push({ options: [line("minimal", ["Let's go.", "It is late."]), line("natural", ["We should go.", "It's late."]),
+    line("shorter", ["Let's go.", "It's getting late."])], recommended: "shorter" });
   const result = await service.run("pi-line", { ...request, entry: "p1:1", selection: page.rows.map(item => item.recommendation.token) });
   assert.equal(result.sessionId, page.sessionId);
-  assert.equal(result.line.options.length, 2);
+  assert.equal(result.line.options.length, 3);
   assert(result.line.options.some(option => option.text === page.rows[0].recommendation.text));
   const altered = text.replace("See you.", "See you later!");
   const selection = [result.line.options.find(item => item.label === "shorter").token, page.rows[1].recommendation.token];
@@ -119,13 +154,14 @@ test("page and line calls resume one session, apply exact scoped proposals, and 
   service.close();
   service = create();
   const single = fx.request("Morning!", "two");
-  replies.push({ options: [line("natural", ["Good morning!"])], recommended: "natural" });
+  const morning = { options: [line("minimal", ["Good morning!"]), line("natural", ["Morning there!"]), line("shorter", ["Mornin'!"])], recommended: "natural" };
+  replies.push(morning);
   const restricted = await service.run("pi-review", single);
   assert.equal(restricted.applyAllowed, false);
   assert.equal(restricted.sessionId, page.sessionId);
   await assert.rejects(service.run("pi-validate", { ...single, selection: [restricted.line.options[0].token] }), /rules changed/);
   await fs.unlink(local);
-  replies.push({ options: [line("natural", ["Good morning."])], recommended: "natural" });
+  replies.push(morning);
   const switched = await service.run("pi-review", { ...single, route: { ...route, provider: "second" } });
   assert.equal(switched.applyAllowed, true);
   assert.notEqual(switched.sessionId, page.sessionId);

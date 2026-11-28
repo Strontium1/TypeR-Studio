@@ -3,7 +3,7 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { runPi } = require("./pi-client");
 const { mapPassage, remapPassage, validateReplacement } = require("./refine-passage");
-const { SYSTEM, display, lineReply, makeReplacement, original, pageReply, reviewEntries, reviewPrompt, same, scopedSources, hash } = require("./pi-review");
+const { SYSTEM, IncompleteLineOptions, display, lineReply, makeReplacement, pageReply, reviewEntries, reviewPrompt, sameWording, scopedSources, hash } = require("./pi-review");
 
 function createPiRefine(chapterChats, userData, execute = runPi) {
   const cards = new Map();
@@ -81,15 +81,14 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
   function lines(card, entry, reply, focus) {
     const previous = card.lines.get(entry.id);
     const initial = card.initial.get(entry.id);
-    const options = focus ? new Map(previous.options) : new Map();
-    if (focus) options.delete(focus);
-    for (const [label, option] of reply.options) {
-      if (![...options.values()].some(other => same(other.text, option.text))) options.set(label, option);
-    }
+    const options = focus ? new Map([...previous.options, ...reply.options]) : reply.options;
     let recommended = focus ? (previous.recommended === focus ? reply.recommended : previous.recommended) : reply.recommended;
     if (initial && !previous) {
-      const included = [...options.entries()].find(([, option]) => same(option.text, initial.text));
-      if (included) recommended = included[0];
+      const included = [...options.entries()].find(([, option]) => sameWording(option.text, initial.text));
+      if (included) {
+        recommended = included[0];
+        options.set(recommended, { ...included[1], text: initial.text });
+      }
       else {
         // Keep the exact initial recommendation available alongside the alternatives.
         options.set("natural", { ...initial, label: "natural" });
@@ -124,18 +123,36 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
       .map(choice => [choice.entry.id, display(choice.entry, choice.text)]);
     const selectedDraft = entry && staged.find(choice => choice.entry.id === entry.id);
     const sources = entry ? scope.sources.filter(item => item.kind !== "raw" || item.id === entry.raw) : scope.sources;
-    const prompt = reviewPrompt({ entry, entries, question, focus, context: action === "pi-review" ? passage.context.contextEntries : null,
-      sources, excerpt: nearbyDraft,
+    const otherWordings = focus ? [...previous.options.values()].filter(option => option.label !== focus).map(option => option.text) : [];
+    let prompt = reviewPrompt({ entry, entries, question, focus, context: action === "pi-review" ? passage.context.contextEntries : null,
+      sources, excerpt: nearbyDraft, otherWordings,
       draft: focus ? previous.options.get(focus).text : selectedDraft?.text || (entry && card.initial.get(entry.id)?.text) });
-    const result = await execute({ action: "review", route, directory: card.link.directory, sessionDir: chatPath(card.key), sessionFile,
-      system: SYSTEM, rules: scope.rules, sources, prompt }, { signal: controller.signal, onProgress: progress });
-    ensureCurrent(card, controller);
-    if (typeof result.file !== "string" || path.dirname(result.file) !== chatPath(card.key) || path.extname(result.file) !== ".jsonl") throw new Error("Pi did not initialize TypeR's chapter history.");
-    sessionFile = result.file;
-    await saveSession(card.key, { provider: route.provider, file: sessionFile, id: result.sessionId });
-    await checkLink(card, request);
-    ensureCurrent(card, controller);
-    const parsed = entry ? lineReply(result.text, entry, passage, focus) : pageReply(result.text, entries, passage);
+    let result, parsed;
+    const usage = { calls: [], reads: [], requestBytes: 0, latencyMs: 0 };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      result = await execute({ action: "review", route, directory: card.link.directory, sessionDir: chatPath(card.key), sessionFile,
+        system: SYSTEM, rules: scope.rules, sources, prompt }, { signal: controller.signal, onProgress: progress });
+      ensureCurrent(card, controller);
+      if (typeof result.file !== "string" || path.dirname(result.file) !== chatPath(card.key) || path.extname(result.file) !== ".jsonl") throw new Error("Pi did not initialize TypeR's chapter history.");
+      sessionFile = result.file;
+      await saveSession(card.key, { provider: route.provider, file: sessionFile, id: result.sessionId });
+      await checkLink(card, request);
+      ensureCurrent(card, controller);
+      usage.calls.push(...(result.calls ?? []));
+      usage.reads.push(...(result.reads ?? []));
+      usage.requestBytes += result.requestBytes ?? 0;
+      usage.latencyMs += result.latencyMs ?? 0;
+      try {
+        parsed = entry ? lineReply(result.text, entry, passage, focus, otherWordings) : pageReply(result.text, entries, passage);
+        break;
+      } catch (error) {
+        if (!(error instanceof IncompleteLineOptions) || attempt) throw error;
+        progress("Retrying wording options…");
+        prompt = focus
+          ? `Retry the last request. Return JSON with only the ${focus} option, distinct from the original and the other two choices.`
+          : "Retry the last request. Return JSON with exactly three distinct alternatives, one each for minimal, natural, and shorter. None can repeat the original or another option.";
+      }
+    }
     if (action === "pi-review") {
       card.initial = entry ? new Map() : parsed;
       card.proposals.clear();
@@ -146,7 +163,7 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
     }
     Object.assign(card, { passage, entries, route, sessionFile, multi, ready: true, revision: scope.revision, applyAllowed: scope.applyAllowed });
     const response = { multi, applyAllowed: scope.applyAllowed, location: location(passage), route: result.route,
-      sessionId: result.sessionId, usage: { calls: result.calls, reads: result.reads, requestBytes: result.requestBytes, latencyMs: result.latencyMs } };
+      sessionId: result.sessionId, usage };
     if (entry) return { ...response, line: lines(card, entry, parsed, focus) };
     return { ...response, rows: entries.map(item => ({ id: item.id, page: item.page, original: display(item),
       recommendation: card.initial.has(item.id) ? proposal(card, item, card.initial.get(item.id)) : null })) };
