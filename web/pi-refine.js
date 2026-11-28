@@ -1,5 +1,4 @@
-// Pi uses the same floating review card and editor as Codex. This view owns
-// the page draft, including choices that have only been accepted into it.
+// This view owns the page draft and its accepted choices until Apply.
 (function () {
   "use strict";
   const labels = { minimal: "Minimal edit", natural: "Natural", shorter: "Shorter" };

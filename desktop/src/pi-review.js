@@ -1,7 +1,7 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
-const { readInstructions } = require("./refine-review");
+const { readInstructions } = require("./refine-instructions");
 const { validateReplacement } = require("./refine-passage");
 
 const hash = value => createHash("sha256").update(value).digest("hex");

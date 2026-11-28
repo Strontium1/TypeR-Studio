@@ -1107,12 +1107,8 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .refine-review__settings, .refine-review__settings label { display: grid; gap: 6px; }
 .refine-review__settings { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); }
 .refine-review__settings select { min-width: 0; width: 100%; height: 28px; }
-.refine-review__reviewers { margin-top: 8px; }
 .refine-review__warning { color: var(--warn); }
 .refine-review__location { color: var(--muted); }
-.refine-review__original, .refine-review__candidate { white-space: pre-wrap; border-left: 2px solid var(--muted); padding: 4px 8px; }
-.refine-review__original { color: var(--muted); }
-.refine-review__candidate { border-color: var(--blue); }
 .refine-review textarea { display: block; width: 100%; margin-top: 8px; padding: 6px; background: var(--ui-darker); border: 1px solid var(--ui-4); border-radius: 3px; resize: vertical; }
 .refine-review__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 8px; }
 .refine-review .btn:disabled { opacity: .55; cursor: default; }

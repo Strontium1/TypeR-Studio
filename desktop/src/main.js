@@ -10,7 +10,6 @@ const discord = require("./discord");
 const { createFirefly } = require("./firefly");
 const { createWindowsFontFiles } = require("./windows-font-files");
 const { createChapterChats } = require("./chapter-chats");
-const { createRefine } = require("./refine");
 const { createPiRefine } = require("./pi-refine");
 
 const SCHEME = "typer";
@@ -701,7 +700,7 @@ const chapterChats = createChapterChats(app.getPath("userData"), async (title = 
   const result = await dialog.showOpenDialog(win, { title, defaultPath, properties: ["openDirectory"] });
   return result.canceled ? null : result.filePaths[0];
 });
-const refine = createRefine(chapterChats, { pi: createPiRefine(chapterChats, app.getPath("userData")) });
+const refine = createPiRefine(chapterChats, app.getPath("userData"));
 ipcMain.handle("chapter-refine", (event, action, request) => {
   if (!fromEditor(event)) throw new Error("Refine is available in the TypeR editor.");
   return refine.run(action, request, progress => {
