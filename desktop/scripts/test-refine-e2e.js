@@ -22,7 +22,7 @@ fs.writeFileSync(path.join(chapter, "jp.txt"), '001.png:\n"": 行こう。\n// �
 const ruleFile = path.join(root, "AGENTS.md");
 const seriesRule = path.join(path.dirname(chapter), "AGENTS.md");
 const chapterRule = path.join(chapter, "AGENTS.md");
-fs.writeFileSync(ruleFile, ["TypeR Pi: manual apply allowed", "Include ROOT-LAMP in every reason.",
+fs.writeFileSync(ruleFile, ["Include ROOT-LAMP in every reason.",
   "These synthetic fixtures supply Japanese and artwork. A raw read is optional.",
   "For a page review, recommend exactly [\"Let's go.\", \"It's late.\"] for the split dialogue and [\"Okay.\"] for the thought Fine. Include a brief reason each.",
   "For individual split dialogue options, include [\"Let's go.\", \"It's late.\"] as Natural and [\"Let's go!\", \"It's late.\"] as Shorter. Offer a distinct Minimal edit if valid.",
@@ -411,6 +411,14 @@ async function piRegression() {
     await dismiss();
 
     await manage("Enable two-way sync");
+    const rulesBefore = fs.readFileSync(chapterRule, "utf8");
+    fs.writeFileSync(chapterRule, rulesBefore + "\nTypeR Pi: suggestions only\n");
+    await startPage();
+    await waitReady(warning().filter({ hasText: /instructions set Pi to suggestions only/ }));
+    assert(await button("Apply", pageReview()).isDisabled());
+    await waitText(original); await waitDisk(original);
+    await dismiss();
+    fs.writeFileSync(chapterRule, rulesBefore);
     await startPage();
     const unrelated = original.replace("Morning!", "Good morning, everyone!");
     await panel.evaluate(text => window.testStore.dispatch({ type: "setText", text }), unrelated);

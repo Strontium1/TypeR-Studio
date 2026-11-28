@@ -96,8 +96,8 @@ async function scopedSources({ root, directory }, passage) {
   const instructions = await readInstructions(root, directory);
   const sources = instructions.map(item => ({ id: relative(root, item.path), path: item.path, kind: "rule", hash: hash(item.text) }));
   const rules = hash(JSON.stringify(sources));
-  // Chapter policy is local and fail-closed. The model cannot approve its own application.
-  let applyAllowed = instructions.length === 0;
+  // The editor commits on the user's explicit action. Chapter rules can opt out of writes.
+  let applyAllowed = true;
   for (const { text } of instructions) {
     for (const [, policy] of text.matchAll(/^\s*TypeR Pi:\s*(manual apply allowed|suggestions only)\s*$/gim)) {
       applyAllowed = policy.toLowerCase() === "manual apply allowed";
