@@ -1,6 +1,6 @@
 # Refine a translation in TypeR Desktop
 
-**Status, 2026-11-28.** The regular Windows installation uses Pi for Refine. Step 21 records the retirement of the Codex integration, Pi 1.7 support, live ChatGPT verification, and rollback.
+**Status, 2026-11-28.** The regular Windows installation uses Pi for Refine. The user's Accept or Apply authorizes the checked edit under ordinary chapter instructions. Step 22 records the manga rule updates, Windows build, and live verification.
 
 Highlight English in the script editor and click **Refine** beside Bold and Italic. Use the arrow beside **Refine** to choose the Pi provider, model, and reasoning effort. Choices are saved per TypeR profile and used for later one-click reviews. Pi offers standalone wording options and a Page Review draft for multi-line selections. **Start new chat** starts a fresh Pi chapter conversation.
 
@@ -151,7 +151,13 @@ Start with no option selected. **Accept** applies the selected alternative to th
 
   **Regular Windows build.** Fetched upstream `3ea72f3` and built `local/regular-install` at `d9c8ac8`. The 30 focused checks passed. Package and installed checks covered Pi migration, chapter links and restoration, startup page navigation, PSD color modes, Prepare CLRD, and TXT sync. The final package is `desktop/dist/regular-3ea72f3-pi-only-r2/win-unpacked`. Its 37 files matched the install. Content ID is `a02748c70ee69745` and archive SHA-256 is `BA91B2362250BBED731E54C1514AA1BB96B79154110CDF6B823664E8E4D64D59`. The official updater matched the verified 43-file rollback at `desktop/dist/local-backups/20261128-170232667-before-pi-only/typer-studio`, which passed a startup test. Installation hashes and live sign-in evidence are saved beside the final package.
 
-- [ ] **22. Use manual approval under the updated manga rules.** Switch the shared manga and series instructions to one model and user approval. Enable Accept and Apply under ordinary chapter instructions. Continue to honor an explicit suggestions-only rule and reject stale reviews or changed sources.
+- [x] **22. Use manual approval under the updated manga rules.** Updated the shared `D:\Scanlate\Manga\AGENTS.md` and all seven series copies. One model handles drafts and review. The user approves review edits. The chapter-specific source, translation, formatting, and omission guidance was preserved. The eight original files were verified and backed up under `desktop/dist/manga-agents-before-pi-approval-J7CzpO`.
+
+  **Apply behavior.** Commit `13272fe` permits explicit Accept or Apply under ordinary `AGENTS.md` rules. Each commit still validates the target text, source, and current rules. An explicit suggestions-only directive continues to block editor writes. A read-only check against the actual Chapter 18 rule hierarchy returned Apply allowed. The packaged fixture had nonempty general, series, and chapter instructions and exercised both the default and explicit suggestions-only cases.
+
+  **Installed and verified.** Fetched upstream `3ea72f3` and built `local/regular-install` at `c6eb4bb`. The 30 focused checks, packaged Pi, chapter links, TXT sync, startup page navigation, PSD color modes, and Prepare CLRD passed. The installed executable passed chapter restoration and five live Pi 1.7.0 turns using ChatGPT sign-in on a disposable chapter. Line Accept staged a draft, page Apply committed the selected wording, and one Undo restored the exact TXT bytes. The rollback copy passed startup page navigation.
+
+  **Build and rollback.** The 37 files in `desktop/dist/regular-3ea72f3-pi-approval/win-unpacked` matched the installed app. Content ID is `dbf772e4e6dd890d` and archive SHA-256 is `512F3A2D23789E3CF107BED78C33C751924C4937EC8B99FFEDA17FF005A7C25B`. The official updater matched the verified 43-file rollback at `desktop/dist/local-backups/20261128-172927952-before-pi-apply/typer-studio`. Installation and live login evidence are saved beside the package.
 
 ### Pi context measurements
 
