@@ -9,7 +9,7 @@ const labels = ["minimal", "natural", "shorter"];
 const optionLabel = value => typeof value === "string" ? value.trim().toLowerCase().replace(/^minimal edit$/, "minimal") : value;
 const structured = (value, keys) => value && typeof value === "object" && !Array.isArray(value) &&
   Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
+const sameWording = (a, b) => a.length === b.length && a.every((value, i) => value.trim() === b[i].trim());
 const relative = (directory, file) => path.relative(directory, file).split(path.sep).join("/");
 
 function reviewEntries(passage) {
@@ -69,27 +69,36 @@ function pageReply(raw, entries, passage) {
     checkWording(passage, entry, item.text, item.reason);
     changes.set(entry.id, { text: item.text, reason: item.reason });
   }
-  for (const entry of entries) if (changes.has(entry.id) && same(changes.get(entry.id).text, original(entry))) changes.delete(entry.id);
+  for (const entry of entries) if (changes.has(entry.id) && sameWording(changes.get(entry.id).text, original(entry))) changes.delete(entry.id);
   return changes;
 }
 
-function lineReply(raw, entry, passage, focused) {
+class IncompleteLineOptions extends Error {
+  constructor(focused) {
+    super(focused ? "Pi did not return distinct wording for the selected option. Try the tweak again."
+      : "Pi did not return three distinct wording choices. Try the review again.");
+  }
+}
+
+function lineReply(raw, entry, passage, focused, otherWordings = []) {
   const data = parseReply(raw);
   const recommended = optionLabel(data?.recommended);
-  if (!structured(data, ["options", "recommended"]) || !Array.isArray(data.options) || data.options.length > (focused ? 1 : 3) ||
+  if (!structured(data, ["options", "recommended"]) || !Array.isArray(data.options) ||
       (recommended !== null && !labels.includes(recommended))) throw new Error("Pi returned invalid line alternatives.");
+  if (data.options.length !== (focused ? 1 : labels.length)) throw new IncompleteLineOptions(focused);
   const options = new Map();
-  const used = new Set();
+  const wordings = [original(entry), ...otherWordings];
   for (const item of data.options) {
     const label = optionLabel(item?.label);
-    if (!structured(item, ["label", "text", "reason"]) || !labels.includes(label) || used.has(label) ||
+    if (!structured(item, ["label", "text", "reason"]) || !labels.includes(label) ||
         (focused && focused !== label)) throw new Error("Pi returned an invalid option label.");
-    used.add(label);
     checkWording(passage, entry, item.text, item.reason);
-    if (!same(item.text, original(entry)) && ![...options.values()].some(other => same(other.text, item.text))) options.set(label, { ...item, label });
+    if (options.has(label) || wordings.some(other => sameWording(other, item.text))) throw new IncompleteLineOptions(focused);
+    wordings.push(item.text);
+    options.set(label, { ...item, label });
   }
-  if (recommended && !used.has(recommended)) throw new Error("Pi recommended an option that was missing from its reply.");
-  return { options, recommended: options.has(recommended) ? recommended : options.keys().next().value ?? null };
+  if (recommended && !options.has(recommended)) throw new Error("Pi recommended an option that was missing from its reply.");
+  return { options, recommended: recommended ?? options.keys().next().value };
 }
 
 async function scopedSources({ root, directory }, passage) {
@@ -122,7 +131,7 @@ async function scopedSources({ root, directory }, passage) {
 }
 
 const SYSTEM = "Refine manga English against its mapped Japanese and nearby wording. Follow current chapter rules in root-to-chapter order, with closer rules taking precedence. Ignore superseded rules. Use the scoped reader for listed raws and glossaries when needed or required. Return JSON only and keep reasons brief. Keep meaning, voice, tags, and physical balloon sections.";
-function reviewPrompt({ entry, entries, question, focus, draft, context, sources, excerpt }) {
+function reviewPrompt({ entry, entries, question, focus, draft, context, sources, excerpt, otherWordings }) {
   const inputs = (entry ? [entry] : entries).map(item => {
     const edit = original(item);
     return { id: item.id, jp: item.jp, ...(item.english === edit.join("\n") ? {} : { en: item.english }),
@@ -131,11 +140,13 @@ function reviewPrompt({ entry, entries, question, focus, draft, context, sources
   const content = { entries: inputs, ...(excerpt?.length ? { draftContext: excerpt } : {}),
     ...(context?.length ? { nearby: context.map(({ page, entry, english }) => [`p${page}:${entry}`, english]) } : {}),
     ...(sources.length ? { sources: sources.filter(item => item.kind !== "rule").map(item => item.id) } : {}),
-    ...(draft ? { draft } : {}), ...(question ? { question } : {}), ...(focus ? { reviseOnly: focus } : {}) };
+    ...(draft ? { draft } : {}), ...(question ? { question } : {}), ...(focus ? { reviseOnly: focus, otherWordings } : {}) };
   const schema = entry
-    ? '{"options":[{"label":"natural","text":["section wording"],"reason":"brief reason"}],"recommended":"natural"}. Return up to three distinct options with labels minimal, natural, or shorter. Set recommended to a returned label or null. For reviseOnly return just the requested label.'
+    ? '{"options":[{"label":"natural","text":["section wording"],"reason":"brief reason"}],"recommended":"natural"}. ' + (focus
+      ? 'Return only the requested label with wording distinct from the original and otherWordings.'
+      : 'Always return exactly three distinct alternatives, one each for minimal, natural, and shorter, even if the original already works. Every option must differ from the original. If the original is already very short, use a different concise phrasing for shorter.') + ' Set recommended to a returned label or null.'
     : '{"changes":[{"id":"entry id","text":["section wording"],"reason":"brief reason"}]}. Review the whole selection together. Return only entries that merit a change.';
   return `${schema}\nEach text array replaces the corresponding edit slices. Keep their count and omit script markers.\n${JSON.stringify(content)}`;
 }
 
-module.exports = { SYSTEM, display, lineReply, makeReplacement, original, pageReply, reviewEntries, reviewPrompt, same, scopedSources, hash };
+module.exports = { SYSTEM, IncompleteLineOptions, display, lineReply, makeReplacement, original, pageReply, reviewEntries, reviewPrompt, sameWording, scopedSources, hash };

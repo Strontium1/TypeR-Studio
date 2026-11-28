@@ -152,7 +152,6 @@
         if (option.label === priorFocus) { radio.checked = true; chosen = option; }
         options.append(choice);
       }
-      if (!data.options.length) options.append(make("p", "", "Keep the original wording."));
       const tweak = make("details", "pi-refine__tweak");
       tweak.open = Boolean(revised);
       question = make("textarea"); question.rows = 2; question.placeholder = "Describe the change you want…";
