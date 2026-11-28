@@ -41,7 +41,8 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
   const location = passage => ({ script: passage.context.sourceName, pages: [...new Set(passage.context.entries.map(entry => entry.page))] });
   const owner = request => JSON.stringify([request.profile, request.tab, request.source]);
   const sameRoute = (a, b) => a?.provider === b?.provider && a?.model === b?.model && a?.effort === b?.effort;
-  const safeRoute = route => route && [route.provider, route.model, route.effort].every(value => typeof value === "string" && value.length && value.length <= 240);
+  const safeRoute = route => route && [route.provider, route.model, route.effort].every(value => typeof value === "string" && value.length && value.length <= 240) &&
+    (route.fastMode === undefined || route.fastMode === false || (route.fastMode === true && route.provider === "openai"));
 
   async function checkLink(card, request) {
     const link = await chapterChats("status", request);
