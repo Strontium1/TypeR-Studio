@@ -6,6 +6,7 @@ const { validateReplacement } = require("./refine-passage");
 
 const hash = value => createHash("sha256").update(value).digest("hex");
 const labels = ["minimal", "natural", "shorter"];
+const optionLabel = value => typeof value === "string" ? value.trim().toLowerCase().replace(/^minimal edit$/, "minimal") : value;
 const structured = (value, keys) => value && typeof value === "object" && !Array.isArray(value) &&
   Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
@@ -74,19 +75,21 @@ function pageReply(raw, entries, passage) {
 
 function lineReply(raw, entry, passage, focused) {
   const data = parseReply(raw);
+  const recommended = optionLabel(data?.recommended);
   if (!structured(data, ["options", "recommended"]) || !Array.isArray(data.options) || data.options.length > (focused ? 1 : 3) ||
-      (data.recommended !== null && !labels.includes(data.recommended))) throw new Error("Pi returned invalid line alternatives.");
+      (recommended !== null && !labels.includes(recommended))) throw new Error("Pi returned invalid line alternatives.");
   const options = new Map();
   const used = new Set();
   for (const item of data.options) {
-    if (!structured(item, ["label", "text", "reason"]) || !labels.includes(item.label) || used.has(item.label) ||
-        (focused && focused !== item.label)) throw new Error("Pi returned an invalid option label.");
-    used.add(item.label);
+    const label = optionLabel(item?.label);
+    if (!structured(item, ["label", "text", "reason"]) || !labels.includes(label) || used.has(label) ||
+        (focused && focused !== label)) throw new Error("Pi returned an invalid option label.");
+    used.add(label);
     checkWording(passage, entry, item.text, item.reason);
-    if (!same(item.text, original(entry)) && ![...options.values()].some(other => same(other.text, item.text))) options.set(item.label, item);
+    if (!same(item.text, original(entry)) && ![...options.values()].some(other => same(other.text, item.text))) options.set(label, { ...item, label });
   }
-  if (data.recommended && !used.has(data.recommended)) throw new Error("Pi recommended an option that was missing from its reply.");
-  return { options, recommended: options.has(data.recommended) ? data.recommended : options.keys().next().value ?? null };
+  if (recommended && !used.has(recommended)) throw new Error("Pi recommended an option that was missing from its reply.");
+  return { options, recommended: options.has(recommended) ? recommended : options.keys().next().value ?? null };
 }
 
 async function scopedSources({ root, directory }, passage) {
@@ -130,7 +133,7 @@ function reviewPrompt({ entry, entries, question, focus, draft, context, sources
     ...(sources.length ? { sources: sources.filter(item => item.kind !== "rule").map(item => item.id) } : {}),
     ...(draft ? { draft } : {}), ...(question ? { question } : {}), ...(focus ? { reviseOnly: focus } : {}) };
   const schema = entry
-    ? '{"options":[{"label":"minimal|natural|shorter","text":["section wording"],"reason":"brief reason"}],"recommended":"label or null"}. Use up to three distinct options. For reviseOnly return only that option with its label.'
+    ? '{"options":[{"label":"natural","text":["section wording"],"reason":"brief reason"}],"recommended":"natural"}. Return up to three distinct options with labels minimal, natural, or shorter. Set recommended to a returned label or null. For reviseOnly return just the requested label.'
     : '{"changes":[{"id":"entry id","text":["section wording"],"reason":"brief reason"}]}. Review the whole selection together. Return only entries that merit a change.';
   return `${schema}\nEach text array replaces the corresponding edit slices. Keep their count and omit script markers.\n${JSON.stringify(content)}`;
 }

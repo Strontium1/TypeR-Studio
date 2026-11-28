@@ -845,6 +845,12 @@ async function piRegression() {
   const pageReview = () => host.getByRole("region", { name: "Page Review" });
   const lineCard = () => host.locator(".pi-refine__line");
   const radio = text => lineCard().getByRole("radio", { name: text });
+  async function chooseOption(label) {
+    const preferred = radio(label);
+    const option = chatgptPi && !(await preferred.count()) ? lineCard().getByRole("radio").first() : preferred;
+    await option.check();
+    return option.evaluate(input => input.closest("label").querySelector(".pi-refine__text").textContent);
+  }
   const route = { provider: chatgptPi ? "openai" : "opencode-go", model: "gpt-6-luna", effort: "low" };
   const routeSelect = async (provider = route.provider, model = route.model) => {
     await host.getByLabel("Provider", { exact: true }).selectOption(provider);
@@ -852,7 +858,11 @@ async function piRegression() {
     await host.getByLabel("Pi reasoning effort", { exact: true }).selectOption("low");
   };
   const waitReady = async (locator) => {
-    try { await locator.waitFor({ timeout: livePi ? 130000 : 15000 }); }
+    const failed = status().filter({ hasText: /Pi (?:returned|could not|did not|provider .* could not|timed out)/i });
+    try {
+      await (chatgptPi ? locator.or(failed).first() : locator).waitFor({ timeout: livePi ? 130000 : 15000 });
+      if (chatgptPi && await failed.isVisible()) throw Error(await failed.innerText());
+    }
     catch (error) { throw Error(`${error.message}\nRefine says: ${await status().innerText()}`); }
   };
   const activePiState = () => {
@@ -889,12 +899,16 @@ async function piRegression() {
   await timed("single", () => button("Run review").click(), lineCard);
   const first = activePiState();
   assert.equal(first.provider, route.provider);
-  assert.equal(await lineCard().getByRole("radio").count(), 3);
+  const alternatives = await lineCard().getByRole("radio").count();
+  assert(chatgptPi ? alternatives >= 1 && alternatives <= 3 : alternatives === 3);
   assert(await button("Accept", lineCard()).isDisabled());
   assert.match(await lineCard().innerText(), /CHAPTER-LAMP/);
-  await radio(/Natural/).check();
+  const standaloneChoice = await chooseOption(/Natural/);
+  if (!chatgptPi) assert.equal(standaloneChoice, "(): Okay.");
+  assert.match(standaloneChoice, /^\(\): .+/);
   await button("Accept", lineCard()).click();
-  await waitText(original.replace("Fine.", "Okay.")); await waitDisk(original.replace("Fine.", "Okay."));
+  const standalone = original.replace("(): Fine.", standaloneChoice);
+  await waitText(standalone); await waitDisk(standalone);
   await host.waitFor({ state: "detached" });
   await undo(); await waitDisk(original);
   console.log("Pi standalone Accept and Undo passed.");
@@ -903,28 +917,35 @@ async function piRegression() {
   await choose({ text: pageSelection, configure: true });
   await timed("page", () => button("Run review").click(), pageReview);
   assert.equal(activePiState().id, first.id);
-  assert.equal(await pageReview().locator(".pi-refine__marker[data-state=proposed]").count(), 2);
+  const proposed = () => pageReview().locator(".pi-refine__marker[data-state=proposed]").count();
+  const startingProposals = await proposed();
+  assert(chatgptPi ? startingProposals > 0 : startingProposals === 2);
   assert.equal(await pageReview().locator(".pi-refine__row").count(), 2);
-  assert.match(await pageReview().innerText(), /Let's go\.\n\/\/ It's late\./);
+  if (!chatgptPi) assert.match(await pageReview().innerText(), /Let's go\.\n\/\/ It's late\./);
   assert.equal(await button("Apply", pageReview()).isVisible(), true);
   const arrow = button("Refine page 1 entry 1", pageReview());
   await timed("entry", () => arrow.press("Enter"), lineCard);
-  assert.match(await lineCard().innerText(), /Page recommendation/);
-  await radio(/Shorter/).check();
+  if (!chatgptPi) assert.match(await lineCard().innerText(), /Page recommendation/);
+  await chooseOption(/Shorter/);
   await button("Accept", lineCard()).click();
   assert(await arrow.evaluate(el => el === el.ownerDocument.activeElement));
   assert.equal(await pageReview().locator(".pi-refine__marker[data-state=accepted]").count(), 1);
   await waitText(original); await waitDisk(original);
   await button("Undo draft edit", pageReview()).click();
-  assert.equal(await pageReview().locator(".pi-refine__marker[data-state=proposed]").count(), 2);
+  assert.equal(await proposed(), startingProposals);
   await arrow.click();
-  await radio(/Shorter/).check();
+  await chooseOption(/Shorter/);
   await button("Dismiss", lineCard()).click();
-  assert.equal(await pageReview().locator(".pi-refine__marker[data-state=proposed]").count(), 2);
+  assert.equal(await proposed(), startingProposals);
   await arrow.click();
-  await radio(/Shorter/).check();
+  await chooseOption(/Shorter/);
   await button("Accept", lineCard()).click();
-  const applied = original.replace(selected, "Let's go!\n// It's late.").replace("Fine.", "Okay.");
+  const draftRows = await pageReview().locator(".pi-refine__row .pi-refine__text").allTextContents();
+  assert.match(draftRows[0], /^"": .+\n\/\/ .+$/);
+  assert.match(draftRows[1], /^\(\): .+/);
+  const batchChanges = draftRows.filter((row, index) => row !== [`"": ${selected}`, "(): Fine."][index]).length;
+  const applied = original.replace(`"": ${pageSelection}`, draftRows.join("\n"));
+  if (!chatgptPi) assert.equal(applied, original.replace(selected, "Let's go!\n// It's late.").replace("Fine.", "Okay."));
   if (simulatedPi) await app.evaluate(() => { global.piFixture.mode = "history-error"; });
   await button("Apply", pageReview()).click();
   await waitText(applied); await waitDisk(applied);
@@ -949,19 +970,20 @@ async function piRegression() {
     await choose({ text: "(): Fine.", line: 3, configure: true });
     await timed("restarted", () => button("Run review").click(), lineCard);
     assert.equal(activePiState().id, first.id);
-    await radio(/Minimal edit/).check();
+    const beforeTweak = await lineCard().getByRole("radio").count();
+    await chooseOption(/Minimal edit/);
     await lineCard().getByText("Ask for a tweak", { exact: true }).click();
     const ask = lineCard().getByRole("textbox", { name: "Tweak request" });
     await ask.fill("Revise the selected option to exactly Very well.");
     await timed("followup", () => button("Send tweak", lineCard()).click(), () => radio(/Very well\./));
-    assert.equal(await lineCard().getByRole("radio").count(), 3);
+    assert.equal(await lineCard().getByRole("radio").count(), chatgptPi ? beforeTweak : 3);
     assert.equal(activePiState().id, first.id);
     if (chatgptPi) {
       const { turns, entries } = turnList(first.file);
       assert.equal(turns.length, 5);
       assert(turns.every(turn => turn.calls.length && turn.calls.every(call => call.provider === route.provider && call.model === route.model)));
       const applied = entries.filter(entry => entry.type === "custom" && entry.customType === "typer-accepted");
-      assert.deepEqual(applied.map(entry => entry.data.changes.length), [1, 2]);
+      assert.deepEqual(applied.map(entry => entry.data.changes.length), [1, batchChanges]);
       fs.writeFileSync(path.join(desktop, "dist", "pi-chatgpt-installed-evidence.json"), JSON.stringify({
         executable, auth: "Pi OAuth subscription", route, timing, sessionId: first.id,
         turns, recorded: applied.map(entry => entry.data.changes), undoRestoredFile: true,
