@@ -168,6 +168,10 @@ Start with no option selected. **Accept** applies the selected alternative to th
 
 - [x] **24. Add the OpenAI Fast mode toggle.** The lightning button changes the requested service tier for the next review or follow-up and keeps the chapter chat and page draft. The Pi 1.7.0 worker sent `default` and `priority` on two synthetic GPT-6.2 Sol turns through the existing ChatGPT sign-in. OpenAI returned `default` for both, so Refine reports **Standard (Fast unavailable)** for that result. The controlled UI check covers both a confirmed Fast response and the Standard fallback.
 
+  **Windows verification.** The 25 focused checks passed. Built `local/regular-install` at `a7b85e6`. The package and installed app passed the controlled Refine workflow. The package also passed startup navigation, chapter restoration, PSD color modes, and Prepare CLRD. The verified rollback passed startup navigation.
+
+  **Install and rollback.** All 37 packaged files in `desktop/dist/regular-3ea72f3-pi-fast/win-unpacked` matched the regular installation. Content ID is `ce287384326f1995` and archive SHA-256 is `49077534A0FE7172A42D5D03043C93E4C0E35ED32EE94B5CAE5FCEB6066F0F2D`. The official updater matched the 43-file rollback copy at `desktop/dist/local-backups/20261128-200924202-before-pi-fast/typer-studio`.
+
 ### Pi context measurements
 
 These measurements are from the live Windows package with Luna at low effort on OpenCode Go. Request bytes count the user turn text. Input totals include uncached input, cache reads, and cache writes reported by Pi across the turn's provider calls. Tool bytes count serialized returned content. Latency runs from the editor action to the result.
