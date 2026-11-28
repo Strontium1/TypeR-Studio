@@ -2,11 +2,13 @@
 
 **Status, 2026-11-28.** The regular Windows installation includes Pi Refine, Codex Refine, and the existing local fixes. Step 20 records the installed build, live ChatGPT verification, and rollback.
 
-Highlight English in the script editor and click **Refine** beside Bold and Italic. Use the arrow beside **Refine** to choose the backend, model, and reasoning effort. Choices are saved per TypeR profile and used for later one-click reviews. Codex shows the original and one suggestion. Pi offers standalone wording options and a Page Review draft for multi-line selections. **Start new chat** starts a fresh chapter conversation for the selected backend.
+Highlight English in the script editor and click **Refine** beside Bold and Italic. Use the arrow beside **Refine** to choose the Pi provider, model, and reasoning effort. Choices are saved per TypeR profile and used for later one-click reviews. Pi offers standalone wording options and a Page Review draft for multi-line selections. **Start new chat** starts a fresh Pi chapter conversation.
 
-**The chapter owns the review workflow.** Codex follows the instructions applicable in the chapter directory, including inherited rules and closer overrides. Those files govern reviewer selection, reasoning effort, follow-ups, consensus, and any fallback when a reviewer is unavailable. TypeR supplies the passage, displays the outcome, and applies the user's accepted edit. Changing reviewers takes an instruction-file edit alone.
+**The chapter owns the source and style rules.** Pi follows the applicable `AGENTS.md` files with closer rules taking precedence. Refine runs one model. The chapter's apply policy governs when TypeR can write its suggestions to the editor.
 
-The picker uses Codex's model list and the effort levels supported by each model. **Codex default** uses the chapter's effective Codex configuration. A review or follow-up applies the selected options within the same chapter conversation.
+## Earlier Codex implementation
+
+This section records the Codex development history and previous package checks. Step 21 retires the Codex Refine integration and its reviewer controls.
 
 ### Compact Refine request
 
@@ -18,7 +20,7 @@ Installed `desktop/dist/refine-compact-425ab7b-regular/win-unpacked` with all 40
 
 ## Background reviews and reviewer selection
 
-**Status.** Background reviews, passage remapping, and Custom reviewer slots are in the regular Windows installation. A review stays with its originating script. Page navigation, returning to that tab, and wording edits outside the reviewed context can leave the suggestion eligible for Accept.
+**Historical scope.** The Codex build introduced background reviews, passage remapping, and Custom reviewer slots. Pi reuses the floating panel and passage checks.
 
 ### Background review
 
@@ -85,12 +87,12 @@ All blank rows in **Custom** request a main-only pass. Label it **No independent
 
 ## Pi backend for Refine
 
-**Status.** Pi Refine is installed and verified on Windows x64. Choose **Backend → Pi → Provider → `openai`** to use an existing ChatGPT sign-in in Pi.
+Choose **Provider → `openai`** in Refine options to use an existing ChatGPT sign-in in Pi.
 
 ### Scope and settings
 
-- Add **Backend → Pi** under Refine options. **Codex** remains the default and keeps its existing reviewer workflow. In Pi mode, select one provider, model, and supported reasoning effort. Store those choices per TypeR profile. Pi runs one main model in one active conversation per chapter with reviewer controls and subagent tools disabled.
-- Link the Pi session to the script's existing chapter folder and instructions root. Persist its history under the TypeR profile so it resumes after restart. **Start new chat** starts a fresh conversation for the active backend. A provider change also starts a fresh Pi conversation so earlier history stays with the provider that received it. Switching back to Codex resumes its own saved chapter chat.
+- Refine uses Pi. Select one provider, model, and supported reasoning effort. Store the choices per TypeR profile. Pi runs one model in one active conversation per chapter with a scoped read-only tool.
+- Link the Pi session to the script's existing chapter folder and instructions root. Persist its history under the TypeR profile so it resumes after restart. **Start new chat** starts a fresh Pi conversation. Changing providers starts a fresh conversation so earlier history stays with the provider that received it.
 - Keep Refine floating, draggable, and minimizable. While a request runs, the user can keep editing or switch pages and tabs. Preserve the review, current draft, and unsent follow-up on minimize. Scope responses and edits to their originating script tab, selection, and chapter binding.
 
 ### Single-line Refine
@@ -145,6 +147,8 @@ Start with no option selected. **Accept** applies the selected alternative to th
 
   **Installed build and rollback.** Package `desktop/dist/regular-3ea72f3-step20-r2/win-unpacked` has content ID `fe945431506c6b59` and archive SHA-256 `BBE75D0B8C08278AA87F73030E75CE7FA72A8D6A34743F0222A89DB1DA2B04FB`. All 37 packaged files matched the regular installation. Only `TypeR Studio.exe` and `resources/app.asar` required replacement. The official updater file matched the verified 43-file pre-update backup at `desktop/dist/local-backups/20261128-163322081-before-pi-refine-step20/typer-studio`. Installation and live login evidence are in `desktop/dist/regular-3ea72f3-step20-r2/install-evidence.json` and `desktop/dist/regular-3ea72f3-step20-r2/pi-chatgpt-installed-evidence.json`. Reproduce the login test from `desktop` with `node scripts/test-refine-e2e.js "<installed exe>" --pi-chatgpt`.
 
+- [ ] **21. Retire Codex from Refine.** Open the Pi provider and model controls directly. Remove the backend selector, reviewer controls, and Codex desktop integration. Preserve the existing Pi route, chapter bindings, rules roots, and Pi histories. Old Codex preferences are ignored. Verify with a disposable profile containing saved Custom Luna slots, then install and retest with ChatGPT sign-in.
+
 ### Pi context measurements
 
 These measurements are from the live Windows package with Luna at low effort on OpenCode Go. Request bytes count the user turn text. Input totals include uncached input, cache reads, and cache writes reported by Pi across the turn's provider calls. Tool bytes count serialized returned content. Latency runs from the editor action to the result.
@@ -160,7 +164,7 @@ The chapter edit and removal each triggered one rules read. The recorded request
 
 The same package's live Codex baseline used a disposable greeting with Sol at medium effort and two Luna reviewers at high effort. The initial parent request was 1,362 text bytes and took 61.3 s. The follow-up was 1,604 bytes and took 31.6 s. Across the parent and both reviewers, Codex reported 504,372 and 317,038 input tokens, with 432,640 and 272,640 cached input tokens. These figures describe the complete recorded turns and include different provider accounting, prompts, and reviewer work. Per-turn evidence is in `desktop/dist/pi-codex-baseline-evidence.json`.
 
-From `desktop`, run `node scripts/test-refine-e2e.js "<unpacked exe>" --pi-live` for live Pi, `--pi` for controlled Pi and editor faults, and `--codex-baseline` for the live Codex comparison. Omitting the flag runs the controlled Codex suite. `node scripts/test-script-sync.js "<unpacked exe>"` and `node scripts/test-chapter-chats.js "<unpacked exe>"` cover the existing TXT and chapter links.
+From `desktop`, run `node scripts/test-refine-e2e.js "<unpacked exe>"` for controlled Pi and editor faults. Add `--pi-chatgpt` for a live ChatGPT sign-in test or `--pi-live` for the OpenCode Go and OpenRouter tests. `node scripts/test-script-sync.js "<unpacked exe>"` and `node scripts/test-chapter-chats.js "<unpacked exe>"` cover TXT and chapter links. The Codex comparison is recorded above for its original package.
 
 ## Tracked issues
 

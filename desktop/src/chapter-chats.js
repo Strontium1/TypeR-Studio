@@ -1,6 +1,5 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
-const { chapterThread } = require("./codex-chat");
 
 function defaultInstructionsRoot(directory) {
   for (let parent = directory; ; parent = path.dirname(parent)) {
@@ -14,7 +13,7 @@ function createChapterChats(userData, chooseFolder) {
   let queue = Promise.resolve();
 
   async function perform(action, request, scriptPath) {
-    const { profile, tab, source, expectedThread } = request;
+    const { profile, tab, source } = request;
     if (![profile, tab, source].every(value => typeof value === "string" && value.length < 1024) || !tab || !profile) {
       throw new Error("Open a script tab to manage its chapter chat.");
     }
@@ -28,13 +27,11 @@ function createChapterChats(userData, chooseFolder) {
     const chapterKey = dir => JSON.stringify([profile, process.platform === "win32" ? dir.toLowerCase() : dir]);
     const binding = state.tabs[tabKey];
     let directory = binding?.source === source ? binding.directory : null;
-    const current = directory ? state.chapters[chapterKey(directory)] : null;
     const status = () => directory ? {
-      directory, threadId: state.chapters[chapterKey(directory)],
+      directory,
       root: state.roots?.[chapterKey(directory)] || defaultInstructionsRoot(directory),
     } : null;
     if (action === "status") return status();
-    if ((current || null) !== expectedThread) throw new Error("The chapter chat changed. Reopen its settings.");
     if (action === "root" && directory) {
       const chosen = await chooseFolder("Choose the highest folder containing this chapter's review instructions", status().root);
       if (!chosen) return status();
@@ -45,31 +42,24 @@ function createChapterChats(userData, chooseFolder) {
       }
       state.roots ||= {};
       state.roots[chapterKey(directory)] = root;
-    } else if (["link", "choose", "bind", "bind-folder"].includes(action)) {
+    } else if (action === "link" || action === "choose") {
       // The main process verified this TXT handle's path during a permission check.
       // Pasted scripts and unresolved handles use the directory picker.
-      const chosen = ["link", "bind"].includes(action) && scriptPath && path.extname(scriptPath).toLowerCase() === ".txt"
+      const chosen = action === "link" && scriptPath && path.extname(scriptPath).toLowerCase() === ".txt"
         ? path.dirname(scriptPath) : await chooseFolder();
       if (!chosen) return status();
-      directory = chosen;
-    } else if (!["new", "ensure"].includes(action) || !directory) {
-      throw new Error("Link this tab to a chapter first.");
-    }
-    if (action !== "root") {
-      directory = await fs.realpath(directory);
+      directory = await fs.realpath(chosen);
       if (!(await fs.stat(directory)).isDirectory()) throw new Error("Choose a chapter folder.");
-      const key = chapterKey(directory);
-      const previous = state.chapters[key];
       state.tabs[tabKey] = { directory, source };
-      if (!["bind", "bind-folder"].includes(action)) state.chapters[key] = await chapterThread(directory, action === "new" ? null : previous);
+    } else {
+      throw new Error("Link this tab to a chapter first.");
     }
     await fs.writeFile(stateFile + ".tmp", JSON.stringify(state), { mode: 0o600 });
     await fs.rename(stateFile + ".tmp", stateFile);
     return status();
   }
 
-  // One profile writer. Two tabs linking the same folder share the first thread,
-  // and a second reset based on an obsolete thread ID cannot overwrite the first.
+  // Serialize updates to the shared script bindings and instruction roots.
   return (action, request, scriptPath) => {
     const result = queue.then(() => perform(action, request, scriptPath));
     queue = result.catch(() => {});

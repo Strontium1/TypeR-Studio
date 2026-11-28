@@ -4,8 +4,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { mapPassage, remapPassage, preserveSelectedMarkers, validateReplacement } = require("../src/refine-passage");
-const { promptFor } = require("../src/refine-review");
+const { mapPassage, remapPassage, validateReplacement } = require("../src/refine-passage");
+const { reviewEntries, reviewPrompt } = require("../src/pi-review");
 
 async function fixture() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "typer-refine-"));
@@ -39,23 +39,21 @@ async function fixture() {
     assert.throws(() => validateReplacement(mapped, ""));
     const wholeLine = await mapPassage({ directory, text: en, start: en.indexOf('"": Same'), end: en.indexOf("\n", en.indexOf('"": Same')) });
     assert.ok(!wholeLine.context.contextEntries.some(item => item.entry === 1), "A fully selected entry is not duplicated in the context");
-    assert.equal(preserveSelectedMarkers(wholeLine, "Different words."), '"": Different words.');
-    assert.equal(validateReplacement(wholeLine, preserveSelectedMarkers(wholeLine, "Different words.")), true);
-    assert.throws(() => validateReplacement(wholeLine, preserveSelectedMarkers(wholeLine, "OT: injected tag")), /tag/);
+    assert.equal(validateReplacement(wholeLine, '"": Different words.'), true);
+    assert.throws(() => validateReplacement(wholeLine, "OT: injected tag"), /tag/);
     const secondEntry = en.indexOf("Same words", en.indexOf("Same words") + 1);
     const multiStart = en.indexOf("here.", secondEntry);
     const multiEnd = en.lastIndexOf("words") + "words".length;
     const multiline = await mapPassage({ directory, text: en, start: multiStart, end: multiEnd });
     assert.equal(multiline.selected, "here.\n// More words");
     assert.equal(validateReplacement(multiline, "again.\n// Revised words"), true);
-    assert.equal(preserveSelectedMarkers(multiline, "again.\nRevised words"), "again.\n// Revised words");
-    assert.equal(preserveSelectedMarkers(multiline, "again.\n// Revised words"), "again.\n// Revised words");
+    assert.throws(() => validateReplacement(multiline, "again.\nRevised words"), /continuation boundary/);
     assert.throws(() => validateReplacement(multiline, "again.\n// Revised words\n"), /line count/);
     const shifted = en.replace("Page 1\n", "Page 1\n# An unrelated note\n");
     const relocated = await remapPassage(mapped, { directory, text: shifted });
     assert.equal(relocated.context.entries[0].entry, 2);
     assert.equal(relocated.context.range.start, shifted.lastIndexOf("Same words") + 5);
-    const prompt = passage => promptFor({ directory, passage, instructions: [], reviewId: "fixture" });
+    const prompt = passage => reviewPrompt({ entry: reviewEntries(passage)[0], context: passage.context.contextEntries, sources: [] });
     assert.deepEqual(prompt(relocated), prompt(mapped), "Remapping does not add local anchors or unrelated text to the prompt");
     await assert.rejects(remapPassage(mapped, { directory, text: en.replace("here.\n//", "again.\n//") }), /reviewed lines/);
     const changedMarker = en.replace('"": Same words here.\n//', '"":  Same words here.\n//');
@@ -76,8 +74,6 @@ async function fixture() {
     const noteCross = await mapPassage({ directory, text: withNote, start: withNote.indexOf("More words"), end: withNote.indexOf("Third") + 5 });
     assert.equal(validateReplacement(noteCross, noteCross.selected.replace("Third", "Last")), true);
     assert.throws(() => validateReplacement(noteCross, noteCross.selected.replace("Pending detail", "Discarded")), /note/);
-    const changedNote = preserveSelectedMarkers(noteCross, noteCross.selected.replace("Pending detail", "Discarded"));
-    assert.throws(() => validateReplacement(noteCross, changedNote), /note/);
     assert.throws(() => validateReplacement(multiline, "again.\n//\rwrong"));
     await assert.rejects(mapPassage({ directory, text: en, start, end: start + 5, sourceName: "../en.txt" }), /filename/);
 
