@@ -83,7 +83,7 @@ test("line alternatives filter duplicates and unchanged wording, and a focused r
 
 test("page and line calls resume one session, apply exact scoped proposals, and record one batch", async t => {
   const fx = await fixture(t);
-  await fs.writeFile(path.join(fx.root, "AGENTS.md"), "TypeR Pi: manual apply allowed\nROOT ONE");
+  await fs.writeFile(path.join(fx.root, "AGENTS.md"), "Review wording against the Japanese. ROOT ONE");
   const local = path.join(fx.directory, "AGENTS.md");
   await fs.writeFile(local, "CHAPTER ONE");
   const { execute, calls, replies } = transport();
@@ -94,6 +94,7 @@ test("page and line calls resume one session, apply exact scoped proposals, and 
   replies.push({ changes: [change("p1:1", ["Let's go.", "It's late."]), change("p1:2", ["Okay."])] });
   const page = await service.run("pi-review", request);
   assert.equal(page.multi, true);
+  assert.equal(page.applyAllowed, true, "ordinary chapter rules permit the user to apply the draft");
   assert.equal(page.rows[0].recommendation.text, '"": Let\'s go.\n// It\'s late.');
   assert.equal(calls[0].sessionFile, null);
   assert(!calls[0].prompt.includes("ROOT ONE"));

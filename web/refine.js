@@ -97,7 +97,7 @@
       if (item.result && !item.textApplied) {
         if (!origin) warning = "Return to the reviewed script tab to apply the suggestion.";
         else if (item.check?.revision === revision) warning = item.check.error || "";
-        if (!warning && !item.result.applyAllowed) warning = "This chapter allows Pi suggestions only. Applying changes requires chapter approval.";
+        if (!warning && !item.result.applyAllowed) warning = "This chapter's instructions set Pi to suggestions only.";
       }
       stale.hidden = !warning;
       if (stale.textContent !== warning) stale.textContent = warning;
