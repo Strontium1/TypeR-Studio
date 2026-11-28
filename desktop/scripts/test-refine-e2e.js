@@ -76,7 +76,7 @@ async function launch() {
       const fs = process.getBuiltinModule("fs/promises"), path = process.getBuiltinModule("path");
       const link = createChapterChats(app.getPath("userData"), () => { throw Error("Unexpected picker"); });
       let piCounter = 0;
-      global.piFixture = { mode: "", requests: [], records: [], pending: 0 };
+      global.piFixture = { mode: "", requests: [], routes: [], records: [], pending: 0 };
       const service = createPiRefine(link, app.getPath("userData"), async (request, options) => {
         const state = global.piFixture;
         if (request.action === "catalog") {
@@ -87,8 +87,8 @@ async function launch() {
             await fs.writeFile(path.join(home, "install", "current-version"), "0.9.0");
             return discoverPi(home);
           }
-          return { version: "fixture", models: ["opencode-go", "openrouter"].map(provider => ({ provider,
-            id: provider === "opencode-go" ? "gpt-6-luna" : "openai/gpt-5.4-mini", name: provider, efforts: ["off", "low"], image: true })) };
+          return { version: "fixture", models: [["opencode-go", "gpt-6-luna"], ["openrouter", "openai/gpt-5.4-mini"], ["openai", "gpt-6.2-sol"]]
+            .map(([provider, id]) => ({ provider, id, name: provider, efforts: ["off", "low"], image: true, supportsFastMode: provider === "openai" })) };
         }
         if (request.action === "record") {
           if (state.mode === "history-error") throw Error("Fixture history write failed");
@@ -96,6 +96,7 @@ async function launch() {
           return { recorded: true };
         }
         state.requests.push(request.prompt);
+        state.routes.push(request.route);
         if (state.mode === "provider-error") throw Error("Pi provider could not complete the review (HTTP 429).");
         if (state.mode === "hold") {
           state.pending++;
@@ -119,7 +120,9 @@ async function launch() {
         }
         const file = request.sessionFile || path.join(request.sessionDir, `fixture-${++piCounter}.jsonl`);
         await fs.writeFile(file, "test");
-        return { file, sessionId: path.basename(file), route: { provider: request.route.provider, id: request.route.model }, text: JSON.stringify(answer) };
+        const { provider, model, fastMode } = request.route;
+        const serviceTier = provider === "openai" ? (fastMode && state.mode !== "standard-tier" ? "priority" : "default") : undefined;
+        return { file, sessionId: path.basename(file), route: { provider, id: model, fastMode, serviceTier }, text: JSON.stringify(answer) };
       });
       ipcMain.removeHandler("chapter-refine");
       ipcMain.handle("chapter-refine", (_event, action, request) => service.run(action, request));
@@ -262,6 +265,7 @@ async function piRegression() {
   assert.equal(await host.getByLabel("Provider", { exact: true }).inputValue(), route.provider);
   assert.equal(await host.getByLabel("Pi model", { exact: true }).inputValue(), route.model);
   assert.equal(await host.getByLabel("Pi reasoning effort", { exact: true }).inputValue(), route.effort);
+  assert.equal(await button("Fast mode").isVisible(), chatgptPi);
   for (const label of ["Backend", "Reviewers", "Sub 1", "Sub 2", "Sub 3"]) {
     assert.equal(await host.getByLabel(label, { exact: true }).count(), 0, label + " must be absent even with old saved reviewer slots");
   }
@@ -395,6 +399,39 @@ async function piRegression() {
   if (simulatedPi) {
     const dismiss = () => button("Dismiss", host.locator(".pi-refine__session")).click();
     const setMode = mode => app.evaluate((_, mode) => { global.piFixture.mode = mode; }, mode);
+    const fast = button("Fast mode");
+    await choose({ text: pageSelection, configure: true });
+    await routeSelect("openai", "gpt-6.2-sol");
+    assert.equal(await fast.getAttribute("aria-pressed"), "false");
+    await fast.focus();
+    await fast.press("Space");
+    assert.equal(await fast.getAttribute("aria-pressed"), "true");
+    await button("Run review").click();
+    await waitReady(status().filter({ hasText: / · Fast$/ }));
+    const speedChat = activePiState().id;
+    assert.equal(await app.evaluate(() => global.piFixture.routes.at(-1).fastMode), true);
+    const draftBefore = await pageReview().locator(".pi-refine__row .pi-refine__text").allTextContents();
+    await fast.click();
+    assert.equal(await fast.getAttribute("aria-pressed"), "false");
+    assert.deepEqual(await pageReview().locator(".pi-refine__row .pi-refine__text").allTextContents(), draftBefore);
+    await button("Refine page 1 entry 1", pageReview()).click();
+    await waitReady(lineCard());
+    assert.equal(activePiState().id, speedChat);
+    assert.equal(await app.evaluate(() => global.piFixture.routes.at(-1).fastMode), false);
+    await fast.click();
+    await dismiss();
+    await choose({ text: pageSelection, configure: true });
+    await fast.waitFor();
+    assert.equal(await fast.getAttribute("aria-pressed"), "true");
+    await setMode("standard-tier");
+    await button("Run review").click();
+    await waitReady(status().filter({ hasText: / · Standard \(Fast unavailable\)$/ }));
+    assert.equal(activePiState().id, speedChat);
+    await setMode("");
+    await routeSelect();
+    assert(!(await fast.isVisible()));
+    await dismiss();
+    console.log("Pi Fast toggle, saved preference, chapter chat reuse, and reported Standard fallback passed.");
     const startPage = async () => {
       await choose({ text: pageSelection, configure: true });
       await button("Run review").click();

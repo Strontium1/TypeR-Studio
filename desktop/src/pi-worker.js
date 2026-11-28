@@ -8,6 +8,7 @@ const { createInterface } = require("node:readline");
 const send = message => process.stdout.write(JSON.stringify(message) + "\n");
 const digest = value => createHash("sha256").update(value).digest("hex");
 const type = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp" };
+const supportsFastMode = model => model.provider === "openai" && ["openai-responses", "openai-codex-responses"].includes(model.api);
 
 function explainError(message) {
   if (!message) return "";
@@ -63,14 +64,15 @@ async function run(request, controller) {
   });
   try {
     const describe = model => ({ provider: model.provider, id: model.id, name: model.name,
-      efforts: getSupportedThinkingLevels(model), image: model.input.includes("image") });
+      efforts: getSupportedThinkingLevels(model), image: model.input.includes("image"), supportsFastMode: supportsFastMode(model) });
     if (request.action === "catalog") {
       const available = await runtime.getAvailable(undefined, { signal: controller.signal });
       return { version: install.version, models: available.filter(model => runtime.getPhysicalModel(model.provider, model.id)).map(describe) };
     }
-    const { provider, model: modelId, effort } = request.route;
+    const { provider, model: modelId, effort, fastMode = false } = request.route;
     const model = runtime.getPhysicalModel(provider, modelId);
     if (!model || !runtime.hasConfiguredAuth(provider)) throw new Error("The selected Pi model or provider is unavailable. Check your Pi configuration and choose a model again.");
+    if (fastMode && !supportsFastMode(model)) throw new Error("The selected Pi model cannot request OpenAI Fast mode.");
     const efforts = getSupportedThinkingLevels(model);
     if (!efforts.includes(effort)) throw new Error("The selected reasoning effort is unavailable for this Pi model.");
     const sessionManager = request.sessionFile ? sdk.SessionManager.open(request.sessionFile, request.sessionDir, request.directory) :
@@ -119,14 +121,30 @@ async function run(request, controller) {
     const { session } = await sdk.createAgentSession({ cwd: request.directory, agentDir: request.sessionDir,
       modelRuntime: runtime, model, thinkingLevel: effort, sessionManager, resourceLoader: resources,
       settingsManager: settings, tools: [reader.name], customTools: [reader] });
+    let requestedTier, serviceTier;
+    if (supportsFastMode(model)) {
+      const { onPayload, onProviderStreamEvent } = session.agent;
+      session.agent.onPayload = async (payload, selected) => {
+        const request = await onPayload?.(payload, selected) ?? payload;
+        serviceTier = undefined;
+        // Pi's simple stream drops provider-specific options before building the body.
+        requestedTier = fastMode ? "priority" : "default";
+        return { ...request, service_tier: requestedTier };
+      };
+      session.agent.onProviderStreamEvent = async (event, selected) => {
+        if (["response.completed", "response.done"].includes(event?.type)) serviceTier = event.response?.service_tier;
+        await onProviderStreamEvent?.(event, selected);
+      };
+    }
     const abort = () => { session.abort().catch(() => {}); };
     controller.signal.addEventListener("abort", abort, { once: true });
     const calls = [];
     const off = session.subscribe(event => {
       if (event.type === "message_end" && event.message.role === "assistant") {
         const { provider, model, stopReason, usage, errorMessage } = event.message;
-        calls.push({ provider, model, stopReason, usage });
-        if (errorMessage) calls.at(-1).error = explainError(errorMessage);
+        calls.push({ provider, model, stopReason, usage, requestedTier, serviceTier });
+        if (errorMessage) calls.at(-1).error = fastMode && /service[ _-]?tier|priority|fast mode/i.test(errorMessage)
+          ? "Fast mode was rejected. Turn it off or choose another OpenAI model" : explainError(errorMessage);
       }
       if (event.type === "tool_execution_start") send({ progress: "Reading chapter sources…" });
     });
@@ -147,7 +165,7 @@ async function run(request, controller) {
       const text = session.getLastAssistantText();
       if (!text) throw new Error("Pi returned an empty review.");
       return { text, file: sessionManager.getSessionFile(), sessionId: sessionManager.getSessionId(),
-        route: { ...describe(model), effort: session.thinkingLevel }, calls, reads,
+        route: { ...describe(model), effort: session.thinkingLevel, fastMode, serviceTier: last.serviceTier }, calls, reads,
         requestBytes: Buffer.byteLength(prompt), latencyMs: Math.round(performance.now() - started), tools: session.getActiveToolNames() };
     } finally {
       off();

@@ -12,7 +12,11 @@
     };
     const settings = make("div", "refine-review__settings pi-refine__settings");
     const provider = make("select"), model = make("select"), effort = make("select");
-    settings.append(field("Provider", provider), field("Pi model", model), field("Pi reasoning effort", effort));
+    const fast = action("\u26a1\ufe0e", () => { fastMode = !fastMode; changeRoute(route(), true); },
+      { "aria-label": "Fast mode", "aria-pressed": "false", title: "Fast mode can use more of your OpenAI allowance" });
+    fast.classList.add("pi-refine__fast");
+    fast.hidden = true;
+    settings.append(field("Provider", provider), field("Pi model", model), field("Pi reasoning effort", effort), fast);
     const session = make("div", "refine-review__actions pi-refine__session");
     const newChat = action("Start new chat", reset);
     const before = action("Run review", () => run("review"));
@@ -21,6 +25,7 @@
     const reviewed = make("div", "pi-refine__results");
     root.append(settings, session, reviewed);
     let catalog, response, state, row, line, chosen, draft = new Map(), results = new Map(), history = [];
+    let fastMode = false;
     let apply, undoEdit, undoApply, accept, send, question, options, lineCard, list, changes;
     const rowControls = new Map();
     const select = (select, label, values, saved) => {
@@ -29,7 +34,8 @@
       select.value = saved || "";
     };
     const currentModel = () => catalog?.models.find(item => item.provider === provider.value && item.id === model.value);
-    const route = () => ({ provider: provider.value, model: model.value, effort: effort.value });
+    const canUseFast = () => provider.value === "openai" && currentModel()?.supportsFastMode;
+    const route = () => ({ provider: provider.value, model: model.value, effort: effort.value, ...(canUseFast() ? { fastMode } : {}) });
     const available = () => Boolean(currentModel()?.efforts.includes(effort.value));
     function efforts(wanted) {
       const levels = currentModel()?.efforts || [];
@@ -47,6 +53,7 @@
 
     function setCatalog(next, saved = {}) {
       catalog = next;
+      fastMode = saved.fastMode === true;
       const providers = [...new Set(catalog?.models.map(item => item.provider))];
       select(provider, "Choose provider", providers.map(id => [id, id]), saved.provider);
       models(saved.model, saved.effort);
@@ -59,6 +66,9 @@
       provider.disabled = busy || !catalog || applied;
       model.disabled = provider.disabled || !provider.value;
       effort.disabled = model.disabled || !currentModel();
+      fast.hidden = !canUseFast();
+      fast.disabled = effort.disabled;
+      fast.setAttribute("aria-pressed", String(fastMode));
       newChat.disabled = busy || !ready || applied;
       before.disabled = busy || !ready || !origin || !available() || applied;
       before.textContent = response ? "Review again" : "Run review";

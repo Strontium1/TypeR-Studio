@@ -103,7 +103,7 @@
       if (stale.textContent !== warning) stale.textContent = warning;
     }
     function savePiRoute(route) {
-      preferences = { piRoute: route };
+      preferences = { piRoute: { fastMode: preferences.piRoute?.fastMode === true, ...route } };
       try { localStorage.setItem(preferencesKey, JSON.stringify(preferences)); } catch { /* Changes still apply for this panel session. */ }
     }
     function connectDrag(header) {
@@ -179,7 +179,12 @@
       const item = { ...snapshot, ui, busy: true, result: null };
       active = item;
       item.pi = window.TypeRPiRefine.create({ host, root: ui.body, action, field: modelField,
-        changeRoute: route => { savePiRoute(route); refreshControls(item); if (item.result) setStatus("Run the review again to use the new route.", "Ready"); },
+        changeRoute: (route, speedOnly) => {
+          savePiRoute(route);
+          refreshControls(item);
+          if (speedOnly) setStatus(`Fast mode ${route.fastMode ? "on" : "off"} for the next request.`, "Ready");
+          else if (item.result) setStatus("Run the review again to use the new route.", "Ready");
+        },
         run: (mode, options) => requestPi(item, mode, options), commit: selection => applyPi(item, selection),
         undo: () => undoPi(item), reset: () => newPiChat(item), go: goToSelection, close: () => close(true) });
       if (desktop.onRefineProgress) active.unsubscribe = desktop.onRefineProgress((event) => {
@@ -299,7 +304,10 @@
         item.ui.location.textContent = `${script} · ${pages.length === 1 ? "Page" : "Pages"} ${pages.join(", ")}`;
         item.ui.location.hidden = false;
         item.pi.show(result, mode === "review", Boolean(options.question));
-        setStatus(`${result.route.provider} · ${result.route.name || result.route.id}`, "Ready");
+        const { provider, name, id, fastMode, serviceTier } = result.route;
+        const speed = !fastMode ? "" : ["fast", "priority"].includes(serviceTier) ? " · Fast" :
+          serviceTier === "default" ? " · Standard (Fast unavailable)" : " · Fast requested";
+        setStatus(`${provider} · ${name || id}${speed}`, "Ready");
       } catch (error) { if (active === item) setStatus(refineError(error, "Pi review failed."), "Failed"); }
       finally { if (active === item) { item.busy = false; refreshControls(item); checkPassage(item); } }
     }
