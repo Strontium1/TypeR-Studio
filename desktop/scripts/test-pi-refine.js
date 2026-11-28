@@ -73,6 +73,10 @@ test("line alternatives filter duplicates and unchanged wording, and a focused r
   const reply = lineReply(JSON.stringify({ options: [line("minimal", ["Okay."]), line("natural", ["Okay."]), line("shorter", ["All right."])], recommended: "natural" }), entry, passage);
   assert.equal(reply.options.size, 1);
   assert.equal(reply.recommended, "minimal");
+  const titleCase = lineReply(JSON.stringify({ options: [line("Minimal edit", ["Okay."])], recommended: "Minimal" }), entry, passage, "minimal");
+  assert.equal(titleCase.options.get("minimal").label, "minimal");
+  assert.equal(titleCase.recommended, "minimal");
+  assert.throws(() => lineReply(JSON.stringify({ options: [line("Natural", ["Okay."]), line("natural", ["Fine."])], recommended: "natural" }), entry, passage), /invalid option label/);
   assert.throws(() => lineReply(JSON.stringify({ options: [line("natural", ['"": Okay.'])], recommended: "natural" }), entry, passage), /invalid wording/);
   assert.throws(() => lineReply(JSON.stringify({ options: [line("shorter", ["Fine."])], recommended: "shorter" }), entry, passage, "natural"), /invalid option label/);
 });
