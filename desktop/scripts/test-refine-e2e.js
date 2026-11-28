@@ -461,7 +461,7 @@ async function piRegression() {
     for (const mode of ["missing", "incompatible"]) {
       await setMode(mode);
       await choose({ text: pageSelection, configure: true });
-      await waitReady(status().filter({ hasText: /Pi 1\.6\.x is required/ }));
+      await waitReady(status().filter({ hasText: /Pi 1\.6\.x or 1\.7\.x/ }));
       assert(await button("Run review").isDisabled());
       await dismiss();
     }

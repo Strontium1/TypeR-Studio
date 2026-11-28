@@ -136,8 +136,16 @@ test("page and line calls resume one session, apply exact scoped proposals, and 
 test("a missing or incompatible managed Pi install is reported before launch", async t => {
   const { temp } = await fixture(t);
   const home = path.join(temp, "agent");
-  await assert.rejects(discoverPi(home), /Pi 1\.6\.x is required/);
+  await assert.rejects(discoverPi(home), /Pi 1\.6\.x or 1\.7\.x/);
   await fs.mkdir(path.join(home, "install"), { recursive: true });
   await fs.writeFile(path.join(home, "install", "current-version"), "0.9.0\n");
-  await assert.rejects(discoverPi(home), /Pi 1\.6\.x is required/);
+  await assert.rejects(discoverPi(home), /Pi 1\.6\.x or 1\.7\.x/);
+  for (const version of ["1.6.1", "1.7.0"]) {
+    const pkg = path.join(home, "install", "releases", version, "node_modules", "@earendil-works", "pi-coding-agent");
+    await fs.mkdir(path.join(pkg, "dist"), { recursive: true });
+    await fs.writeFile(path.join(pkg, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version }));
+    await fs.writeFile(path.join(pkg, "dist", "index.js"), "");
+    await fs.writeFile(path.join(home, "install", "current-version"), version + "\n");
+    assert.equal((await discoverPi(home)).version, version);
+  }
 });

@@ -4,13 +4,13 @@ const os = require("node:os");
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 
-const installError = () => new Error("Pi 1.6.x is required for Refine. Install or update managed Pi, then reopen Refine options.");
+const installError = () => new Error("Refine needs a managed Pi 1.6.x or 1.7.x installation. Check Pi, then reopen Refine options.");
 
 async function discoverPi(home = path.join(os.homedir(), ".pi", "agent")) {
   const root = path.join(home, "install");
   try {
     const version = (await fs.readFile(path.join(root, "current-version"), "utf8")).trim();
-    if (!/^1\.6\.\d+$/.test(version)) throw installError();
+    if (!/^1\.(?:6|7)\.\d+$/.test(version)) throw installError();
     const pkg = path.join(root, "releases", version, "node_modules", "@earendil-works", "pi-coding-agent");
     const manifest = JSON.parse(await fs.readFile(path.join(pkg, "package.json"), "utf8"));
     if (manifest.name !== "@earendil-works/pi-coding-agent" || manifest.version !== version) throw installError();
