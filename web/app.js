@@ -6479,31 +6479,38 @@
     const selection = doc && doc.state.selection;
     if (!selection || doc.state.quickMask) return;
     let account = Gen.load();
-    // Each separate part of the selection gets its own generation, on its own layer, as Remove
-    // Text does: the model sees one place at a time. Nothing to describe: the parts on a plain
-    // background are filled with that colour at once, as the Bubble Cleaner does, and only the
-    // rest goes to the model.
+    const prompt = gen.prompt.trim();
+    // LaMa always inpaints the selection. Models that take a prompt do the same when given
+    // one. For automatic cleanup with those models, fill plain backgrounds with their colour.
+    const useModelForAll = (settings) => (Gen.isLocal(settings.service) && Gen.modelOf(settings) === "lama-manga")
+      || (Gen.takesPrompt(settings) && Boolean(prompt));
+    const full = Mask && ops.selectionFullMask(selection);
     let plain = [];
-    let targets = [selection];
-    if (Mask) {
-      const described = Gen.takesPrompt(account) && gen.prompt.trim();
-      const full = ops.selectionFullMask(selection);
-      const areas = described ? Mask.split(full, doc.width, doc.height, textLink(doc)) : selectionAreas(doc, full, ops.reshapePage());
+    let toGenerate = [];
+    if (Mask && !useModelForAll(account)) {
+      const areas = selectionAreas(doc, full, ops.reshapePage());
       plain = areas.filter((area) => area.plain);
-      const art = areas.filter((area) => !area.plain);
-      if (plain.length && !art.length) {
+      toGenerate = areas.filter((area) => !area.plain);
+      if (plain.length && !toGenerate.length) {
         fillPlainAreas(doc, plain, "Generative Fill");
         ops.deselect();
         schedule(false);
         return;
       }
-      // A single part keeps the selection as it was drawn
-      if (art.length > 1 || plain.length) targets = art.map((area) => ops.maskSelection(area.data, area.width, area.height, area.left, area.top, "mask"));
     }
     if (!Gen.ready(account)) {
       account = await generativeSettings();
       if (!account || !Gen.ready(account) || app.doc !== doc || doc.state.selection !== selection) return;
     }
+    // Use the final model in case it was changed in Settings. Each separate part gets its
+    // own generation, and a single part keeps the selection as it was drawn.
+    if (Mask && useModelForAll(account)) {
+      plain = [];
+      toGenerate = Mask.split(full, doc.width, doc.height, textLink(doc));
+    }
+    const targets = toGenerate.length > 1 || plain.length
+      ? toGenerate.map((area) => ops.maskSelection(area.data, area.width, area.height, area.left, area.top, "mask"))
+      : [selection];
     if (!(await agreeToDownload(account)) || app.doc !== doc || doc.state.selection !== selection) return;
     // A paid model, several parts: what it will cost, asked first
     const price = Gen.priceOf(account, account.service, Gen.modelOf(account));
@@ -6520,7 +6527,7 @@
       ops.deselect();
     }
     const activeIds = doc.state.activeIds.slice();
-    const prompt = Gen.takesPrompt(account) ? gen.prompt.trim() : "";
+    const modelPrompt = Gen.takesPrompt(account) ? prompt : "";
     targets.forEach((target) => {
       genJobs.push({
         id: ++genJobCount,
@@ -6530,7 +6537,7 @@
         from: selection,
         activeIds,
         size: [doc.width, doc.height],
-        prompt,
+        prompt: modelPrompt,
         account,
         state: "waiting",
         percent: 0,
