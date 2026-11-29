@@ -4,7 +4,9 @@
 // TypeR Studio closes after a first session long enough to judge (the desktop app; a browser
 // can't show anything as a tab closes, so the web asks at the next start), then of those who
 // came back on several days, at a quiet moment (nothing open, nothing being drawn or typed).
-// Help → Send Feedback… brings it anytime.
+// Help → Send Feedback… brings it anytime. With it go what tells which TypeR Studio it's about:
+// the installed app's version, the newest commit in its files, the system and the browser, and
+// how it was asked; and a Discord username, only if one is given, so that someone can answer.
 
 (function () {
   "use strict";
@@ -23,6 +25,9 @@
   const QUIET = 5 * 1000;
   const CHECK_EVERY = 15 * 1000;
   const MAX_TEXT = 2000;
+  const MAX_CONTACT = 40;
+  // What goes with it, read meanwhile, isn't waited for longer
+  const DETAILS_WAIT = 1500;
   // Someone who used the app before this was counted: on their way to the questions already
   const USED = ["typer.web.settings", "typer.web.activeDocument", "typer.web.swatches", "typer.web.shortcuts", "typer.web.fontbarClosed"];
   const USED_DAYS = 3;
@@ -86,6 +91,67 @@
 
   const due = (state) => Boolean(state) && !state.sent && !state.off && (state.asks || 0) < MAX_ASKS && state.days >= DAYS_BEFORE && (!state.askedAt || Date.now() - state.askedAt >= ASK_AGAIN_DAYS * DAY);
 
+  /* ------------------------------ what goes with it ------------------------------ */
+
+  const ua = navigator.userAgent || "";
+  // The installed app's own version, which the desktop app puts in its user agent
+  const installed = () => (ua.match(/TypeR[ -]?Studio\/(\d+\.\d+\.\d+)/i) || [])[1];
+
+  // The desktop app has the next version of its files, used from its next start
+  let updateWaiting = false;
+  if (window.TypeRDesktop && window.TypeRDesktop.onUpdateReady) window.TypeRDesktop.onUpdateReady(() => { updateWaiting = true; });
+
+  const short = (version) => String(version || "").replace(/_/g, ".").split(".").slice(0, 2).join(".");
+  // The system, as precisely as it's said: a user agent freezes the versions of macOS (10.15) and
+  // Windows (10), which Chromium browsers, the desktop app with them, tell apart
+  const system = async () => {
+    let real = "";
+    try {
+      const data = navigator.userAgentData;
+      if (data && data.getHighEntropyValues) real = (await data.getHighEntropyValues(["platformVersion"])).platformVersion || "";
+    } catch (error) {
+      // Not said: the user agent alone
+    }
+    const ios = ua.match(/(?:iPhone|iPad|iPod).*? OS (\d+(?:_\d+)*)/);
+    const android = ua.match(/Android (\d+(?:\.\d+)?)/);
+    if (ios) return `iOS ${short(ios[1])}`;
+    // An iPad asks for the computer's version of sites, its Safari's version is the system's
+    if (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) return `iPadOS ${short((ua.match(/Version\/([\d.]+)/) || [])[1])}`.trim();
+    if (android) return `Android ${android[1]}`;
+    if (/CrOS/.test(ua)) return "ChromeOS";
+    if (/Windows/.test(ua)) {
+      const major = parseInt(real, 10);
+      if (!real || !Number.isFinite(major)) return "Windows";
+      return major >= 13 ? "Windows 11" : major > 0 ? "Windows 10" : "Windows 7/8";
+    }
+    if (/Macintosh|Mac OS X/.test(ua)) return real ? `macOS ${short(real)}` : "macOS";
+    if (/Linux/.test(ua)) return "Linux";
+    return "";
+  };
+
+  const BROWSERS = [
+    [/Electron\/(\d+)/, "Electron"],
+    [/Edg(?:e|A|iOS)?\/(\d+)/, "Edge"],
+    [/OPR\/(\d+)/, "Opera"],
+    [/SamsungBrowser\/(\d+)/, "Samsung Internet"],
+    [/(?:Firefox|FxiOS)\/(\d+)/, "Firefox"],
+    [/(?:Chrome|CriOS)\/(\d+)/, "Chrome"],
+    [/Version\/(\d+(?:\.\d+)?).*Safari/, "Safari"],
+  ];
+  const browser = () => {
+    for (const [pattern, name] of BROWSERS) {
+      const found = ua.match(pattern);
+      // Brave says it's Chrome
+      if (found) return `${name === "Chrome" && navigator.brave ? "Brave" : name} ${found[1]}`;
+    }
+    return "";
+  };
+
+  // The newest commit in the app's files (web/whats-new.js): which version of them this is
+  const build = () => (window.TypeRWhatsNew && window.TypeRWhatsNew.latest ? window.TypeRWhatsNew.latest().catch(() => null) : Promise.resolve(null));
+
+  const inTime = (promise) => Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), DETAILS_WAIT))]);
+
   /* -------------------------------- the window -------------------------------- */
 
   const STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8l2.8 5.8 6.3.9-4.6 4.4 1.1 6.3L12 17.2l-5.6 3 1.1-6.3-4.6-4.4 6.3-.9Z"/></svg>';
@@ -101,9 +167,11 @@
 
   let open = false;
 
-  const send = async (rating, text, state, first) => {
+  // from: "first" (about the first experience), "asked" (by itself) or "menu" (Help)
+  const send = async ({ rating, text, contact, state, from, details }) => {
     const desktop = window.TypeRDesktop;
     const touch = window.TypeRShell && window.TypeRShell.touch;
+    const [files, os] = await Promise.all([inTime(details.files), inTime(details.os)]);
     // Asked as the window closes, a network that never answers mustn't keep it open
     const response = await fetch(ENDPOINT, {
       signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(8000) : undefined,
@@ -115,18 +183,28 @@
         app: desktop ? `Desktop (${desktop.platform === "mac" ? "Mac" : "Windows"})` : window.TypeRMobile ? `Mobile (${window.TypeRMobile.platform === "ios" ? "iOS" : "Android"})` : touch ? "Web (touch)" : "Web",
         lang: lang(),
         days: state ? state.days : undefined,
-        kind: first ? "first" : undefined,
+        kind: from === "first" ? "first" : undefined,
+        from,
+        version: installed(),
+        commit: files ? files.id : undefined,
+        committed: files ? files.at : undefined,
+        update: updateWaiting || undefined,
+        system: os || undefined,
+        browser: browser() || undefined,
+        contact: contact || undefined,
       }),
     });
     if (!response.ok) throw new Error(String(response.status));
   };
 
-  // first: about the first experience, its own words
-  const ask = async ({ first } = {}) => {
+  // first: about the first experience, its own words. from: see send.
+  const ask = async ({ first, from = "menu" } = {}) => {
     if (!App() || open) return;
     const state = read();
     const draft = (state && state.draft) || {};
     let rating = draft.rating || 0;
+    // Read while the window is open
+    const details = { files: build(), os: system() };
 
     const body = el("div", "fb");
     const hero = el("div", "fb__hero", body);
@@ -171,6 +249,17 @@
     area.maxLength = MAX_TEXT;
     area.placeholder = T("A tool, a shortcut, something that gets in your way…");
     area.value = draft.text || "";
+    const reach = el("div", "fb__field", main);
+    const reachLabel = el("label", "fb__label", reach, T("Your Discord username, if you'd like an answer"));
+    const contactField = el("input", "fb__contact", reach);
+    contactField.id = reachLabel.htmlFor = "fb-contact";
+    contactField.type = "text";
+    contactField.maxLength = MAX_CONTACT;
+    contactField.autocomplete = "off";
+    contactField.spellcheck = false;
+    contactField.placeholder = T("Optional");
+    contactField.value = (state && state.contact) || "";
+    el("p", "fb__note", main, T("Sent with your feedback: the app's version and your system."));
     const note = el("p", "fb__note", main);
     const [before, after = ""] = T("You can also join the {discord} to hear about everything new in TypeR, or if you have a problem.").split("{discord}");
     const discord = el("a", "", null, T("Discord server"));
@@ -214,13 +303,16 @@
     const answer = await pending;
     open = false;
     const text = area.value.trim().slice(0, MAX_TEXT);
+    const contact = contactField.value.trim().slice(0, MAX_CONTACT);
+    // Kept for next time, whatever the answer
+    update({ contact: contact || undefined });
     if (!answer || !rating) {
       // What was written is there next time
       if (text || rating) update({ draft: { rating, text } });
       return false;
     }
     try {
-      await send(rating, text, read(), first);
+      await send({ rating, text, contact, state: read(), from: first ? "first" : from, details });
       // A word on the first experience still leaves the question asked after a few days
       update(first ? { firstSent: Date.now(), draft: null } : { sent: Date.now(), draft: null });
       App().toast(T("Thank you! Your feedback was sent."));
@@ -261,7 +353,7 @@
       }
       // Counted as asked as soon as it shows, whatever the answer
       update({ asks: (state.asks || 0) + 1, askedAt: Date.now() });
-      ask().catch((error) => console.warn("TypeR web: feedback", error));
+      ask({ from: "asked" }).catch((error) => console.warn("TypeR web: feedback", error));
     }, AFTER_START);
   };
 

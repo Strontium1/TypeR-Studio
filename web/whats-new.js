@@ -423,5 +423,9 @@
     await present({ notes: recent(data.notes), highlights: recentHighlights(data.highlights, newestOf(data)) }, T("Lately in TypeR Studio"));
   };
 
-  window.TypeRWhatsNew = { atStart, show };
+  // The newest commit's note, { id, at }, or null: which version of the app's files this is
+  // (web/feedback.js). The copy read at start when there was one, from the files then in use.
+  const latest = () => load().then((data) => (data.commits.length ? { id: data.commits[0].id, at: data.commits[0].at } : null));
+
+  window.TypeRWhatsNew = { atStart, show, latest };
 })();

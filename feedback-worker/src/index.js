@@ -29,6 +29,9 @@ const clip = (value, length) => (typeof value === "string" ? value.trim().slice(
 // Shown as it was typed: no markdown, no link previews, no mentions
 const plain = (text) => text.replace(/([\\`*_~|>#\[\]()-])/g, "\\$1").replace(/@/g, "@\u200b");
 
+const REPO = "https://github.com/ScanR/TypeR-Studio";
+const FROM = { first: "Asked after the first session", asked: "Asked by itself", menu: "Help → Send Feedback…" };
+
 const COLORS = [0xe5534b, 0xe5534b, 0xf2a33a, 0xf2d03a, 0x6cc644, 0x288edf];
 
 export default {
@@ -58,14 +61,34 @@ export default {
     const app = clip(data.app, 20) || "?";
     const lang = clip(data.lang, 10) || "?";
     const days = Number.isFinite(Number(data.days)) ? Math.max(0, Math.min(9999, Math.round(Number(data.days)))) : null;
+    // Sent by the app since it says which one it is: older ones send none of these
+    const version = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(data.version) ? data.version : "";
+    const commit = /^[0-9a-f]{7,40}$/.test(data.commit) ? data.commit.slice(0, 12) : "";
+    const committed = Date.parse(data.committed);
+    const system = clip(data.system, 40);
+    const browser = clip(data.browser, 40);
+    const from = FROM[data.from] || (data.kind === "first" ? FROM.first : "");
+    const contact = clip(data.contact, 40);
+
+    const files = commit
+      ? `[\`${commit}\`](${REPO}/commit/${commit})${Number.isFinite(committed) ? ` · <t:${Math.floor(committed / 1000)}:f>` : ""}${data.update === true ? "\nupdate waiting for the next start" : ""}`
+      : "";
+    const fields = [
+      { name: "App", value: plain(version ? `${app} ${version}` : app), inline: true },
+      files ? { name: "Files", value: files, inline: true } : null,
+      system || browser ? { name: "System", value: plain([system, browser].filter(Boolean).join(" · ")), inline: true } : null,
+      { name: "Language", value: plain(lang), inline: true },
+      days !== null ? { name: "Use", value: `${days} day${days === 1 ? "" : "s"}`, inline: true } : null,
+      from ? { name: "From", value: plain(from), inline: true } : null,
+      contact ? { name: "Discord", value: plain(contact), inline: true } : null,
+    ].filter(Boolean);
 
     const stars = "★".repeat(rating) + "☆".repeat(5 - rating);
-    const details = [app, `lang: ${lang}`, days !== null ? `${days} day${days === 1 ? "" : "s"} of use` : ""].filter(Boolean).join(" · ");
     const embed = {
       title: `${data.kind === "first" ? "First experience · " : ""}${stars}  ${rating}/5`,
       description: text ? plain(text) : "*No comment*",
       color: COLORS[rating],
-      footer: { text: details },
+      fields,
       timestamp: new Date().toISOString(),
     };
 

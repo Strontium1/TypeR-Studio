@@ -9755,6 +9755,8 @@
     else lt.textClickPoint.horizontal += ((verticalOf(lt) ? grow : -grow) / 2 / doc.width) * 100;
   };
   const boxFollowsSize = (base, next, doc) => {
+    // Only when asked (Character panel: Box Follows Size); off, the box stays, as in Photoshop
+    if (!app.textDefaults.boxFollowsSize) return next;
     const ratio = sizeRatio(base.params.layerText, next.params.layerText);
     if (!(ratio > 0) || Math.abs(ratio - 1) < 1e-6) return next;
     const lt = next.params.layerText;
