@@ -141,6 +141,67 @@ async function main() {
     console.log("ok alignment on: existing registration still corrects a 12-pixel global shift");
     assert.deepEqual(await controls(false, true), { align: true, tones: false });
     assert.deepEqual(await page.evaluate(() => { const saved = window.TypeRGenerative.load(); return [saved.alignResult, saved.matchTones]; }), [false, true]);
+
+    const blankFill = async (service, mixed, expected) => {
+      const backgrounds = await page.evaluate(async ({ service, mixed }) => {
+        const { ops } = window.TypeRPhotoshop;
+        const Gen = window.TypeRGenerative;
+        Gen.save({ ...Gen.load(), service });
+        const canvas = document.createElement("canvas");
+        const size = canvas.width = canvas.height = 384;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "white";
+        ctx.fillRect(0, 0, size, size);
+        ctx.fillStyle = "black";
+        ctx.fillRect(86, 86, 6, 12);
+        if (mixed) {
+          for (let x = 206; x < 344; x += 8) ctx.fillRect(x, 206, 4, 138);
+        }
+        const blob = await new Promise(resolve => canvas.toBlob(resolve));
+        await window.TypeRApp.openFiles([new File([blob], `Synthetic ${service} ${mixed ? "mixed" : "plain"}.png`, { type: "image/png" })]);
+        const full = new Uint8ClampedArray(size * size);
+        for (const [left, top] of mixed ? [[78, 78], [258, 258]] : [[78, 78]]) {
+          for (let y = top; y < top + 24; y++) full.fill(255, y * size + left, y * size + left + 24);
+        }
+        window.auditFills = { generated: [], plain: 0, done: 0 };
+        Gen.generate = async ({ settings, prompt, canvas }) => {
+          window.auditFills.generated.push([Gen.modelOf(settings), prompt]);
+          return createImageBitmap(canvas);
+        };
+        if (!window.auditFillHooks) {
+          const { generativeFill, fillPlain } = ops;
+          ops.generativeFill = async function (...args) {
+            const result = await generativeFill.apply(this, args);
+            if (result.outcome === "done") window.auditFills.done++;
+            return result;
+          };
+          ops.fillPlain = function (doc, areas, ...args) {
+            window.auditFills.plain += areas.length;
+            return fillPlain.call(this, doc, areas, ...args);
+          };
+          window.auditFillHooks = true;
+        }
+        ops.quietSelection(ops.fullMaskSelection(full, "mask"), "Synthetic selection");
+        return window.TypeRTextMask.areasOf(full, ctx.getImageData(0, 0, size, size).data, size, size, 1, 2)
+          .map(area => Boolean(area.plain));
+      }, { service, mixed });
+      assert.deepEqual(backgrounds, mixed ? [true, false] : [true]);
+      await page.evaluate(() => window.TypeRApp.MENUS.flatMap(entry => entry[1] || []).find(entry => entry?.label === "Generative Fill…").action());
+      await page.waitForFunction(() => document.querySelector("#ctxbar .ctxbar__prompt"));
+      await page.evaluate(service => {
+        const input = document.querySelector("#ctxbar .ctxbar__prompt");
+        if (input.disabled !== (service === "local")) throw Error("Unexpected prompt state");
+        input.value = "";
+        input.dispatchEvent(new Event("input"));
+        Array.from(document.querySelectorAll("#ctxbar button")).find(button => button.textContent.trim() === "Generate").click();
+      }, service);
+      await page.waitForFunction(({ done, plain }) => window.auditFills.done + window.auditFills.plain >= done + plain, expected);
+      assert.deepEqual(await page.evaluate(() => window.auditFills), expected);
+    };
+    await blankFill("local", false, { generated: [["lama-manga", ""]], plain: 0, done: 1 });
+    await blankFill("local", true, { generated: [["lama-manga", ""], ["lama-manga", ""]], plain: 0, done: 2 });
+    await blankFill("google", false, { generated: [], plain: 1, done: 0 });
+    console.log("ok blank prompt: LaMa inpaints plain and mixed selections; Google still cleans a plain background directly");
     assert.deepEqual(errors, []);
     console.log("ok controls remain independent; no renderer errors");
   } finally {
