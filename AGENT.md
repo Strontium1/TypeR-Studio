@@ -350,6 +350,12 @@ profile or working manga. In isolated launches use `TYPER_TEST=1`,
 `TYPER_TEST_API=1`, `TYPER_USER_DATA=<temporary profile>`, and `TYPER_NO_UPDATE=1`.
 Do not set these globally or persist them in the normal launcher.
 
+For the broad `desktop/scripts/test-e2e.js` suite on Windows, set both `TMP`
+and `TEMP` for the test process to an existing ignored build directory outside
+the system temp folder. Chromium can open the suite's PSD from system temp but
+refuse to write it back. Using a fixture directory under `desktop/dist` lets
+the native open, Save and Photoshop handoff checks exercise writable files.
+
 Before and after installation, verify:
 
 - A multi-page folder opens; a later page opened by the panel retains a real
