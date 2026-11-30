@@ -1127,5 +1127,5 @@
     return running;
   };
 
-  window.TypeROnboarding = { due, run, workspaceChoice };
+  window.TypeROnboarding = { due, run, workspaceChoice, workspacePicture };
 })();

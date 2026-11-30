@@ -11,7 +11,8 @@
     "3cfa04181550": "Drag layers with the Move tool onto another page's tab to copy them there, and layers dragged from the Layers panel land where you drop them (Shift: same place)",
     "4ec60c345208": "Add the Pen (P): paths to select (Cmd+Enter), fill or stroke with the Brush",
     "db9990b5e3cf": "Learn Auto Perspective (A) in 2 minutes, with its guide and an 8-step practice",
-    "9e7409c4ea0e": "Generative Fill erases large hand-drawn sound effects too"
+    "9e7409c4ea0e": "Generative Fill erases large hand-drawn sound effects too",
+    "555a81522e60": "Scale text box with size is now an option for paragraph text, under Size in the Character panel"
   },
   "fr": {
     "2426e6b1a4e8": "Remplissage génératif avec LaMa Manga, calculé sur l’appareil",
@@ -68,7 +69,8 @@
     "31abbbe00873": "Une fois par jour, TypeR Studio envoie des statistiques d’utilisation anonymes (combien de fois chaque outil sert, les erreurs de l’app, rien sur vous ni vos fichiers) ; Paramètres > Statistiques d’utilisation anonymes pour les couper",
     "4ec60c345208": "Nouvelle Plume (P) : un tracé à sélectionner (Cmd+Entrée), à remplir ou à suivre au Pinceau",
     "db9990b5e3cf": "Apprenez la Perspective automatique (A) en 2 minutes, avec son guide et un entraînement en 8 étapes",
-    "9e7409c4ea0e": "Le Remplissage génératif efface aussi les grandes onomatopées dessinées"
+    "9e7409c4ea0e": "Le Remplissage génératif efface aussi les grandes onomatopées dessinées",
+    "555a81522e60": "« Adapter la zone de texte à la taille » devient une option des textes de paragraphe, sous Taille dans le panneau Caractère"
   },
   "hide": [
     "918a20130a57",
