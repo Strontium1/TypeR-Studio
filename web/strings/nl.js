@@ -149,6 +149,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Can": "Blikje",
     "Centre the text vertically in its box": "Tekst verticaal centreren in het tekstvak",
     "Vertical Text": "Verticale tekst",
+    "Right-to-Left Paragraph": "Alinea van rechts naar links",
+    "its lines read from right to left, with their punctuation at the end on the left. Off: from left to right.": "de regels lezen van rechts naar links, met het leesteken aan het eind links. Uit: van links naar rechts.",
     "Align top": "Boven uitlijnen",
     "Align bottom": "Onder uitlijnen",
     "Centre the text horizontally in its box": "Tekst horizontaal centreren in het tekstvak",

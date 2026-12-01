@@ -149,6 +149,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Can": "علبة",
     "Centre the text vertically in its box": "توسيط النص عموديًا داخل مربعه",
     "Vertical Text": "نص عمودي",
+    "Right-to-Left Paragraph": "فقرة من اليمين إلى اليسار",
+    "its lines read from right to left, with their punctuation at the end on the left. Off: from left to right.": "تُقرأ أسطرها من اليمين إلى اليسار، وعلامات الترقيم في نهايتها على اليسار. عند الإيقاف: من اليسار إلى اليمين.",
     "Align top": "محاذاة للأعلى",
     "Align bottom": "محاذاة للأسفل",
     "Centre the text horizontally in its box": "توسيط النص أفقيًا داخل مربعه",

@@ -149,6 +149,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Can": "Lon",
     "Centre the text vertically in its box": "Căn giữa văn bản theo chiều dọc trong hộp",
     "Vertical Text": "Văn bản dọc",
+    "Right-to-Left Paragraph": "Đoạn văn từ phải sang trái",
+    "its lines read from right to left, with their punctuation at the end on the left. Off: from left to right.": "các dòng đọc từ phải sang trái, dấu câu cuối nằm bên trái. Tắt: từ trái sang phải.",
     "Align top": "Căn trên",
     "Align bottom": "Căn dưới",
     "Centre the text horizontally in its box": "Căn giữa văn bản theo chiều ngang trong hộp",

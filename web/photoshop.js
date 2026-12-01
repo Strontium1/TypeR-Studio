@@ -596,7 +596,7 @@
         }
         const shown = shownText({ text, style: run.style });
         const m = measureCtx.measureText(shown);
-        placed.push({ run, shown, x: advance, size, scaleX, scaleY, shift });
+        placed.push({ run, shown, text, x: advance, size, scaleX, scaleY, shift });
         inkLeft = Math.min(inkLeft, advance - m.actualBoundingBoxLeft * scaleX);
         inkRight = Math.max(inkRight, advance + m.actualBoundingBoxRight * scaleX);
         advance += m.width * scaleX;
@@ -632,6 +632,176 @@
       at += run.text.length;
     });
     return out;
+  };
+
+  /* -------------------------- right to left -------------------------- */
+
+  // Arabic, Hebrew and the other scripts written from right to left. A paragraph runs from right
+  // to left when its Paragraph panel says so (Photoshop's Text Direction), or, when it says
+  // nothing, when its first letter is of one of these scripts, as a web page's dir="auto".
+  // In such a line, or in a line with words of these scripts, the pieces measured in reading
+  // order are put in the order they show (see showOrder), and each is drawn in the paragraph's
+  // direction, the browser setting its own letters. What a run of numbers is in it follows
+  // Unicode's rules (they read from left to right, whatever is around).
+  const RTL_LETTER = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}]/u;
+  const DIGIT = /[0-9\u0660-\u0669\u06F0-\u06F9]/;
+  const LETTER = /\p{L}/u;
+  // "r", "l", "n" for a number, null for what takes its direction from around it
+  const bidiClassOf = (ch) => (DIGIT.test(ch) ? "n" : !LETTER.test(ch) ? null : RTL_LETTER.test(ch) ? "r" : "l");
+  const firstStrongOf = (text) => {
+    for (const ch of String(text || "")) {
+      const kind = bidiClassOf(ch);
+      if (kind === "r") return "rtl";
+      if (kind === "l") return "ltr";
+    }
+    return null;
+  };
+  // "rtl" or "ltr": the paragraph's own, else its first letter's
+  const directionOf = (lt) => {
+    const paragraph = lt && lt.paragraphStyleRange && lt.paragraphStyleRange[0] && lt.paragraphStyleRange[0].paragraphStyle;
+    const said = paragraph && paragraph.directionType;
+    if (said === "dirRightToLeft") return "rtl";
+    if (said === "dirLeftToRight") return "ltr";
+    return (lt && firstStrongOf(lt.textKey)) || "ltr";
+  };
+  // Each character's level in Unicode's bidirectional algorithm, kept to what a line of a
+  // comic has: no embeddings, no isolates. Odd levels read from right to left. A mark and the
+  // second half of an emoji go with the letter before them.
+  const levelsOf = (text, rtl) => {
+    const base = rtl ? "r" : "l";
+    const kinds = [];
+    let strong = base;
+    for (let i = 0; i < text.length; i++) {
+      if (i && CARRIED.test(text[i])) {
+        kinds.push(kinds[i - 1]);
+        continue;
+      }
+      const kind = bidiClassOf(String.fromCodePoint(text.codePointAt(i)));
+      // A number after a letter read from left to right is part of it; else it reads on its
+      // own from left to right, and counts as a right to left letter for what is around it
+      if (kind === "n") kinds.push(strong === "l" ? "l" : "n");
+      else {
+        if (kind) strong = kind;
+        kinds.push(kind);
+      }
+    }
+    const levelOf = (kind) => (kind === "l" ? (rtl ? 2 : 0) : kind === "n" ? 2 : 1);
+    const levels = kinds.map((kind) => (kind ? levelOf(kind) : -1));
+    // What has no direction of its own takes the one on both sides of it, else the paragraph's
+    for (let i = 0; i < kinds.length; ) {
+      if (kinds[i]) {
+        i++;
+        continue;
+      }
+      let j = i;
+      while (j < kinds.length && !kinds[j]) j++;
+      const side = (kind) => (kind === "n" ? "r" : kind);
+      const before = i ? side(kinds[i - 1]) : base;
+      const after = j < kinds.length ? side(kinds[j]) : base;
+      const level = before === after ? levelOf(before) : rtl ? 1 : 0;
+      for (let k = i; k < j; k++) levels[k] = level;
+      i = j;
+    }
+    return levels;
+  };
+  // The order things at these levels show in, from left to right: from the highest level down
+  // to the lowest odd one, each stretch at that level or higher is turned round
+  const showOrder = (levels) => {
+    const order = levels.map((level, i) => i);
+    const highest = Math.max(0, ...levels);
+    const lowestOdd = Math.min(...levels.map((level) => (level % 2 ? level : Infinity)), highest % 2 ? highest : highest - 1);
+    for (let level = highest; level >= Math.max(1, lowestOdd); level--) {
+      for (let i = 0; i < order.length; ) {
+        if (levels[order[i]] < level) {
+          i++;
+          continue;
+        }
+        let j = i;
+        while (j < order.length && levels[order[j]] >= level) j++;
+        const turned = order.slice(i, j).reverse();
+        order.splice(i, j - i, ...turned);
+        i = j;
+      }
+    }
+    return order;
+  };
+  // A measured line (see measureRuns) with its pieces where they show, when its paragraph
+  // runs from right to left or it has right to left letters: each piece then has its width
+  // (`w`) and the line says so (`bidi`). `trailing`: the width of the spaces that end the
+  // line, which a right to left line has on its left, out of its width (see placedLines).
+  const showInOrder = (m, rtl, trailing) => {
+    const items = m.placed;
+    if (!items.length || (!rtl && !items.some((item) => RTL_LETTER.test(item.text || item.shown)))) return m;
+    const line = items.map((item) => item.text || "").join("");
+    const levels = levelsOf(line, rtl);
+    let at = 0;
+    const own = items.map((item) => {
+      const from = at;
+      at += (item.text || "").length;
+      // A piece shows where its first letter with a direction does, the browser setting the rest
+      for (let k = from; k < at; k++) if (bidiClassOf(line[k]) && !CARRIED.test(line[k])) return levels[k];
+      return from < at ? levels[from] : rtl ? 1 : 0;
+    });
+    const widths = items.map((item, i) => (i + 1 < items.length ? items[i + 1].x : m.advance) - item.x);
+    const xs = [];
+    let x = rtl ? -trailing : 0;
+    showOrder(own).forEach((i) => {
+      xs[i] = x;
+      x += widths[i];
+    });
+    return Object.assign({}, m, { bidi: true, placed: items.map((item, i) => Object.assign({}, item, { x: xs[i], w: widths[i] })) });
+  };
+  // On a line `showInOrder` put in order, where each character of its pieces shows: its left
+  // and right edges, and its level, in reading order. Each piece is set as the browser sets
+  // it, alone and in the paragraph's direction; its letters, measured stretch by stretch of
+  // one level, take its width.
+  const bidiBoxesOf = (line, rtl) => {
+    const boxes = [];
+    line.m.placed.forEach((item) => {
+      const text = item.text || "";
+      if (!text) return;
+      const levels = levelsOf(text, rtl);
+      const letters = [];
+      let at = 0;
+      lettersOf(text).forEach((letter) => {
+        letters.push({ from: at, to: at + letter.length, level: levels[at] });
+        at += letter.length;
+      });
+      setRunFont(measureCtx, item.run.style, item.size);
+      measureCtx.textAlign = "left";
+      const widthOf = (part) => measureCtx.measureText(shownText({ text: part, style: item.run.style })).width;
+      const joins = (k) => k >= 0 && k < text.length && RTL_LETTER.test(text[k]);
+      for (let i = 0; i < letters.length; ) {
+        let j = i;
+        while (j < letters.length && letters[j].level === letters[i].level) j++;
+        let before = 0;
+        for (let k = i; k < j; k++) {
+          const { from, to } = letters[k];
+          // A right to left letter alone, in the shape it has in its word (joiners on the sides
+          // it joins on): measured as a word grows, the end of Arabic words gets narrower and
+          // the letter added could take no room. Others as their word grows, with its kerning.
+          if (letters[k].level % 2) letters[k].w = widthOf((joins(from) && joins(from - 1) ? "\u200D" : "") + text.slice(from, to) + (joins(from) && joins(to) ? "\u200D" : ""));
+          else {
+            const after = widthOf(text.slice(letters[i].from, to));
+            letters[k].w = Math.max(0, after - before);
+            before = after;
+          }
+        }
+        i = j;
+      }
+      const total = letters.reduce((sum, letter) => sum + letter.w, 0);
+      const scale = total > 0 ? item.w / total : 0;
+      let x = line.x + item.x;
+      showOrder(letters.map((letter) => letter.level)).forEach((i) => {
+        const letter = letters[i];
+        letter.box = [x, x + letter.w * scale];
+        x += letter.w * scale;
+      });
+      letters.forEach((letter) => {
+        for (let k = letter.from; k < letter.to; k++) boxes.push({ left: letter.box[0], right: letter.box[1], rtl: letter.level % 2 === 1 });
+      });
+    });
+    return boxes;
   };
 
   // Auto hyphenation, as Photoshop's Hyphenate option of a paragraph: the patterns of the
@@ -967,6 +1137,8 @@
     // other way round, its lines as long as the box is high
     const vertical = verticalOf(lt);
     const frame = !shape ? null : vertical ? Object.assign({}, shape.box, { width: shape.box.height, height: shape.box.width }) : shape.box;
+    // A paragraph that runs from right to left (see directionOf)
+    const rtl = !vertical && directionOf(lt) === "rtl";
     // Photoshop's first baseline in a box is its Ascent: as low as the top of the font's
     // "d". Measured on 730 lines of real PSDs: 0.86 of the size in Sakana, 0.75 in
     // Victory Speech, where a fixed 0.75 put Sakana's lines 2 px too high
@@ -1032,7 +1204,10 @@
       x -= hangLeft;
       // In a box, what comes before a line's last tab stays on the left, as in Photoshop: only
       // what follows it is centred or set right, and the tab takes up the room
-      let line = { runs, m, x, baseline, lead };
+      // Its pieces where they show, when it reads from right to left in part or whole (a line
+      // with a tab keeps them in reading order)
+      const ordered = vertical || lineText.includes("\t") ? m : showInOrder(m, rtl, m.advance - shown.advance);
+      let line = { runs, m: ordered, x, baseline, lead };
       const lastTab = frame && align !== "left" ? lineText.lastIndexOf("\t", lineText.length - spaces - 1) : -1;
       if (lastTab >= 0) {
         const from = measureRuns(sliceRuns(runs, 0, lastTab + 1), resolution).advance - 1e-6;
@@ -1318,6 +1493,7 @@
       const text = lt.textKey || "";
       const base = (lt.textStyleRange && lt.textStyleRange[0] && lt.textStyleRange[0].textStyle) || {};
       const size = sizePxOf(base, doc.resolution);
+      const rtl = !verticalOf(lt) && directionOf(lt) === "rtl";
       const shown = new Map(relative.lines.map((line) => [line.runs, line]));
       rel = [];
       let w = 0;
@@ -1355,14 +1531,23 @@
           for (let k = 1; k <= end - start; k++) xs.push(starts && !starts.has(k) ? xs[k - 1] : line.x + (stops ? stops[Math.min(k, stops.length - 1)] : measureRuns(sliceRuns(runs, 0, k), doc.resolution).advance) + moved(k));
           const ascent = line.m.fontAscent || size * 0.8;
           const descent = line.m.fontDescent || size * 0.2;
-          rel.push({ start, end, xs, baseline: line.baseline, top: line.baseline - ascent, bottom: line.baseline + descent, size });
+          // A line put in the order it shows (see showInOrder): each place is at the edge of the
+          // letter it follows in reading, on the side that letter reads towards, where the next
+          // one typed goes; the line's start at its first letter's other edge
+          const boxes = line.m.bidi ? bidiBoxesOf(line, rtl).slice(0, end - start) : null;
+          if (boxes && boxes.length === end - start && boxes.length) {
+            xs.length = 0;
+            xs.push(boxes[0].rtl ? boxes[0].right : boxes[0].left);
+            for (let k = 1; k <= boxes.length; k++) xs.push(starts && !starts.has(k) ? xs[k - 1] : boxes[k - 1].rtl ? boxes[k - 1].left : boxes[k - 1].right);
+          }
+          rel.push(Object.assign({ start, end, xs, baseline: line.baseline, top: line.baseline - ascent, bottom: line.baseline + descent, size }, boxes && boxes.length === xs.length - 1 ? { boxes, rtl } : {}));
         } while (at < lineEnd);
         lineStart = lineEnd;
       });
       caretCache.set(relative, rel);
     }
     const [ax, ay] = anchorOf(lt, doc);
-    return rel.map((line) => Object.assign({}, line, { xs: line.xs.map((x) => x + ax), baseline: line.baseline + ay, top: line.top + ay, bottom: line.bottom + ay }));
+    return rel.map((line) => Object.assign({}, line, { xs: line.xs.map((x) => x + ax), baseline: line.baseline + ay, top: line.top + ay, bottom: line.bottom + ay }, line.boxes ? { boxes: line.boxes.map((box) => Object.assign({}, box, { left: box.left + ax, right: box.right + ax })) } : {}));
   };
 
   /* ------------------------------ text on a surface ----------------------------- */
@@ -1912,9 +2097,8 @@
   const strokeFaded = (stroke) => Boolean(stroke) && (strokeAlpha(stroke) < 1 || Boolean(stroke.outer && stroke.outer.size > 0 && strokeAlpha(stroke.outer) < 1));
 
   const drawLines = (ctx, lines, stroke, layer) => {
-    const paragraph = layer.params.layerText.paragraphStyleRange && layer.params.layerText.paragraphStyleRange[0];
     const antiAlias = layer.params.layerText.antiAlias || "antiAliasSmooth";
-    const direction = paragraph && paragraph.paragraphStyle && paragraph.paragraphStyle.directionType;
+    const direction = directionOf(layer.params.layerText);
     // A vertical text's lines are set as a horizontal one's: turned here, a quarter clockwise
     // around the text's anchor (see verticalOf)
     const vertical = verticalOf(layer.params.layerText);
@@ -1922,7 +2106,7 @@
     if (vertical) ctx.rotate(Math.PI / 2);
     ctx.textBaseline = "alphabetic";
     ctx.textAlign = "left";
-    if ("direction" in ctx) ctx.direction = direction === "dirRightToLeft" ? "rtl" : "ltr";
+    if ("direction" in ctx) ctx.direction = direction;
     ctx.lineJoin = "round";
     ctx.miterLimit = 2;
     // One run at its own width, height and baseline shift, as Photoshop draws it
@@ -4276,9 +4460,8 @@
       draw();
       return;
     }
-    const paragraph = layer.params.layerText.paragraphStyleRange && layer.params.layerText.paragraphStyleRange[0];
     // All that the pixels of a line depend on, besides the line itself
-    const how = JSON.stringify([entryKey, x, y, k, tiles, Fonts.generation, fillOf(layer), paragraph && paragraph.paragraphStyle && paragraph.paragraphStyle.directionType, layer.params.layerText.textStyleRange.some((range) => extraBoldOf(range.textStyle)), oneColourOf(layer)]);
+    const how = JSON.stringify([entryKey, x, y, k, tiles, Fonts.generation, fillOf(layer), directionOf(layer.params.layerText), layer.params.layerText.textStyleRange.some((range) => extraBoldOf(range.textStyle)), oneColourOf(layer)]);
     const lines = drawnLines(relative.lines, y, pad, canvas.height, antiAlias);
     const id = objectKey(doc) + "|" + layer.id + "|" + entryKey;
     const earlier = drawnTexts.get(id);
@@ -17065,6 +17248,10 @@
     lineWidth,
     layoutLayer,
     caretLines,
+    // "rtl" or "ltr": how a text's paragraph runs (see directionOf)
+    textDirectionOf: directionOf,
+    // Whether a text has letters of a script written from right to left
+    hasRightToLeft: (text) => RTL_LETTER.test(String(text || "")),
     photoshopLines,
     surfaceOf,
     surfaceFits,

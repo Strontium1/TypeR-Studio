@@ -149,6 +149,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Can": "กระป๋อง",
     "Centre the text vertically in its box": "จัดข้อความกึ่งกลางแนวตั้งในกรอบ",
     "Vertical Text": "ข้อความแนวตั้ง",
+    "Right-to-Left Paragraph": "ย่อหน้าจากขวาไปซ้าย",
+    "its lines read from right to left, with their punctuation at the end on the left. Off: from left to right.": "อ่านบรรทัดจากขวาไปซ้าย โดยมีเครื่องหมายวรรคตอนท้ายอยู่ทางซ้าย ปิด: จากซ้ายไปขวา",
     "Align top": "จัดชิดบน",
     "Align bottom": "จัดชิดล่าง",
     "Centre the text horizontally in its box": "จัดข้อความกึ่งกลางแนวนอนในกรอบ",

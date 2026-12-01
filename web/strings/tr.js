@@ -149,6 +149,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Can": "Kutu",
     "Centre the text vertically in its box": "Metni kutusunda dikey olarak ortala",
     "Vertical Text": "Dikey Metin",
+    "Right-to-Left Paragraph": "Sağdan Sola Paragraf",
+    "its lines read from right to left, with their punctuation at the end on the left. Off: from left to right.": "satırları sağdan sola okunur, sondaki noktalama işaretleri solda yer alır. Kapalı: soldan sağa.",
     "Align top": "Üste hizala",
     "Align bottom": "Alta hizala",
     "Centre the text horizontally in its box": "Metni kutusunda yatay olarak ortala",

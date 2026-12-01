@@ -373,7 +373,10 @@
           if (last && last.kerning === pair && last.contextual === alternates && last.language === language[at]) last.length++;
           else runs.push({ length: 1, kerning: pair, contextual: alternates, language: language[at] });
         });
-        return { text: stringOf(dig(model, "0")), runs };
+        // Which way its first paragraph runs (its sheet's 33: 1 from right to left), as
+        // Photoshop 2026 writes every text it sets; null when the sheet doesn't say
+        const way = wordOf(dig(listAt(model, "5", "0")[0], "0", "0", "5", "33"));
+        return { text: stringOf(dig(model, "0")), runs, direction: way === 1 ? "rtl" : way === 0 ? "ltr" : null };
       });
     } catch (error) {
       console.warn("TypeR web: could not read the document's text block", error);
@@ -491,6 +494,9 @@
     if (!ranges.length) ranges.push({ from: 0, to: value.length, textStyle: styleFromPsd(base, scale, doc.resolution, vertical) });
     if (blockStyles(ranges, value, block)) saidByBlock.add(ranges);
     const alignment = JUSTIFY(text.paragraphStyle && text.paragraphStyle.justification);
+    // Its direction, which only the block says: without it, the text's first letter decides
+    // (see directionOf in photoshop.js)
+    const direction = block && block.direction && blockHas(block.text, value) ? { directionType: block.direction === "rtl" ? "dirRightToLeft" : "dirLeftToRight" } : {};
     // Paragraph text: its top left and size, in the document's pixels
     const bounds = text.shapeType === "box" && text.boxBounds && text.boxBounds[2] > text.boxBounds[0] ? text.boxBounds : null;
     // Turned, the box's corner isn't straight across from the transform's origin.
@@ -505,7 +511,7 @@
         antiAlias: ANTI_ALIAS_IN[text.antiAlias] || "antiAliasSmooth",
         textClickPoint: { horizontal: (originX / doc.width) * 100, vertical: (originY / doc.height) * 100 },
         textStyleRange: ranges,
-        paragraphStyleRange: [{ from: 0, to: value.length, paragraphStyle: Object.assign({ alignment, autoLeadingPercentage: (text.paragraphStyle && text.paragraphStyle.autoLeading) || 1.2 }, text.paragraphStyle && text.paragraphStyle.hanging ? { hangingRoman: true } : {}, bounds && text.paragraphStyle && text.paragraphStyle.autoHyphenate === true ? Object.assign({ hyphenate: true }, hyphenationFromPsd(text.paragraphStyle, scale)) : {}) }],
+        paragraphStyleRange: [{ from: 0, to: value.length, paragraphStyle: Object.assign({ alignment, autoLeadingPercentage: (text.paragraphStyle && text.paragraphStyle.autoLeading) || 1.2 }, direction, text.paragraphStyle && text.paragraphStyle.hanging ? { hangingRoman: true } : {}, bounds && text.paragraphStyle && text.paragraphStyle.autoHyphenate === true ? Object.assign({ hyphenate: true }, hyphenationFromPsd(text.paragraphStyle, scale)) : {}) }],
         textShape: [bounds
           ? { textType: "box", orientation: vertical ? "vertical" : "horizontal", box: { width: (bounds[2] - bounds[0]) * scale, height: (bounds[3] - bounds[1]) * scale, autoHeight: false } }
           : { textType: "point", orientation: vertical ? "vertical" : "horizontal" }],
@@ -1653,7 +1659,7 @@
     // The closing return goes with the last stretch that has no number
     if (kerned.length && !kerned[kerned.length - 1].number) kerned[kerned.length - 1].length++;
     else kerned.push({ number: 0, length: 1 });
-    const properties = `<< /0 ${BLOCK_JUSTIFY[paragraph.justification]} /1 ${blockReal(paragraph.firstLineIndent)} /2 ${blockReal(paragraph.startIndent)} /3 ${blockReal(paragraph.endIndent)} /4 ${blockReal(paragraph.spaceBefore)} /5 ${blockReal(paragraph.spaceAfter)} /7 ${blockReal(paragraph.autoLeading)} /8 ${blockWhole(paragraph.leadingType)} /9 ${Boolean(paragraph.autoHyphenate)} /10 ${blockWhole(paragraph.hyphenatedWordSize)} /11 ${blockWhole(paragraph.preHyphen)} /12 ${blockWhole(paragraph.postHyphen)} /13 ${blockWhole(paragraph.consecutiveHyphens)} /14 ${blockReal(paragraph.zone)} /17 [ .8 1.0 1.33 ] /18 [ 0.0 0.0 0.0 ] /19 [ 1.0 1.0 1.0 ] /21 ${Boolean(paragraph.hanging)} /23 true /24 0 /25 0 /29 false >>`;
+    const properties = `<< /0 ${BLOCK_JUSTIFY[paragraph.justification]} /1 ${blockReal(paragraph.firstLineIndent)} /2 ${blockReal(paragraph.startIndent)} /3 ${blockReal(paragraph.endIndent)} /4 ${blockReal(paragraph.spaceBefore)} /5 ${blockReal(paragraph.spaceAfter)} /7 ${blockReal(paragraph.autoLeading)} /8 ${blockWhole(paragraph.leadingType)} /9 ${Boolean(paragraph.autoHyphenate)} /10 ${blockWhole(paragraph.hyphenatedWordSize)} /11 ${blockWhole(paragraph.preHyphen)} /12 ${blockWhole(paragraph.postHyphen)} /13 ${blockWhole(paragraph.consecutiveHyphens)} /14 ${blockReal(paragraph.zone)} /17 [ .8 1.0 1.33 ] /18 [ 0.0 0.0 0.0 ] /19 [ 1.0 1.0 1.0 ] /21 ${Boolean(paragraph.hanging)} /23 true /24 0 /25 0 /29 false${said.way === null || said.way === undefined ? "" : ` /33 ${said.way}`} >>`;
     const paragraphs = value.split("\r").slice(0, -1).map((line) => `<< /0 << /0 << /0 ${blockQuoted("")} /5 ${properties} /6 0 >> >> /1 ${line.length + 1} >>`);
     return "<< /0 " + blockQuoted(value)
       + ` /5 << /0 [ ${paragraphs.join(" ")} ] >>`
@@ -1700,7 +1706,12 @@
     optical.push(end.optical);
     alternates.push(end.alternates);
     language.push(end.language);
-    return { optical, alternates, language };
+    // Which way its paragraphs run: 1 from right to left (set so, or by its first letter),
+    // 0 when it was set from left to right, nothing otherwise (Photoshop then reads 0)
+    const paragraph = lt.paragraphStyleRange && lt.paragraphStyleRange[0] && lt.paragraphStyleRange[0].paragraphStyle;
+    const horizontal = !PS().verticalOf(lt);
+    const way = horizontal && PS().textDirectionOf(lt) === "rtl" ? 1 : horizontal && paragraph && paragraph.directionType === "dirLeftToRight" ? 0 : null;
+    return { optical, alternates, language, way };
   };
   const base64Of = (bytes) => {
     let binary = "";

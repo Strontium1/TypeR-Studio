@@ -149,6 +149,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Can": "Lattina",
     "Centre the text vertically in its box": "Centra il testo verticalmente nel suo riquadro",
     "Vertical Text": "Testo verticale",
+    "Right-to-Left Paragraph": "Paragrafo da destra a sinistra",
+    "its lines read from right to left, with their punctuation at the end on the left. Off: from left to right.": "le righe si leggono da destra a sinistra, con la punteggiatura finale a sinistra. Disattivato: da sinistra a destra.",
     "Align top": "Allinea in alto",
     "Align bottom": "Allinea in basso",
     "Centre the text horizontally in its box": "Centra il testo orizzontalmente nel suo riquadro",

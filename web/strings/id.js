@@ -149,6 +149,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Can": "Kaleng",
     "Centre the text vertically in its box": "Tengahkan teks secara vertikal di dalam kotaknya",
     "Vertical Text": "Teks Vertikal",
+    "Right-to-Left Paragraph": "Paragraf Kanan ke Kiri",
+    "its lines read from right to left, with their punctuation at the end on the left. Off: from left to right.": "barisnya dibaca dari kanan ke kiri, dengan tanda baca akhir di kiri. Mati: dari kiri ke kanan.",
     "Align top": "Rata atas",
     "Align bottom": "Rata bawah",
     "Centre the text horizontally in its box": "Tengahkan teks secara horizontal di dalam kotaknya",

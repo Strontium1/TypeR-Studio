@@ -149,6 +149,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Can": "Банка",
     "Centre the text vertically in its box": "Центрировать текст по вертикали в рамке",
     "Vertical Text": "Вертикальный текст",
+    "Right-to-Left Paragraph": "Абзац справа налево",
+    "its lines read from right to left, with their punctuation at the end on the left. Off: from left to right.": "строки читаются справа налево, а знаки препинания в конце стоят слева. Выкл.: слева направо.",
     "Align top": "Выровнять по верхнему краю",
     "Align bottom": "Выровнять по нижнему краю",
     "Centre the text horizontally in its box": "Центрировать текст по горизонтали в рамке",

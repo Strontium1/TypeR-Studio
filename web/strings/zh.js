@@ -149,6 +149,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Can": "易拉罐",
     "Centre the text vertically in its box": "在文本框中垂直居中文本",
     "Vertical Text": "直排文字",
+    "Right-to-Left Paragraph": "从右到左段落",
+    "its lines read from right to left, with their punctuation at the end on the left. Off: from left to right.": "各行从右向左阅读，行末标点在左侧。关闭：从左到右。",
     "Align top": "顶对齐",
     "Align bottom": "底对齐",
     "Centre the text horizontally in its box": "在文本框中水平居中文本",

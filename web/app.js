@@ -146,6 +146,8 @@
     linesAcross: SVG('<path d="M5 9h14M5 15h9"/>'),
     linesDown: SVG('<path d="M15 5v14M9 5v9"/>'),
     textVertical: SVG('<path d="M4 6V4h9v2M8.500 4v12M6.500 16h4"/><path d="M18 5v14M15 16l3 3 3-3"/>'),
+    // A pilcrow with an arrow to the left under it: Right-to-Left Paragraph
+    textRtl: SVG('<path d="M13 3v11M17 3v11M18 3h-7.500a3.500 3.500 0 0 0 0 7H13"/><path d="M20 19H4M7 16l-3 3 3 3"/>'),
     modeNew: SVG('<rect x="5" y="5" width="14" height="14"/>'),
     modeAdd: SVG('<rect x="4" y="4" width="11" height="11"/><rect x="9" y="9" width="11" height="11"/>'),
     modeSub: SVG('<path d="M4 4h11v5H9v6H4Z"/><rect x="9" y="9" width="11" height="11" stroke-dasharray="2 2"/>'),
@@ -10091,6 +10093,8 @@
     const doc = app.doc;
     const layer = doc.state.layers.find((item) => item.id === editing.id);
     if (!layer) return;
+    // The box reads the way the text does: the arrows then go where the letters show
+    ui.editor.dir = PS.textDirectionOf(layer.params.layerText);
     const z = view().zoom;
     const laid = PS.layoutLayer(layer, doc);
     // A vertical text: the box and the frame its lines were set in, before their quarter turn
@@ -10207,6 +10211,25 @@
   };
   const xOfIndex = (line, index) => line.xs[Math.max(0, Math.min(line.xs.length - 1, index - line.start))];
   const indexNearX = (line, x) => {
+    // In a line that reads from right to left in part or whole: the letter under the pointer,
+    // before or after it as it reads
+    if (line.boxes) {
+      let at = 0;
+      let away = Infinity;
+      line.boxes.forEach((box, k) => {
+        const d = x < box.left ? box.left - x : x > box.right ? x - box.right : 0;
+        if (d < away) {
+          away = d;
+          at = k;
+        }
+      });
+      const box = line.boxes[at];
+      const middle = (box.left + box.right) / 2;
+      if (box.rtl ? x > middle : x < middle) return line.start + at;
+      // After a letter and the marks it carries
+      while (at + 1 < line.boxes.length && line.boxes[at + 1].left === box.left && line.boxes[at + 1].right === box.right) at++;
+      return line.start + at + 1;
+    }
     let best = 0;
     line.xs.forEach((lx, k) => {
       if (Math.abs(lx - x) < Math.abs(line.xs[best] - x)) best = k;
@@ -10256,6 +10279,31 @@
       // A selection that goes on past a line's end takes the space or the break there
       const through = to > line.end && from <= line.end && (i === lines.length - 1 || lines[i + 1].start > line.end);
       if (start > end || (start === end && !through)) return;
+      // Right to left in part or whole: what is selected may show in several pieces
+      if (line.boxes) {
+        const spans = [];
+        for (let k = start; k < end; k++) {
+          const box = line.boxes[k - line.start];
+          if (box) spans.push([box.left, box.right]);
+        }
+        if (through) {
+          const edge = line.rtl ? Math.min(...line.boxes.map((box) => box.left)) : Math.max(...line.boxes.map((box) => box.right));
+          spans.push(line.rtl ? [edge - line.size * 0.25, edge] : [edge, edge + line.size * 0.25]);
+        }
+        spans.sort((p, q) => p[0] - q[0]);
+        const merged = [];
+        spans.forEach((span) => {
+          const last = merged[merged.length - 1];
+          if (last && span[0] <= last[1] + 0.01) last[1] = Math.max(last[1], span[1]);
+          else merged.push(span.slice());
+        });
+        merged.forEach(([left, right]) => {
+          const [x0, y0] = toScreen(left, line.top);
+          const [x1, y1] = toScreen(right, line.bottom);
+          d += `M${x0} ${y0}H${x1}V${y1}H${x0}Z`;
+        });
+        return;
+      }
       const [x0, y0] = toScreen(xOfIndex(line, start), line.top);
       const [x1, y1] = toScreen(xOfIndex(line, end) + (through ? line.size * 0.25 : 0), line.bottom);
       d += `M${x0} ${y0}H${x1}V${y1}H${x0}Z`;
@@ -10307,7 +10355,8 @@
           dots += `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
         };
         for (let k = line.start; k < line.end; k++) {
-          const x = (line.xs[k - line.start] + line.xs[k - line.start + 1]) / 2;
+          const box = line.boxes && line.boxes[k - line.start];
+          const x = box ? (box.left + box.right) / 2 : (line.xs[k - line.start] + line.xs[k - line.start + 1]) / 2;
           if (NO_BREAK_SPACE.test(text[k])) {
             const [cx, cy] = at(x, line.baseline - line.size * 0.55);
             const ring = r * 1.6;
@@ -10315,17 +10364,20 @@
           } else if (OTHER_SPACE.test(text[k])) dot(x);
           else if (text[k] === "\t") glyphs.push(["»", x, line]);
         }
-        // Where a line wraps, the spaces it ends on take no room: they show after it
-        let x = line.xs[line.xs.length - 1];
-        const gap = line.size * 0.25;
+        // Where a line wraps, the spaces it ends on take no room: they show after it, on its
+        // left when it reads from right to left
+        const way = line.rtl ? -1 : 1;
+        let x = line.boxes && line.rtl ? Math.min(...line.boxes.map((item) => item.left)) : line.xs[line.xs.length - 1];
+        const gap = line.size * 0.25 * way;
         const next = lines[i + 1];
         let k = line.end;
         for (; k < text.length && text[k] === " " && !(next && k >= next.start); k++) {
           dot(x + gap / 2);
           x += gap;
         }
-        if (text[k] === "\r" || text[k] === "\n") glyphs.push(["¶", x + gap * 0.3, line, "start"]);
-        else if (k >= text.length && !next) glyphs.push(["§", x + gap * 0.3, line, "start"]);
+        const side = line.rtl ? "end" : "start";
+        if (text[k] === "\r" || text[k] === "\n") glyphs.push(["¶", x + gap * 0.3, line, side]);
+        else if (k >= text.length && !next) glyphs.push(["§", x + gap * 0.3, line, side]);
       });
       if (dots) svgEl("path", { class: "text-mark", d: dots }, marks);
       if (rings) svgEl("path", { class: "text-mark text-mark--ring", d: rings, style: `stroke-width: ${Math.max(0.8, Math.min(2, lines[0].size * 0.03 * z))}px` }, marks);
@@ -12912,6 +12964,20 @@
     c.parts.alignButtons.forEach((button) => button.classList.remove("obar__gap"));
     lines.append(...c.parts.alignButtons);
     formatRow.append(letters, lines);
+    // Which way its paragraphs run, as Photoshop's Paragraph panel says: only where it counts,
+    // in a text with Arabic or Hebrew letters, or one set to run from right to left
+    const typed = activeTexts();
+    if (!verticalText && typed.some((item) => PS.hasRightToLeft(item.params.layerText.textKey) || PS.textDirectionOf(item.params.layerText) === "rtl")) {
+      const rtl = typed.some((item) => PS.textDirectionOf(item.params.layerText) === "rtl");
+      const way = document.createElement("span");
+      way.className = "obar__group";
+      const button = iconButton("textRtl", T("Right-to-Left Paragraph"), rtl, () => applyTextPatch(null, { directionType: rtl ? "dirLeftToRight" : "dirRightToLeft" }));
+      button.title = `${T("Right-to-Left Paragraph")}: ${T("its lines read from right to left, with their punctuation at the end on the left. Off: from left to right.")}`;
+      // Pressed, it leaves the focus where it is: in the text being typed, too
+      button.addEventListener("pointerdown", (event) => event.preventDefault());
+      way.appendChild(button);
+      formatRow.appendChild(way);
+    }
     host.appendChild(formatRow);
     // What only a box has: its size following the letters', words cut at the end of a line,
     // the text in its middle. A point text has its own lines, and nothing of the kind.
@@ -15628,8 +15694,9 @@
       if (window.showSaveFilePicker) {
         // PNG, JPEG and WebP too, as in Photoshop: the format is the one chosen in the dialog
         const images = Object.keys(IMAGE_EXTENSIONS).filter((type) => type !== "image/webp" || canWriteWebp);
-        // In the page's own folder, as in Photoshop
-        const handle = await pickIn("showSaveFilePicker", { id: "typer-save", suggestedName: name, types: [{ description: "Photoshop", accept: { "image/vnd.adobe.photoshop": [photoshopExtension(doc), ".psd", ".psb"].filter((item, at, all) => all.indexOf(item) === at) } }, ...images.map((type) => ({ description: IMAGE_LABELS[type], accept: { [type]: type === "image/jpeg" ? [".jpg", ".jpeg"] : [IMAGE_EXTENSIONS[type]] } }))] }, doc.handle && doc.handle.kind === "file" ? doc.handle : doc.beside || null);
+        // In the page's own folder, as in Photoshop. Without "All files", the name's extension
+        // follows the format picked in the dialog (macOS keeps the typed one otherwise).
+        const handle = await pickIn("showSaveFilePicker", { id: "typer-save", excludeAcceptAllOption: true, suggestedName: name, types: [{ description: "Photoshop", accept: { "image/vnd.adobe.photoshop": [photoshopExtension(doc), ".psd", ".psb"].filter((item, at, all) => all.indexOf(item) === at) } }, ...images.map((type) => ({ description: IMAGE_LABELS[type], accept: { [type]: type === "image/jpeg" ? [".jpg", ".jpeg"] : [IMAGE_EXTENSIONS[type]] } }))] }, doc.handle && doc.handle.kind === "file" ? doc.handle : doc.beside || null);
         const image = images.find((type) => (type === "image/jpeg" ? /\.jpe?g$/i : new RegExp(`\\${IMAGE_EXTENSIONS[type]}$`, "i")).test(handle.name));
         if (image) return saveImageCopy(doc, handle, image);
         const note = savingNote(doc, block);

@@ -149,6 +149,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Can": "캔",
     "Centre the text vertically in its box": "텍스트를 상자 안에서 세로 가운데 정렬",
     "Vertical Text": "세로 텍스트",
+    "Right-to-Left Paragraph": "오른쪽에서 왼쪽 단락",
+    "its lines read from right to left, with their punctuation at the end on the left. Off: from left to right.": "줄을 오른쪽에서 왼쪽으로 읽고, 끝 문장 부호는 왼쪽에 옵니다. 끄기: 왼쪽에서 오른쪽으로.",
     "Align top": "위쪽 정렬",
     "Align bottom": "아래쪽 정렬",
     "Centre the text horizontally in its box": "텍스트를 상자 안에서 가로 가운데 정렬",

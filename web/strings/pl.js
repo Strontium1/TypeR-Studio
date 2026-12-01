@@ -149,6 +149,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Can": "Puszka",
     "Centre the text vertically in its box": "Wyśrodkuj tekst w pionie w ramce",
     "Vertical Text": "Tekst pionowy",
+    "Right-to-Left Paragraph": "Akapit od prawej do lewej",
+    "its lines read from right to left, with their punctuation at the end on the left. Off: from left to right.": "wiersze czyta się od prawej do lewej, a końcowa interpunkcja jest po lewej. Wyłączone: od lewej do prawej.",
     "Align top": "Wyrównaj do góry",
     "Align bottom": "Wyrównaj do dołu",
     "Centre the text horizontally in its box": "Wyśrodkuj tekst w poziomie w ramce",

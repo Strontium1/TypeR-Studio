@@ -149,6 +149,8 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Can": "缶",
     "Centre the text vertically in its box": "テキストをボックス内で上下中央に揃える",
     "Vertical Text": "縦書きテキスト",
+    "Right-to-Left Paragraph": "右から左への段落",
+    "its lines read from right to left, with their punctuation at the end on the left. Off: from left to right.": "行を右から左へ読み、行末の句読点は左側に置きます。オフ：左から右へ。",
     "Align top": "上揃え",
     "Align bottom": "下揃え",
     "Centre the text horizontally in its box": "テキストをボックス内で左右中央に揃える",
