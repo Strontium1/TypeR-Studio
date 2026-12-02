@@ -22,7 +22,7 @@
 
   let worker = null;
   let queue = Promise.resolve();
-  const detect = (page, { signal, confidence = load().confidence } = {}) => {
+  const detect = (page, { signal, confidence = load().confidence, referenceSize } = {}) => {
     const task = queue.then(() => new Promise((resolve, reject) => {
       if (signal?.aborted) {
         reject(signal.reason);
@@ -60,7 +60,7 @@
       try {
         // The editor still needs this composite for selection and background separation.
         const rgba = new Uint8ClampedArray(page.data).buffer;
-        thread.postMessage({ rgba, width: page.width, height: page.height, confidence }, [rgba]);
+        thread.postMessage({ rgba, width: page.width, height: page.height, confidence, referenceSize }, [rgba]);
       } catch (error) {
         fail(error);
       }

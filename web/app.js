@@ -6616,9 +6616,9 @@
 
   /* --------------------------- Detect Text, Remove Text --------------------------- */
 
-  // Select > Text: find letters on the page locally and grow the mask over their edges.
-  // Cache the answer while the composite is unchanged.
-  const textFind = { running: false, landing: false, doc: null, data: null, confidence: null, mask: null };
+  // Select > Text finds letters in the selection, or on the whole page if none is active.
+  // The answer is kept while the input pixels, selection and confidence stay the same.
+  const textFind = { running: false, landing: false, doc: null, data: null, selection: null, confidence: null, mask: null };
   // Where the detection found a page's letters, before they were grown: what tells apart two
   // texts the selection joins, so a click leaves out only the one under it
   const textCores = new WeakMap();
@@ -6633,21 +6633,40 @@
   // is grown by `link` to be joined). Further apart, as the eye sees them, they're two areas: a
   // sound effect beside a balloon, two sound effects across a panel's border.
   const textLink = (doc) => Math.max(1, Math.round(textGrow(doc) / 2));
-  const grownTextMask = (mask, page, doc) => TextMask.dilate(TextMask.bridge(mask, page.data, doc.width, doc.height), doc.width, doc.height, textGrow(doc));
+  const grownTextMask = (mask, page, doc) => TextMask.dilate(TextMask.bridge(mask, page.data, page.width, page.height), page.width, page.height, textGrow(doc));
   const textMaskMessage = (error) => {
     return T("The text detection didn't go through.") + ` (${error?.message || error})`;
   };
   // The selection's areas, each told whether it lies on a plain background (one colour or a
   // smooth shading), which TypeR paints over itself, without the model
   const selectionAreas = (doc, full, page) => Mask.areasOf(full, page.data, doc.width, doc.height, textLink(doc), textGrow(doc));
+  const clipTextCrop = (mask, crop) => {
+    if (crop?.inside) {
+      for (let i = 0; i < mask.length; i++) mask[i] &= crop.inside[i];
+    }
+  };
+  const placeTextCrop = (mask, crop, page) => {
+    if (!crop) return mask;
+    const full = new Uint8Array(page.width * page.height);
+    for (let y = 0; y < crop.height; y++) {
+      const start = y * crop.width;
+      full.set(mask.subarray(start, start + crop.width), (crop.top + y) * page.width + crop.left);
+    }
+    return full;
+  };
   // While the text is looked for, a small note at the bottom left of the page: nothing waits on it
   const selectText = async () => {
     if (!TextMask || textFind.running || textFind.landing || pixelsOnly()) return;
     const doc = app.doc;
     if (!doc || doc.state.quickMask) return;
     const page = ops.reshapePage();
+    const selection = doc.state.selection;
+    const crop = selection ? ops.selectionCrop(page, selection, doc) : null;
+    if (selection && !crop) return;
+    const input = crop || page;
     const { confidence } = TextMask.load();
-    let mask = textFind.doc === doc && textFind.data === page.data && textFind.confidence === confidence ? textFind.mask : null;
+    const cached = textFind.doc === doc && textFind.data === page.data && textFind.selection === selection && textFind.confidence === confidence;
+    let mask = cached ? textFind.mask : null;
     if (!mask) {
       textFind.running = true;
       const task = background(onPage(T("Finding the text…"), doc));
@@ -6655,9 +6674,10 @@
       renderOptions();
       schedule(false);
       try {
-        const found = await TextMask.detect(page, { confidence });
+        const found = await TextMask.detect(input, { confidence, referenceSize: crop ? textSize(doc) : undefined });
         mask = found.mask;
-        Object.assign(textFind, { doc, data: page.data, confidence, mask });
+        clipTextCrop(mask, crop);
+        Object.assign(textFind, { doc, data: page.data, selection, confidence, mask });
         console.info(`TypeR web: local text detection finished in ${found.seconds.toFixed(2)} s (${found.device})`);
       } catch (error) {
         if (!error || error.name !== "AbortError") {
@@ -6683,14 +6703,18 @@
       toast(fill(T("The text of {name} is found: choose Detect Text again on it."), { name: doc.name }));
       return;
     }
-    const grown = grownTextMask(mask, page, doc);
-    const areas = selectionAreas(doc, grown, page);
+    // An edit made while detection was running takes precedence over its answer.
+    if (doc.state.selection !== selection || doc.state.quickMask || ops.reshapePage().data !== page.data) return;
+    const grown = grownTextMask(mask, input, doc);
+    clipTextCrop(grown, crop);
+    const full = placeTextCrop(grown, crop, page);
+    const areas = selectionAreas(doc, full, page);
     if (!areas.length) {
-      toast(T("No text found on this page."));
+      toast(crop ? T("No text found in the selection.") : T("No text found on this page."));
       return;
     }
-    ops.quietSelection(ops.fullMaskSelection(grown, "text"), "Detect Text");
-    textCores.set(doc, mask);
+    ops.quietSelection(ops.fullMaskSelection(full, "text"), "Detect Text");
+    textCores.set(doc, placeTextCrop(mask, crop, page));
     const plain = areas.filter((area) => area.plain).length;
     toast(fill(T("{count} text areas: {plain} on a plain background, {art} over the art."), { count: areas.length, plain, art: areas.length - plain }), true);
     gen.open = false;

@@ -1,5 +1,5 @@
 // Inference with the pinned dmMaze Comic Text Detector ONNX export.
-// Inputs are RGB, normalized to [0, 1], and padded at the bottom and right.
+// Inputs are RGB, normalized to [0, 1]. Whole pages are padded at the bottom and right.
 const SIZE = 1024;
 const ASSETS = new URL("./local-text-assets/", self.location.href);
 let engine;
@@ -55,28 +55,36 @@ async function load() {
   };
 }
 
-function modelInput(canvas, source, { x, y, width, height }) {
-  const scale = SIZE / Math.max(width, height);
+function modelInput(canvas, source, { x, y, width, height }, referenceSize) {
+  const fit = SIZE / Math.max(width, height);
+  // Small selections would make the letters much larger than they were on the page.
+  // Allow some enlargement relative to whole-page inference, and center the rest on white.
+  const scale = referenceSize > 0 ? Math.min(fit, 1, 1.45 * SIZE / referenceSize) : fit;
   const columns = Math.max(1, Math.round(width * scale));
   const rows = Math.max(1, Math.round(height * scale));
+  const padded = scale < fit;
+  const offsetX = padded ? Math.floor((SIZE - columns) / 2) : 0;
+  const offsetY = padded ? Math.floor((SIZE - rows) / 2) : 0;
+  const readWidth = padded ? SIZE : columns;
+  const readHeight = padded ? SIZE : rows;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   ctx.clearRect(0, 0, SIZE, SIZE);
   ctx.fillStyle = "#fff";
-  ctx.fillRect(0, 0, columns, rows);
-  ctx.drawImage(source, x, y, width, height, 0, 0, columns, rows);
-  const rgba = ctx.getImageData(0, 0, columns, rows).data;
+  ctx.fillRect(0, 0, readWidth, readHeight);
+  ctx.drawImage(source, x, y, width, height, offsetX, offsetY, columns, rows);
+  const rgba = ctx.getImageData(0, 0, readWidth, readHeight).data;
   const plane = SIZE * SIZE;
   const rgb = new Float32Array(3 * plane);
-  for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < columns; col++) {
-      const input = (row * columns + col) * 4;
+  for (let row = 0; row < readHeight; row++) {
+    for (let col = 0; col < readWidth; col++) {
+      const input = (row * readWidth + col) * 4;
       const output = row * SIZE + col;
       rgb[output] = rgba[input] / 255;
       rgb[output + plane] = rgba[input + 1] / 255;
       rgb[output + 2 * plane] = rgba[input + 2] / 255;
     }
   }
-  return { rgb, columns, rows };
+  return { rgb, columns, rows, offsetX, offsetY, readWidth, readHeight };
 }
 
 // The first plane of `det` scores the centers of text lines. Use their local
@@ -138,8 +146,9 @@ function validateLines(values, lines, columns, rows) {
 }
 
 // Undo the letterboxing and threshold the bilinearly resampled segmentation.
-function addMask(mask, stride, region, values, columns, rows, threshold) {
+function addMask(mask, stride, region, values, input, threshold) {
   const { x, y, width, height } = region;
+  const { columns, rows, offsetX, offsetY } = input;
   const left = new Uint16Array(width);
   const weight = new Float32Array(width);
   for (let col = 0; col < width; col++) {
@@ -151,8 +160,8 @@ function addMask(mask, stride, region, values, columns, rows, threshold) {
     const v = Math.max(0, Math.min(rows - 1, (row + 0.5) * rows / height - 0.5));
     const y0 = Math.floor(v);
     const mix = v - y0;
-    const top = y0 * SIZE;
-    const bottom = Math.min(y0 + 1, rows - 1) * SIZE;
+    const top = (offsetY + y0) * SIZE + offsetX;
+    const bottom = (offsetY + Math.min(y0 + 1, rows - 1)) * SIZE + offsetX;
     const out = (y + row) * stride + x;
     for (let col = 0; col < width; col++) {
       const x0 = left[col];
@@ -164,7 +173,7 @@ function addMask(mask, stride, region, values, columns, rows, threshold) {
   }
 }
 
-self.onmessage = async ({ data: { rgba, width, height, confidence } }) => {
+self.onmessage = async ({ data: { rgba, width, height, confidence, referenceSize } }) => {
   try {
     engine ||= load();
     const { segment } = await engine;
@@ -174,11 +183,11 @@ self.onmessage = async ({ data: { rgba, width, height, confidence } }) => {
       const canvas = new OffscreenCanvas(SIZE, SIZE);
       const mask = new Uint8Array(width * height);
       const region = { x: 0, y: 0, width, height };
-      const { rgb, columns, rows } = modelInput(canvas, source, region);
-      const { seg, det, device } = await segment(rgb);
+      const input = modelInput(canvas, source, region, referenceSize);
+      const { seg, det, device } = await segment(input.rgb);
       try {
-        validateLines(seg.data, det.data, columns, rows);
-        addMask(mask, width, region, seg.data, columns, rows, confidence);
+        validateLines(seg.data, det.data, input.readWidth, input.readHeight);
+        addMask(mask, width, region, seg.data, input, confidence);
       } finally {
         seg.dispose();
         det.dispose();

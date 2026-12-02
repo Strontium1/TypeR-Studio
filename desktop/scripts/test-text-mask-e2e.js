@@ -79,9 +79,7 @@ async function main() {
       const blob = await new Promise(resolve => canvas.toBlob(resolve));
       await TypeRApp.openFiles([new File([blob], "Japanese detector fixture.png", { type: "image/png" })]);
     });
-    const detect = () => page.evaluate(() => {
-      TypeRApp.MENUS.flatMap(entry => entry[1] || []).find(entry => entry?.id === "Select: Text").action();
-    });
+    const detect = () => page.evaluate(() => TypeRApp.MENUS.flatMap(entry => entry[1] || []).find(entry => entry?.id === "Select: Text").action());
     const check = async () => {
       await page.waitForFunction(() => TypeRPhotoshop.app.doc.state.selection, null, poll);
       assert(!failure, failure);
@@ -150,6 +148,26 @@ async function main() {
       assert.deepEqual(errors, []);
       return;
     }
+
+    await page.evaluate(() => TypeRPhotoshop.ops.rectangle(98, 270, 665, 341, "new"));
+    await detect();
+    const crop = await page.evaluate(() => {
+      const { app, ops } = TypeRPhotoshop;
+      const source = ops.reshapePage();
+      const selection = app.doc.state.selection;
+      const mask = ops.selectionFullMask(selection);
+      let ink = 0, selected = 0, outside = 0;
+      for (let i = 0; i < mask.length; i++) {
+        const x = i % source.width, y = Math.floor(i / source.width);
+        if (x < 98 || x >= 665 || y < 270 || y >= 341) outside += mask[i];
+        else if (source.data[i * 4] < 100) { ink++; selected += mask[i]; }
+      }
+      return { source: selection.source, coverage: selected / ink, outside };
+    });
+    assert.equal(crop.source, "text");
+    assert(crop.coverage > 0.90, JSON.stringify(crop));
+    assert.equal(crop.outside, 0);
+    console.log("ok local crop selects one text run and excludes other lettering", crop);
 
     await page.evaluate(() => {
       localStorage.setItem("typer.web.textBatch", JSON.stringify({ which: "plain" }));
@@ -269,6 +287,46 @@ async function main() {
     failure = undefined;
     await detect();
     await check();
+
+    // Optional private check: the two patterned bubbles on Chapter 37, page 009.
+    if (process.env.TYPER_TEST_PATTERNED_PSD) {
+      const bytes = fs.readFileSync(process.env.TYPER_TEST_PATTERNED_PSD).toString("base64");
+      const counts = await page.evaluate(async encoded => {
+        const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+        localStorage.removeItem("typer.web.textmask");
+        await TypeRApp.openFiles([new File([bytes], "009.psd", { type: "image/vnd.adobe.photoshop" })]);
+        const { app, ops } = TypeRPhotoshop;
+        const source = ops.reshapePage();
+        if (app.doc.name !== "009.psd" || source.width !== 1742 || source.height !== 2476) throw Error("Expected Chapter 37 page 009");
+        const { mask: whole } = await TypeRTextMask.detect(source);
+        const action = TypeRApp.MENUS.flatMap(entry => entry[1] || []).find(entry => entry?.id === "Select: Text").action;
+        const totals = [];
+        for (const [left, top, right, bottom] of [[137, 590, 281, 973], [1225, 182, 1412, 474]]) {
+          ops.rectangle(left, top, right, bottom, "new");
+          await action();
+          const selection = app.doc.state.selection;
+          const local = ops.selectionFullMask(selection);
+          let baseline = 0, shared = 0, selected = 0, outside = 0;
+          for (let i = 0; i < local.length; i++) {
+            const x = i % source.width, y = Math.floor(i / source.width);
+            if (x < left || x >= right || y < top || y >= bottom) outside += local[i];
+            else {
+              selected += local[i];
+              if (whole[i] && source.data[i * 4] < 100) { baseline++; shared += local[i]; }
+            }
+          }
+          totals.push({ source: selection.source, baseline, shared, outside, fraction: selected / ((right - left) * (bottom - top)) });
+        }
+        return totals;
+      }, bytes);
+      for (const result of counts) {
+        assert.equal(result.source, "text");
+        assert(result.baseline > 4000 && result.shared / result.baseline > 0.97, JSON.stringify(result));
+        assert.equal(result.outside, 0);
+        assert(result.fraction < 0.70, JSON.stringify(result));
+      }
+      console.log("ok both patterned balloons are selected independently", counts);
+    }
     const { outside, model } = await electron.evaluate(() => global.textTest);
     assert(model >= 2, "expected the original and restarted workers to load the local model");
     assert(!outside.some(url => /temizle|127\.0\.0\.1:18790/.test(url)), outside.join("\n"));
