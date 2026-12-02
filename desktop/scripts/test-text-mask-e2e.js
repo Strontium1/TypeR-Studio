@@ -294,6 +294,7 @@ async function main() {
       const counts = await page.evaluate(async encoded => {
         const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
         localStorage.removeItem("typer.web.textmask");
+        localStorage.setItem("typer.web.flowOffered", "1");
         await TypeRApp.openFiles([new File([bytes], "009.psd", { type: "image/vnd.adobe.photoshop" })]);
         const { app, ops } = TypeRPhotoshop;
         const source = ops.reshapePage();

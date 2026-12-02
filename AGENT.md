@@ -590,3 +590,19 @@ detection with Batch Save. Only the executable
 and `resources/app.asar` needed replacement. Both match the package by SHA-256;
 the official `resources/app-update.yml` is byte-for-byte unchanged.
 Rollback: `desktop/dist/local-backups/20261202-135802900-before-solo-spread/typer-studio`.
+
+## Selection-local text detection regular rebuild (2026-12-02)
+
+Implemented Select > Text within an active selection on `feat/select-text-in-selection`
+from `main` (`c4e3315`). The hosted test verified the uploaded crop, output placement
+and clipping, whole-page fallback, empty results, and stale selections. Fetched both
+remotes; `local/regular-install` already included the latest upstream tip `a6ce7e7`.
+Integrated the feature as `04b365f`, with crop scaling for the offline detector.
+See [LOCAL-TEXT-DETECTION.md](LOCAL-TEXT-DETECTION.md) for the patterned-bubble check.
+
+The Windows x64 regular build is at `desktop/dist/select-text-in-selection-regular/win-unpacked`,
+content `194f2c0bab1db276`. All 30 focused tests passed. The package and installed app
+passed offline text detection, both patterned bubbles on page 009, Batch Save, and
+chapter restoration and original-file Save. All 39 packaged files matched the
+installation; `resources/app-update.yml` matched the backup. Rollback:
+`desktop/dist/local-backups/20261202-172800151-before-select-text-in-selection/typer-studio`.

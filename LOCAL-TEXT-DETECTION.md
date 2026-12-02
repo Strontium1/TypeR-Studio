@@ -18,6 +18,14 @@ The local benchmark used the published Comic Text Detector ONNX weights with Ope
 
 These counts cover dark pixels in five hand-marked main-text regions and seven furigana regions, before TypeR's gap repair or selection margin. They quantify the regression crop only. The whole-page pass is the default. It covered the printed lettering in the sample and avoided some false selections from cropping, including a belt buckle and a ribbon. The Shindou page still had partial masks on large SFX over artwork and false selections on several motion strokes. The Koi page also had some balloon-edge marks selected. Review is useful before batch removal on pages like these.
 
+### Selection-local detection
+
+Select > Text uses the active selection as its input. The editor copies its bounding crop, replaces unselected pixels inside that crop with white, and clips the final mask to the original selection after the cleanup margin. Without an active selection it uses the whole page.
+
+Fitting a small crop to a 1024-pixel long edge can make glyphs too large for the offline model. On two dotted dialogue bubbles on Chapter 37 page 009, that approach missed parts of letters and punctuation. The worker now limits crop scaling relative to the page's size and centers smaller crops on white. The packaged and installed applications recovered 5,697 of 5,697 and 6,577 of 6,578 dark pixels from the whole-page detector's mask in the two marked rectangles, with no selected pixels outside either rectangle.
+
+Set `TYPER_TEST_PATTERNED_PSD` to the original `009.psd` to include this check in `node scripts/test-text-mask-e2e.js`. The script opens a read-only copy and blocks external requests. On the hosted feature branch, `node scripts/test-select-text-in-selection.js` checks the same editor command against simulated Temizle responses, including the actual PNG upload and the clipped output mask.
+
 ## Build and test
 
 ### Text-line validation
