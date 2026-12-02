@@ -569,3 +569,24 @@ passed. Both the package and installed executable passed two-way TXT sync,
 chapter restore and original-file saving, and offline WebGPU detection and batch
 review using isolated profiles. The package also passed synthetic Generative
 Fill controls tests.
+
+## Solo spread regular rebuild (2026-12-02)
+
+Fetched both remotes. Upstream remained at `a6ce7e7`; the regular branch already
+included it. Integrated `feat/solo-page-spread` as `3154e4f` on
+`local/regular-install`, retaining the regular build's lazy chapter restore and
+writable page handles. The clean feature branch still stands on its own.
+
+**Image > Join with Next Page…** in Solo saves a new PSD before replacing the
+two active chapter entries. It keeps the source files and both script numbers.
+Run `node scripts/test-solo-spread.js '<executable>'` from `desktop` for the
+packaged or installed app using an isolated profile and synthetic PSDs.
+
+The Windows x64 package is at `desktop/dist/solo-spread-regular/win-unpacked`,
+content `509962d1897ee0b5`. All 36 focused tests passed. The package passed Solo
+spreads, chapter session restoration, and the startup page-loop regression.
+Both the package and installed executable passed Solo spreads and offline text
+detection with Batch Save. Only the executable
+and `resources/app.asar` needed replacement. Both match the package by SHA-256;
+the official `resources/app-update.yml` is byte-for-byte unchanged.
+Rollback: `desktop/dist/local-backups/20261202-135802900-before-solo-spread/typer-studio`.
