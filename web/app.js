@@ -16669,8 +16669,8 @@
   const ownPsd = (doc) => !doc.idml && Boolean(doc.handle) && doc.handle.kind === "file" && /\.ps[db]$/i.test(doc.handle.name);
 
   // Where a handle's file is on the disk, or null: asking about its permission tells the app
-  const whereIs = async (handle) => {
-    const token = await Studio.whereStart(handle.name, handle.kind === "directory");
+  const whereIs = async (handle, exactFile = false) => {
+    const token = await Studio.whereStart(handle.name, handle.kind === "directory", exactFile);
     try {
       await handle.queryPermission({ mode: "read" });
     } catch (error) {
@@ -23221,6 +23221,7 @@
   };
 
   window.TypeRApp = {
+    whereIs,
     // For the setup assistant (onboarding.js), and the tutorial (guide.js)
     setup: {
       lang,

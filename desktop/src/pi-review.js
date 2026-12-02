@@ -1,0 +1,152 @@
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const { createHash } = require("node:crypto");
+const { readInstructions } = require("./refine-instructions");
+const { validateReplacement } = require("./refine-passage");
+
+const hash = value => createHash("sha256").update(value).digest("hex");
+const labels = ["minimal", "natural", "shorter"];
+const optionLabel = value => typeof value === "string" ? value.trim().toLowerCase().replace(/^minimal edit$/, "minimal") : value;
+const structured = (value, keys) => value && typeof value === "object" && !Array.isArray(value) &&
+  Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+const sameWording = (a, b) => a.length === b.length && a.every((value, i) => value.trim() === b[i].trim());
+const relative = (directory, file) => path.relative(directory, file).split(path.sep).join("/");
+
+function reviewEntries(passage) {
+  const { text, start: selectionStart } = passage.guard;
+  return passage.context.entries.filter(entry => entry.editableOffsets.length).map(entry => {
+    const parts = entry.editableOffsets.map(({ start, end }) => {
+      const lineStart = text.lastIndexOf("\n", start - 1) + 1;
+      const nextLine = text.indexOf("\n", end);
+      return { start: start - selectionStart, end: end - selectionStart, before: text.slice(start, end),
+        prefix: text.slice(lineStart, start), suffix: text.slice(end, nextLine === -1 ? text.length : nextLine) };
+    });
+    return { id: `p${entry.page}:${entry.entry}`, page: entry.page, raw: `raw:${entry.filename}`, jp: entry.japanese,
+      english: entry.english, sections: entry.sectionIndexes, parts };
+  });
+}
+
+const original = entry => entry.parts.map(part => part.before);
+const display = (entry, text = original(entry)) => entry.parts.map((part, i) => part.prefix + text[i] + part.suffix).join("\n");
+
+function makeReplacement(passage, replacements) {
+  const edits = replacements.flatMap(({ entry, text }) => entry.parts.map((part, i) => ({ ...part, replacement: text[i] })));
+  edits.sort((a, b) => a.start - b.start);
+  let end = 0, candidate = "";
+  for (const edit of edits) {
+    if (edit.start < end) throw new Error("Pi proposed overlapping changes.");
+    candidate += passage.selected.slice(end, edit.start) + edit.replacement;
+    end = edit.end;
+  }
+  candidate += passage.selected.slice(end);
+  validateReplacement(passage, candidate, { checkEnglish: false });
+  return candidate;
+}
+
+const verbatimMarker = /^(?:\s*)(?:\/\/\s|(?:\(\)|\[\]|""|“”|CM|OT|NR|FT|ST\/FT|\{\}|<>|SFX|TL|TS|QC):)/;
+function checkWording(passage, entry, text, reason) {
+  if (!Array.isArray(text) || text.length !== entry.parts.length ||
+      text.some((value, i) => typeof value !== "string" || !value.trim() || value.length > 4000 ||
+        /[\r\n\u0000]/.test(value) || (verbatimMarker.test(value) && !verbatimMarker.test(entry.parts[i].before))) ||
+      typeof reason !== "string" || !reason.trim() || reason.length > 800) throw new Error("Pi returned invalid wording for a reviewed entry.");
+  makeReplacement(passage, [{ entry, text }]);
+}
+
+function parseReply(raw) {
+  if (typeof raw !== "string" || raw.length > 300_000) throw new Error("Pi returned an invalid review response.");
+  try { return JSON.parse(raw.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? raw); }
+  catch { throw new Error("Pi did not return the requested review data. Run the review again."); }
+}
+
+function pageReply(raw, entries, passage) {
+  const data = parseReply(raw);
+  if (!structured(data, ["changes"]) || !Array.isArray(data.changes) || data.changes.length > entries.length) throw new Error("Pi returned an invalid Page Review.");
+  const changes = new Map();
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
+  for (const item of data.changes) {
+    const entry = byId.get(item?.id);
+    if (!structured(item, ["id", "text", "reason"]) || !entry || changes.has(entry.id)) throw new Error("Pi returned an invalid or duplicate Page Review entry.");
+    checkWording(passage, entry, item.text, item.reason);
+    changes.set(entry.id, { text: item.text, reason: item.reason });
+  }
+  for (const entry of entries) if (changes.has(entry.id) && sameWording(changes.get(entry.id).text, original(entry))) changes.delete(entry.id);
+  return changes;
+}
+
+class IncompleteLineOptions extends Error {
+  constructor(focused) {
+    super(focused ? "Pi did not return distinct wording for the selected option. Try the tweak again."
+      : "Pi did not return three distinct wording choices. Try the review again.");
+  }
+}
+
+function lineReply(raw, entry, passage, focused, otherWordings = []) {
+  const data = parseReply(raw);
+  const recommended = optionLabel(data?.recommended);
+  if (!structured(data, ["options", "recommended"]) || !Array.isArray(data.options) ||
+      (recommended !== null && !labels.includes(recommended))) throw new Error("Pi returned invalid line alternatives.");
+  if (data.options.length !== (focused ? 1 : labels.length)) throw new IncompleteLineOptions(focused);
+  const options = new Map();
+  const wordings = [original(entry), ...otherWordings];
+  for (const item of data.options) {
+    const label = optionLabel(item?.label);
+    if (!structured(item, ["label", "text", "reason"]) || !labels.includes(label) ||
+        (focused && focused !== label)) throw new Error("Pi returned an invalid option label.");
+    checkWording(passage, entry, item.text, item.reason);
+    if (options.has(label) || wordings.some(other => sameWording(other, item.text))) throw new IncompleteLineOptions(focused);
+    wordings.push(item.text);
+    options.set(label, { ...item, label });
+  }
+  if (recommended && !options.has(recommended)) throw new Error("Pi recommended an option that was missing from its reply.");
+  return { options, recommended: recommended ?? options.keys().next().value };
+}
+
+async function scopedSources({ root, directory }, passage) {
+  const instructions = await readInstructions(root, directory);
+  const sources = instructions.map(item => ({ id: relative(root, item.path), path: item.path, kind: "rule", hash: hash(item.text) }));
+  const rules = hash(JSON.stringify(sources));
+  // The editor commits on the user's explicit action. Chapter rules can opt out of writes.
+  let applyAllowed = true;
+  for (const { text } of instructions) {
+    for (const [, policy] of text.matchAll(/^\s*TypeR Pi:\s*(manual apply allowed|suggestions only)\s*$/gim)) {
+      applyAllowed = policy.toLowerCase() === "manual apply allowed";
+    }
+  }
+  for (let current = directory; ; current = path.dirname(current)) {
+    for (const name of ["character-glossary.md", "location-glossary.md"]) {
+      const file = path.join(current, name);
+      try {
+        const real = await fs.realpath(file);
+        if (real !== file || !(await fs.stat(real)).isFile()) continue;
+        sources.push({ id: `glossary:${relative(root, real)}`, path: real, kind: "glossary", hash: hash(await fs.readFile(real)) });
+      } catch (error) { if (error.code !== "ENOENT") throw error; }
+    }
+    if (current === root || current === path.dirname(current)) break;
+  }
+  for (const entry of passage.context.entries) {
+    const id = `raw:${entry.filename}`;
+    if (!sources.some(item => item.id === id)) sources.push({ id, path: entry.image, kind: "raw" });
+  }
+  return { sources, rules, applyAllowed, revision: hash(JSON.stringify(sources)) };
+}
+
+const SYSTEM = "Refine manga English against its mapped Japanese and nearby wording. Follow current chapter rules in root-to-chapter order, with closer rules taking precedence. Ignore superseded rules. Use the scoped reader for listed raws and glossaries when needed or required. Return JSON only and keep reasons brief. Keep meaning, voice, tags, and physical balloon sections.";
+function reviewPrompt({ entry, entries, question, focus, draft, context, sources, excerpt, otherWordings }) {
+  const inputs = (entry ? [entry] : entries).map(item => {
+    const edit = original(item);
+    return { id: item.id, jp: item.jp, ...(item.english === edit.join("\n") ? {} : { en: item.english }),
+      raw: item.raw, sections: item.sections, edit };
+  });
+  const content = { entries: inputs, ...(excerpt?.length ? { draftContext: excerpt } : {}),
+    ...(context?.length ? { nearby: context.map(({ page, entry, english }) => [`p${page}:${entry}`, english]) } : {}),
+    ...(sources.length ? { sources: sources.filter(item => item.kind !== "rule").map(item => item.id) } : {}),
+    ...(draft ? { draft } : {}), ...(question ? { question } : {}), ...(focus ? { reviseOnly: focus, otherWordings } : {}) };
+  const schema = entry
+    ? '{"options":[{"label":"natural","text":["section wording"],"reason":"brief reason"}],"recommended":"natural"}. ' + (focus
+      ? 'Return only the requested label with wording distinct from the original and otherWordings.'
+      : 'Always return exactly three distinct alternatives, one each for minimal, natural, and shorter, even if the original already works. Every option must differ from the original. If the original is already very short, use a different concise phrasing for shorter.') + ' Set recommended to a returned label or null.'
+    : '{"changes":[{"id":"entry id","text":["section wording"],"reason":"brief reason"}]}. Review the whole selection together. Return only entries that merit a change.';
+  return `${schema}\nEach text array replaces the corresponding edit slices. Keep their count and omit script markers.\n${JSON.stringify(content)}`;
+}
+
+module.exports = { SYSTEM, IncompleteLineOptions, display, lineReply, makeReplacement, original, pageReply, reviewEntries, reviewPrompt, sameWording, scopedSources, hash };

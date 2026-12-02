@@ -15,6 +15,13 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
   ready: () => ipcRenderer.send("page-ready"),
   setMenu: (model) => ipcRenderer.send("set-menu", model),
   setStrings: (strings) => ipcRenderer.send("set-strings", strings),
+  chapterChat: (action, request, scriptPath) => ipcRenderer.invoke("chapter-chat", action, request, scriptPath),
+  refine: (action, request) => ipcRenderer.invoke("chapter-refine", action, request),
+  onRefineProgress: (listener) => {
+    const receive = (_event, progress) => listener(progress);
+    ipcRenderer.on("refine-progress", receive);
+    return () => ipcRenderer.removeListener("refine-progress", receive);
+  },
   // The theme's colors for the window's own buttons on Windows and Linux (web/theme.js)
   setTitleBar: (color, symbolColor) => ipcRenderer.send("set-title-bar", color, symbolColor),
   onMenuAction: (listener) => ipcRenderer.on("menu-action", (event, id) => listener(id)),
@@ -60,7 +67,7 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
     // { ok: false, unsaved: [names] }, and opens over them only with replace.
     open: (id, paths, script, replace) => ipcRenderer.invoke("photoshop-open", id, paths, script || null, replace === true),
     sendsScript: true,
-    whereStart: (name, directory) => ipcRenderer.invoke("where-start", name, directory),
+    whereStart: (name, directory, exactFile) => ipcRenderer.invoke("where-start", name, directory, exactFile === true),
     whereEnd: (token) => ipcRenderer.invoke("where-end", token),
     // Locate Photoshop…: the system's dialog, where the user picks the Photoshop to use, kept by
     // the app; forget lets it go. The page gives no path. Not on Linux, which has no Photoshop.
