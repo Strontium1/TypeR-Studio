@@ -1204,6 +1204,8 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .modal__body label input[type="checkbox"] { justify-self: start; width: auto; height: auto; }
 .modal__body .modal__hint { margin: -2px 0 4px 128px; color: var(--muted); font-size: 12px; line-height: 1.35; }
 .modal__hint a { color: var(--blue); }
+.modal__spread-preview { display: block; width: 100%; height: auto; background: var(--ui-darker); border-radius: 3px; }
+.modal__body .modal__spread-hint { margin: 2px 0 0; }
 /* Font FindeR in the missing fonts dialog */
 .modal:has(.ff-list) { width: min(540px, calc(100vw - 32px)); }
 .ff-list { display: grid; gap: 8px; }

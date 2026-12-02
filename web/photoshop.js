@@ -10702,6 +10702,15 @@
     return params;
   };
 
+  const copyLayersTo = (layers, source, doc) => {
+    const fresh = new Map(layers.map((layer) => [layer.id, newId()]));
+    return layers.map((layer) => {
+      const copy = Object.assign({}, layer, { id: fresh.get(layer.id), group: fresh.get(layer.group) || null, isBackground: false, clean: false, link: undefined, raw: layer.raw ? Object.assign({}, layer.raw) : undefined });
+      if (layer.kind === "text") copy.params = textParamsIn(layer, source, doc);
+      return copy;
+    });
+  };
+
   // points: what a size in points is multiplied by, the page's resolution being part of it
   const scaledText = (layer, sx, sy, points) => {
     const params = clone(layer.params);
@@ -13052,12 +13061,7 @@
       ids.forEach((id) => familyOf(source.state.layers, id).forEach((member) => chosen.add(member)));
       const held = source.state.layers.filter((layer) => chosen.has(layer.id));
       if (!held.length) return 0;
-      const fresh = new Map(held.map((layer) => [layer.id, newId()]));
-      let copies = held.map((layer) => {
-        const copy = Object.assign({}, layer, { id: fresh.get(layer.id), group: fresh.get(layer.group) || null, isBackground: false, clean: false, link: undefined, raw: layer.raw ? Object.assign({}, layer.raw) : undefined });
-        if (layer.kind === "text") copy.params = textParamsIn(layer, source, doc);
-        return copy;
-      });
+      let copies = copyLayersTo(held, source, doc);
       if (place) {
         let dx = place.dx || 0;
         let dy = place.dy || 0;
@@ -15651,6 +15655,46 @@
       firePanelEvent(EVENT_HISTORY);
     },
     /* ---- documents ---- */
+    // Build the spread offscreen so a cancelled or failed save leaves the chapter alone.
+    spreadDocument({ name, width, height, resolution, places }) {
+      const doc = createDoc({ name, path: "new://" + newId(), width, height, resolution });
+      const linkedFiles = [];
+      places.forEach(({ source, label, x, y }) => {
+        // Keep pixels outside the original canvas from spilling into the other page.
+        // A vector mask does this without adding a page-sized bitmap to the PSD.
+        const right = x + source.width;
+        const bottom = y + source.height;
+        const knots = [[x, y], [right, y], [right, bottom], [x, bottom]].map(([px, py]) => ({ linked: false, points: [px, py, px, py, px, py] }));
+        const vectorMask = { fillStartsWithAllPixels: false, paths: [{ open: false, operation: "combine", fillRule: "even-odd", knots }] };
+        const group = { id: newId(), kind: "group", name: label, visible: true, opacity: 1, blend: "normal", open: true, group: null, vectorMask };
+        const layers = copyLayersTo(source.state.layers, source, doc);
+        const files = source.psd?.source?.linkedFiles || [];
+        const copiedFiles = new Map();
+        for (const layer of layers) {
+          const smart = layer.raw?.placedLayer;
+          if (smart && layer.kind === "raster") {
+            // Two Photoshop files may use the same object ID for different embedded contents.
+            const file = files.find((entry) => entry.id === smart.id);
+            if (file && !copiedFiles.has(file.id)) {
+              const copy = { ...file, id: crypto.randomUUID() };
+              copiedFiles.set(file.id, copy);
+              linkedFiles.push(copy);
+            }
+            const translate = (points) => points.map((value, index) => value + (index % 2 ? y : x));
+            layer.raw.id = layer.id;
+            layer.raw.placedLayer = { ...smart, id: copiedFiles.get(smart.id)?.id || smart.id, placed: crypto.randomUUID(), transform: translate(smart.transform) };
+            if (smart.nonAffineTransform) layer.raw.placedLayer.nonAffineTransform = translate(smart.nonAffineTransform);
+          }
+          const placed = shifted(layer, x, y, doc, true);
+          doc.state.layers.push(Object.assign({}, placed, { group: placed.group || group.id, across: undefined }));
+        }
+        doc.state.layers.push(group);
+        doc.state.activeIds = [group.id];
+      });
+      const colorMode = places.every(({ source }) => source.psd?.source?.colorMode === 1) ? 1 : 3;
+      doc.psd = { source: { colorMode, linkedFiles } };
+      return doc;
+    },
     addDoc(fields) {
       const doc = createDoc(fields);
       setDoc(doc);

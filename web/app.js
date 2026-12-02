@@ -262,7 +262,7 @@
   const onPage = (text, doc) => (doc && app.docs.length > 1 ? `${text} · ${doc.name}` : text);
 
   // A dialog: resolves with the values of its fields, or null when cancelled
-  const dialog = ({ title, body, fields, ok, cancel, also, link, ready, keepOpen }) => new Promise((resolve) => {
+  const dialog = ({ title, body, fields, ok, cancel, also, link, ready, keepOpen, validate }) => new Promise((resolve) => {
     const modal = ui.modal;
     modal.textContent = "";
     modal.className = "modal";
@@ -357,6 +357,7 @@
     const collect = () => {
       const values = {};
       Object.keys(inputs).forEach((key) => { values[key] = inputs[key].type === "checkbox" ? inputs[key].checked : inputs[key].value; });
+      if (validate && (!middle.reportValidity() || !validate(values))) return;
       done(values);
     };
     yes.addEventListener("click", collect);
@@ -14864,10 +14865,11 @@
     };
     const joined = new Set(pages.flatMap((page) => madeOf(base(page.file.name), base(page.file.name))));
     for (let at = pages.length - 1; at >= 0; at--) if (joined.has(base(pages[at].file.name))) pages.splice(at, 1);
+    const singleSpread = pages.length === 1 && namedChapterSpread(pages[0].file.name);
     // Another chapter's pages bear the same names (01.psd, 02.psd…): an open document is one of
     // these pages only if it is that very file. Any other is set aside, a document apart, and the
     // page reads its own file.
-    if (!restoring && pages.length > 1) {
+    if (!restoring && (pages.length > 1 || singleSpread)) {
       pages.forEach((page) => {
         const key = pageKey(page);
         const stamp = ops.fileStamp(page.file);
@@ -14886,7 +14888,7 @@
       if (page.handle) ops.rememberHandle(page.file, page.handle);
     }
     const had = Boolean(chapter);
-    chapter = pages.length > 1 ? { pages, at: 0 } : null;
+    chapter = pages.length > 1 || singleSpread ? { pages, at: 0 } : null;
     if (chapter && pageOf(app.doc) >= 0) chapter.at = pageOf(app.doc);
     if (Flow) Flow.pagesChanged(true);
     renderStatus();
@@ -14951,16 +14953,17 @@
   const linkPages = () => {
     const bridge = panelBridge();
     if (bridge && chapter) bridge.importPages(chapter.pages.map((page) => page.file));
-    keepChapter();
+    return keepChapter();
   };
   function keepChapter(pages = chapter?.pages || []) {
     if (!window.TypeRSession) return;
     const readable = pages.filter((page) => page.handle?.kind === "file");
-    window.TypeRSession.keepChapter(readable, chapter?.pages[chapter.at]?.file.name);
+    const saved = window.TypeRSession.keepChapter(readable, chapter?.pages[chapter.at]?.file.name);
     // Also keep the official record readable across a return to an upstream build.
-    folderStore("readwrite", (store) => (readable.length > 1
+    const compatible = folderStore("readwrite", (store) => (readable.length > 1 || (readable.length === 1 && namedChapterSpread(readable[0].file.name))
       ? store.put({ pages: readable.map((page) => ({ name: page.file.name, handle: page.handle })) }, "chapter")
       : store.delete("chapter"))).catch((error) => console.warn("TypeR web: the chapter can't be kept", error));
+    return Promise.all([saved, compatible]);
   }
   // While the pages come back: a page TypeR asks for meanwhile waits for them (openFile in
   // photoshop.js)
@@ -15056,12 +15059,13 @@
   // (an InDesign file) opens as before.
   const openChapter = async (entries) => {
     const isPage = (entry) => PAGE_FILES.test((entry.file || entry).name);
-    if (entries.filter(isPage).length < 2) {
-      setPages(entries.filter(isPage));
+    const pages = entries.filter(isPage);
+    if (pages.length < 2 && !pages.some((entry) => namedChapterSpread((entry.file || entry).name))) {
+      setPages(pages);
       await openFiles(entries);
       return;
     }
-    setPages(entries.filter(isPage));
+    setPages(pages);
     // The script says where the work was left, and TypeR opens that page once it has the
     // pages: the first page, opened meanwhile, doesn't take the script back to its start
     scriptLeads = true;
@@ -15085,6 +15089,13 @@
   // closing the spread without saving it, brings the two pages back.
   const spreads = new Map();
   const bareName = (name) => name.replace(/\.[^.]+$/, "");
+  // The script panel accepts each consecutive number in a hyphen-separated spread name.
+  const consecutiveSpreadLabels = (labels) => {
+    if (labels.length !== 2 || labels.some((label) => label.includes("-"))) return false;
+    const [first, next] = labels.map((label) => Number(label.match(/([0-9]+)\s*$/)?.[1]));
+    return Number.isSafeInteger(first) && first > 0 && Number.isSafeInteger(next) && next === first + 1;
+  };
+  const namedChapterSpread = (name) => /\.ps[db]$/i.test(name) && consecutiveSpreadLabels(bareName(name).split("-"));
   // Where a spread goes: the folder opened here that holds the files of both pages, side by side.
   // { folder, dir, files }, or null when a page has no file or its folder wasn't opened here (pages
   // picked one by one): Save then asks, as for any new page.
@@ -15100,6 +15111,189 @@
     }
     return null;
   };
+
+  let joiningNext = false;
+  const canJoinNextPage = () => {
+    const at = pageOf(app.doc);
+    return !joiningNext && !paging && at >= 0 && at + 1 < chapter.pages.length;
+  };
+  const horizontalSpread = (docs, labels, { firstOnRight, horizontal, vertical }) => {
+    const [left, right] = firstOnRight ? [1, 0] : [0, 1];
+    const dx = Number(horizontal || 0);
+    const dy = Number(vertical || 0);
+    const leftPage = docs[left];
+    const rightPage = docs[right];
+    if (!Number.isSafeInteger(dx) || !Number.isSafeInteger(dy) || dx <= -Math.min(leftPage.width, rightPage.width)) return null;
+    const seam = leftPage.width + dx;
+    const width = seam + rightPage.width;
+    const height = Math.max(leftPage.height + Math.max(0, -dy), rightPage.height + Math.max(0, dy));
+    if (!PS.canvasFits(width, height)) return null;
+    return { width, height, seam, places: [
+      { source: leftPage, label: labels[left], x: 0, y: Math.max(0, -dy) },
+      { source: rightPage, label: labels[right], x: seam, y: Math.max(0, dy) },
+    ] };
+  };
+
+  const spreadOffsetError = "This offset does not fit. Use whole pixels and keep part of each page visible.";
+  const previewChapterSpread = (docs, labels, nameOf, thumbnails) => {
+    const canvas = PS.newCanvas(440, 230);
+    canvas.className = "modal__spread-preview";
+    canvas.setAttribute("aria-label", T("Spread preview"));
+    const ctx = canvas.getContext("2d");
+    const note = document.createElement("p");
+    note.className = "modal__hint modal__spread-hint";
+    note.setAttribute("aria-live", "polite");
+    return dialog({
+      title: T("Join with Next Page…"), body: canvas, ok: T("Save Spread"),
+      validate: (values) => Boolean(horizontalSpread(docs, labels, values)),
+      fields: [
+        { id: "firstOnRight", type: "checkbox", label: T("First page on the right"), checked: true },
+        { id: "horizontal", type: "number", label: T("Right page: horizontal offset (px)"), value: 0, step: 1 },
+        { id: "vertical", type: "number", label: T("Right page: vertical offset (px)"), value: 0, step: 1 },
+      ],
+      ready: (inputs, form) => {
+        form.appendChild(note);
+        const draw = () => {
+          const layout = horizontalSpread(docs, labels, {
+            firstOnRight: inputs.firstOnRight.checked,
+            horizontal: inputs.horizontal.value,
+            vertical: inputs.vertical.value,
+          });
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          if (!layout) {
+            note.textContent = T(spreadOffsetError);
+            return;
+          }
+          const scale = Math.min(canvas.width / layout.width, canvas.height / layout.height);
+          const x = (canvas.width - layout.width * scale) / 2;
+          const y = (canvas.height - layout.height * scale) / 2;
+          ctx.fillStyle = "#fff";
+          ctx.fillRect(x, y, layout.width * scale, layout.height * scale);
+          for (const place of layout.places) {
+            ctx.drawImage(thumbnails.get(place.source), x + place.x * scale, y + place.y * scale, place.source.width * scale, place.source.height * scale);
+          }
+          note.textContent = fill(T("Left: {left} · Right: {right}. Saves as {name}, keeping both source files."), {
+            left: layout.places[0].label, right: layout.places[1].label, name: nameOf(layout),
+          });
+        };
+        form.addEventListener("input", draw);
+        draw();
+      },
+    });
+  };
+
+  const saveNewSpread = async (doc, home, near, stillCurrent) => {
+    let folder = null;
+    if (home && await writable(home.folder, true)) {
+      folder = home.folder;
+      for (const part of home.dir) folder = await folder.getDirectoryHandle(part);
+    }
+    if (!folder) {
+      const answer = await dialog({ title: doc.name, body: T("Choose the chapter folder to save the spread beside its source files. Both originals will be kept."), ok: T("Choose Folder") });
+      if (!answer) return null;
+      folder = await pickIn("showDirectoryPicker", { id: "typer-spread", mode: "readwrite" }, near);
+      openedFolders.unshift(folder);
+      openedFolders.length = Math.min(openedFolders.length, 20);
+    }
+    const name = doc.name;
+    const requireNewFile = async () => {
+      const existing = await folder.getFileHandle(name).catch((error) => {
+        if (error.name !== "NotFoundError") throw error;
+        return null;
+      });
+      if (existing) throw new Error(fill(T("There is already a page named {name}."), { name }));
+    };
+    working(T("Saving the spread…"));
+    await requireNewFile();
+    const { blob } = await buildPsd(doc, name);
+    if (!stillCurrent()) throw new Error(T("The chapter or pages changed. Open the first page and try again."));
+    await requireNewFile();
+    const handle = await folder.getFileHandle(name, { create: true });
+    try {
+      await writeTo(handle, blob);
+    } catch (error) {
+      const empty = await handle.getFile().then((file) => file.size === 0).catch(() => false);
+      if (empty) await folder.removeEntry(name).catch(() => {});
+      throw error;
+    }
+    return { handle, file: await handle.getFile() };
+  };
+
+  const joinNextPage = async () => {
+    if (!canJoinNextPage() || typeof window.showDirectoryPicker !== "function") return;
+    if (!ui.editor.hidden) endEdit();
+    if (!settleTransform()) return;
+    const current = chapter;
+    const first = app.doc;
+    const at = pageOf(first);
+    const pages = current.pages.slice(at, at + 2);
+    const labels = pages.map((page) => bareName(page.file.name));
+    if (!consecutiveSpreadLabels(labels)) {
+      toast(T("Choose two consecutive numbered pages, such as 003.psd and 004.psd."), true);
+      return;
+    }
+    const next = app.docs.find((doc) => doc.path === pageKey(pages[1]));
+    let detached = null;
+    let spread = null;
+    joiningNext = true;
+    working(T("Joining the pages…"));
+    try {
+      await nextPaint();
+      if (!next) detached = await readBatchPage(pages[1]);
+      const docs = [first, next || detached];
+      const states = docs.map((doc) => doc.state);
+      const sameChapter = () => chapter === current && pages.every((page, index) => chapter.pages[at + index] === page);
+      const stillCurrent = () => sameChapter() && app.doc === first && docs.every((doc, index) => doc.state === states[index]);
+      const stem = labels.join("-");
+      const nameOf = ({ width, height }) => psdName({ name: `${stem}.psd`, width, height });
+      if (!horizontalSpread(docs, labels, { firstOnRight: true })) throw new Error(T("These two pages are too large to make one page."));
+      const home = await spreadHome(pages.map((page, index) => ({ page, doc: docs[index] })));
+      const thumbnails = new Map(docs.map((doc) => {
+        const full = flattened(doc, null);
+        const scale = Math.min(1, 440 / doc.width, 230 / doc.height);
+        const small = PS.newCanvas(Math.max(1, Math.round(doc.width * scale)), Math.max(1, Math.round(doc.height * scale)));
+        small.getContext("2d").drawImage(full, 0, 0, small.width, small.height);
+        full.width = 0;
+        return [doc, small];
+      }));
+      working(null);
+      const options = await previewChapterSpread(docs, labels, nameOf, thumbnails);
+      if (!options) return;
+      if (!stillCurrent()) throw new Error(T("The chapter or pages changed. Open the first page and try again."));
+      const layout = horizontalSpread(docs, labels, options);
+      if (!layout) throw new Error(T(spreadOffsetError));
+      const name = nameOf(layout);
+      const key = `web-file://${name}`;
+      if (app.docs.some((doc) => doc.path === key) || chapter.pages.some((page) => pageKey(page) === key)) throw new Error(fill(T("There is already a page named {name}."), { name }));
+      spread = ops.spreadDocument({ ...layout, name, resolution: first.resolution });
+      const saved = await saveNewSpread(spread, home, pages[0].handle || first.handle, stillCurrent);
+      if (!saved) return;
+      Recent.add([saved.handle]);
+      if (sameChapter()) {
+        spread.handle = saved.handle;
+        spread.seam = layout.seam;
+        spread.stacked = false;
+        ops.fileWritten(spread, saved.file);
+        ops.rememberHandle(saved.file, saved.handle);
+        chapter.pages.splice(at, 2, saved);
+        chapter.at = at;
+        PS.setActiveDoc(spread);
+        if (Flow) Flow.pagesChanged();
+        if (window.TypeRTouch) window.TypeRTouch.chapterChanged();
+        await linkPages();
+      }
+      toast(fill(T("Saved {name}."), { name }));
+    } catch (error) {
+      if (error.name !== "AbortError") toast(fill(T("These pages couldn't be joined: {error}"), { error: error.message || error }), true);
+    } finally {
+      if (spread && !app.docs.includes(spread)) ops.dropDetached(spread);
+      if (detached) ops.dropDetached(detached);
+      joiningNext = false;
+      working(null);
+      renderMenusState();
+    }
+  };
+
   const joinPages = async ({ moved, onto, side, dx = 0 }) => {
     if (!ui.editor.hidden) endEdit();
     if (!settleTransform()) return null;
@@ -15654,8 +15848,13 @@
 
   const writeTo = async (handle, blob) => {
     const writable = await handle.createWritable();
-    await writable.write(blob);
-    await writable.close();
+    try {
+      await writable.write(blob);
+      await writable.close();
+    } catch (error) {
+      await writable.abort().catch(() => {});
+      throw error;
+    }
   };
 
   // The page as it is now, as a PSD. The page stays free meanwhile: an edit made during the
@@ -20474,7 +20673,8 @@
       { label: "Canvas Size…", keys: "Alt+Cmd+C", enabled: hasDoc, action: askCanvasSize },
       { label: "Image Size…", keys: "Alt+Cmd+I", enabled: hasDoc, action: askImageSize },
       null,
-      // A spread joined in Flow, back to its two pages (also on its name, in Flow)
+      { label: "Join with Next Page…", enabled: () => typeof window.showDirectoryPicker === "function" && canJoinNextPage(), action: joinNextPage },
+      // A spread back to its two pages (also on its name, in Flow)
       { label: "Separate Pages", enabled: () => Boolean(app.doc && maybeSpread({ doc: app.doc })), action: () => separatePages({ doc: app.doc }) },
     ]],
     ["Layer", [
