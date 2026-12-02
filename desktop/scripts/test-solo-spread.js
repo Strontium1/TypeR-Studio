@@ -1,5 +1,5 @@
 // Drives the real Solo menu, PSD writer, chapter pager and script panel with an isolated profile.
-// Run after npm run content. Keep writable fixtures outside the system temp folder on Windows.
+// Run after npm run content, or pass a packaged executable. Keep fixtures writable on Windows.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -7,6 +7,7 @@ const { _electron } = require("playwright-core");
 const electron = require("electron");
 
 const desktop = path.resolve(__dirname, "..");
+const executable = process.argv[2] && path.resolve(process.argv[2]);
 const dist = path.join(desktop, "dist");
 fs.mkdirSync(dist, { recursive: true });
 const work = fs.mkdtempSync(path.join(dist, "solo-spread-"));
@@ -20,7 +21,7 @@ let page;
 async function launch() {
   const env = { ...process.env, TYPER_TEST: "1", TYPER_TEST_API: "1", TYPER_USER_DATA: path.join(work, "profile"), TYPER_NO_UPDATE: "1", TYPER_UPDATE_SITE: "http://127.0.0.1:9" };
   delete env.ELECTRON_RUN_AS_NODE;
-  app = await _electron.launch({ executablePath: electron, args: [desktop], env });
+  app = await _electron.launch({ executablePath: executable || electron, args: executable ? [] : [desktop], env });
   page = await app.firstWindow();
   page.on("pageerror", (error) => console.error(error));
   await page.waitForFunction(() => document.querySelector("dialog.onboard[open]") || window.TypeRApp?.booted);
