@@ -10035,6 +10035,13 @@
   // What a turn of the wheel does in a way of using it: { zoom } (the power of e it divides the
   // zoom by) or { pan: [x, y] }. The setup assistant tries each way with it.
   const wheelGesture = (event, way = settings.wheel) => {
+    const command = event.metaKey || (event.ctrlKey && app.keys.ctrl);
+    // A pinch comes in fractions, as a Mac's mouse does: Ctrl that no key is holding tells it,
+    // whatever it looks like. Only a wheel counted in lines is sure to be a mouse.
+    if (event.ctrlKey && !command && !event.deltaMode) {
+      wheelKind = { mouse: false, time: event.timeStamp };
+      return { zoom: Math.max(-50, Math.min(50, event.deltaY)) * 0.01 };
+    }
     const mouse = wheelIsMouse(event);
     const pixels = WHEEL_PIXELS[event.deltaMode];
     // A notch moves the same on every mouse, even those that report 4 pixels for it, and as far
@@ -10046,8 +10053,6 @@
     // A notch spread over small events adds up to the same 120 as one whole notch
     const zoom = () => ({ zoom: y * (mouse || wheelZooms ? 0.0015 : 0.003) });
     const sideways = () => ({ pan: [-(y || x), 0] });
-    const command = event.metaKey || (event.ctrlKey && app.keys.ctrl);
-    if (event.ctrlKey && !command && !mouse) return { zoom: event.deltaY * pixels * 0.01 };
     if (way !== "pan") {
       if (command || event.ctrlKey) return zoom();
       if (event.altKey) return { pan: [0, -y] };
