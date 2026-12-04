@@ -17,27 +17,44 @@ if (!opfs) fs.writeFileSync(file, originalBytes);
 const env = { ...process.env, TYPER_TEST: "1", TYPER_TEST_API: "1", TYPER_USER_DATA: path.join(work, "profile"), TYPER_NO_UPDATE: "1" };
 delete env.ELECTRON_RUN_AS_NODE;
 let app, page, frame;
-const launch = async () => {
+const launch = async ({ watchStartup = false } = {}) => {
   app = await _electron.launch({ executablePath: executable || require("electron"), args: executable ? [] : [DESKTOP], env });
   const context = app.context();
-  await context.addInitScript(() => {
+  await context.addInitScript(watchStartup => {
     let bridge;
     Object.defineProperty(window, "__typerWeb", { configurable: true, get: () => bridge, set(value) {
       bridge = value;
       const connect = value.connectScriptStore;
-      value.connectScriptStore = (store) => { window.testStore = store; return connect(store); };
+      value.connectScriptStore = (store) => {
+        window.testStore = store;
+        if (watchStartup) {
+          const { TypeRApp, TypeRPhotoshop } = window.parent;
+          const traffic = window.startupTraffic = { opens: [], closes: [] };
+          const evalScript = TypeRPhotoshop.evalScript;
+          TypeRPhotoshop.evalScript = function (script, ...args) {
+            if (script.startsWith("openFile(") && traffic.opens.length < 20) traffic.opens.push(script);
+            return evalScript.call(this, script, ...args);
+          };
+          const close = TypeRApp.closeDocFromScript;
+          TypeRApp.closeDocFromScript = function (doc) {
+            if (traffic.closes.length < 20) traffic.closes.push(doc.name);
+            return close.call(this, doc);
+          };
+        }
+        return connect(store);
+      };
     } });
-  });
+  }, watchStartup);
   page = await app.firstWindow();
   await page.waitForFunction(() => document.querySelector("dialog.onboard[open]") || window.TypeRApp?.booted, null, { timeout: 45000 });
   if (await page.$("dialog.onboard[open]")) await page.click("dialog.onboard .onboard__skip");
   await page.waitForFunction(() => window.TypeRApp?.booted, null, { timeout: 45000 });
   // Reload once so the store probe is installed even on very fast startups.
-  await page.evaluate(async () => { await window.TypeRApp.closePanel(); window.TypeRApp.startPanel(); });
+  if (!watchStartup) await page.evaluate(async () => { await window.TypeRApp.closePanel(); window.TypeRApp.startPanel(); });
   await page.waitForFunction(() => document.querySelector("iframe")?.contentWindow?.testStore);
   frame = page.frames().find(f => /\/panel\/index.html/.test(f.url()));
   await frame.waitForSelector('[data-tour="sync-txt"]');
-  if (await page.locator("dialog.modal--flow-offer[open]").isVisible()) await page.keyboard.press("Escape");
+  if (!watchStartup && await page.locator("dialog.modal--flow-offer[open]").isVisible()) await page.keyboard.press("Escape");
 };
 const exit = async () => {
   await page.evaluate(() => window.TypeRSession.flush());
@@ -457,9 +474,17 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
     await waitForWorkPage("Series B", "02.psd", 3);
     console.log("ok Sync PSD sets each tab's work folder before or after TXT linking, with same-name documents kept separate");
 
+    await frame.evaluate(() => window.testStore.dispatch({ type: "setAutoClosePSD", value: true }));
     await exit();
-    await launch();
+    await launch({ watchStartup: true });
+    await page.waitForTimeout(3000);
+    const traffic = await frame.evaluate(() => window.startupTraffic);
+    assert.deepEqual(traffic.closes, [], `startup closed chapter pages: ${JSON.stringify(traffic)}`);
+    assert.ok(traffic.opens.length <= 4, `startup repeatedly opened chapter pages: ${JSON.stringify(traffic.opens)}`);
+    assert.equal(await frame.evaluate(() => window.testStore.getState().autoClosePSD), true);
     await waitForWorkPage("Series B", "02.psd", 3);
+    console.log("ok cold startup keeps the second tab's page open with Auto close PSD enabled");
+    await frame.evaluate(() => window.testStore.dispatch({ type: "setAutoClosePSD", value: false }));
     await select(first);
     await waitForWorkPage("Series A", "01.psd", 2);
     assert.equal(await page.evaluate(() => window.TypeRPhotoshop.isDirty(window.TypeRPhotoshop.app.doc)), true);

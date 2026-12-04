@@ -82,7 +82,7 @@
           activeFolder = saved?.folder;
           update();
           const app = window.parent.TypeRApp;
-          const changed = await app.switchWorkFolder(activeFolder, store.getState().lastOpenedImagePath, current);
+          const changed = await app.switchWorkFolder(activeFolder, store.getState().lastOpenedImagePath, current, { restoring: initial });
           if (current() && !initial && !changed) app.linkPages();
         }).catch((error) => {
           if (!disposed && store.getState().currentTabId === id) notice("Work folder: " + error.message);

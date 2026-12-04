@@ -15232,7 +15232,7 @@
   let pagesComing = null;
   let workFolderOpen = false;
   let sharedChapter = null;
-  const switchWorkFolder = async (folder, lastPath, current) => {
+  const switchWorkFolder = async (folder, lastPath, current, { restoring = false } = {}) => {
     if (!folder && !workFolderOpen) return false;
     await pagesComing;
     if (!current()) return false;
@@ -15275,7 +15275,9 @@
     disarmStartupArbitration();
     const bridge = panelBridge();
     if (chapter) {
-      const targetPath = folder ? lastPath : pageKey(shared.pages[shared.at]);
+      const savedPath = folder ? lastPath : pageKey(shared.pages[shared.at]);
+      const restoredDoc = restoring && folder && app.doc && documents.get(app.doc.path) === app.doc;
+      const targetPath = restoredDoc ? app.doc.path : savedPath;
       const target = chapter.pages.findIndex((page) => pageKey(page) === targetPath);
       if (folder) rememberOpenedFolder(folder);
       scriptLeads = true;
@@ -15289,7 +15291,12 @@
       } finally {
         scriptLeads = false;
       }
-      if (current()) bridge?.importPages(chapter.pages.map((page) => page.file));
+      if (current()) {
+        // The panel can already have a stale openFile queued behind this folder switch.
+        // Keep the restored page in front until the panel has caught up.
+        if (restoring && folder && pageOf(app.doc) >= 0) startupPage = app.doc.path;
+        bridge?.importPages(chapter.pages.map((page) => page.file));
+      }
     } else bridge?.unlinkPages();
     if (folderError) throw folderError;
     return true;
