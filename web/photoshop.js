@@ -12398,7 +12398,7 @@
       for (let i = 0; i < full.length; i++) full[i] = cover[i] >= 128 && (!inside || inside[i]) ? 1 : 0;
       const selection = fromFullMask(doc, full, "colorRange");
       if (!selection) return false;
-      ops.quietSelection(selection, "Color Range");
+      ops.quietSelection(selection, "Colour Range");
       return true;
     },
     rectangle(left, top, right, bottom, mode) {

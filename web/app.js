@@ -479,7 +479,7 @@
     // Only its own look: What's New or Send Feedback, shown before in the same window, leave theirs
     modal.className = "modal modal--picker";
     modal.style.transform = "";
-    const head = make("div", "modal__head picker__head", modal, `${T("Color Picker")} (${input.title || input.getAttribute("aria-label") || ""})`);
+    const head = make("div", "modal__head picker__head", modal, `${T("Colour Picker")} (${input.title || input.getAttribute("aria-label") || ""})`);
     const body = make("div", "picker", modal);
 
     const side = make("div", "picker__left", body);
@@ -10853,7 +10853,7 @@
 
   /* -------------------------------- layers -------------------------------- */
 
-  const BLEND_NAMES = [["normal", "Normal"], ["multiply", "Multiply"], ["screen", "Screen"], ["overlay", "Overlay"], ["darken", "Darken"], ["lighten", "Lighten"], ["color dodge", "Color Dodge"], ["color burn", "Color Burn"], ["linear dodge", "Linear Dodge"], ["hard light", "Hard Light"], ["soft light", "Soft Light"], ["difference", "Difference"], ["exclusion", "Exclusion"], ["hue", "Hue"], ["saturation", "Saturation"], ["color", "Color"], ["luminosity", "Luminosity"]];
+  const BLEND_NAMES = [["normal", "Normal"], ["multiply", "Multiply"], ["screen", "Screen"], ["overlay", "Overlay"], ["darken", "Darken"], ["lighten", "Lighten"], ["color dodge", "Colour Dodge"], ["color burn", "Colour Burn"], ["linear dodge", "Linear Dodge"], ["hard light", "Hard Light"], ["soft light", "Soft Light"], ["difference", "Difference"], ["exclusion", "Exclusion"], ["hue", "Hue"], ["saturation", "Saturation"], ["color", "Colour", "Color"], ["luminosity", "Luminosity"]];
 
   const buildLayerTools = () => {
     const host = $("layers-tools");
@@ -11007,7 +11007,12 @@
 
   /* ---- the blend modes: Photoshop's list, each mode shown on the page while pointed at ---- */
   const BLEND_SECTIONS = [["pass through"], ["normal"], ["darken", "multiply", "color burn"], ["lighten", "screen", "color dodge", "linear dodge"], ["overlay", "soft light", "hard light"], ["difference", "exclusion"], ["hue", "saturation", "color", "luminosity"]];
-  const blendLabel = (value) => (value === "pass through" ? T("Pass Through") : T((BLEND_NAMES.find(([key]) => key === value) || [value, value])[1]));
+  // Color, the blend mode, keeps its own key: in some languages it isn't the word for a colour
+  const blendLabel = (value) => {
+    if (value === "pass through") return T("Pass Through");
+    const [, english, key] = BLEND_NAMES.find(([name]) => name === value) || [value, value];
+    return key ? TL(key, english) : T(english);
+  };
   // Pass Through is a folder's only
   const blendChoices = () => {
     const layers = activeLayers();
@@ -17555,10 +17560,14 @@
     render();
   };
 
+  // Fill with the Foreground or Background Colour: on a text layer, as in Photoshop, the
+  // letters take the colour, whatever the selection
+  const fillsTexts = () => !maskPainting() && Boolean(activeLayer()) && activeLayer().kind === "text";
   const fillSelectionCheck = (color) => {
     const painting = maskPainting();
     if (painting && painting.target === "vector") toast(T("This is a vector mask: rasterize it to paint on it (Layer > Vector Mask > Rasterize)."));
     else if (painting) ops.fillMask(painting.target, painting.id, PS.grayOf(color));
+    else if (fillsTexts()) applyTextPatch({ color }, null, null);
     else if (!ops.fillSelection(color)) toast(T("Select a pixel layer first."));
   };
 
@@ -20358,7 +20367,7 @@
   // Select > Color Range: what it takes shows on the preview as it changes. The eyedropper
   // picks on the page behind the dialog or on the preview; Shift adds to the sample, Alt
   // takes away. Its settings come back the next time, as in Photoshop.
-  const COLOR_RANGE_MODES = [["sampled", "Sampled Colors"], ["reds", "Reds"], ["yellows", "Yellows"], ["greens", "Greens"], ["cyans", "Cyans"], ["blues", "Blues"], ["magentas", "Magentas"], ["highlights", "Highlights"], ["midtones", "Midtones"], ["shadows", "Shadows"], ["skin", "Skin Tones"]];
+  const COLOR_RANGE_MODES = [["sampled", "Sampled Colours"], ["reds", "Reds"], ["yellows", "Yellows"], ["greens", "Greens"], ["cyans", "Cyans"], ["blues", "Blues"], ["magentas", "Magentas"], ["highlights", "Highlights"], ["midtones", "Midtones"], ["shadows", "Shadows"], ["skin", "Skin Tones"]];
   let colorRangeKept = null;
   const openColorRange = async () => {
     const doc = app.doc;
@@ -20403,7 +20412,7 @@
     const clustersBox = make("input", null, clusters);
     clustersBox.type = "checkbox";
     clustersBox.checked = settings.clusters;
-    make("span", null, clusters, T("Localized Color Clusters"));
+    make("span", null, clusters, T("Localized Colour Clusters"));
     const slider = (label, key, max, unit) => {
       const row = make("label", "mask-props__row", body);
       make("span", null, row, label);
@@ -20551,7 +20560,7 @@
     draw();
 
     const answer = await dialog({
-      title: T("Color Range"),
+      title: T("Colour Range"),
       body,
       ready: () => {
         const modal = ui.modal;
@@ -20572,7 +20581,7 @@
     if (frame) cancelAnimationFrame(frame);
     colorRangeKept = { mode: settings.mode, fuzziness: settings.fuzziness, clusters: settings.clusters, reach: settings.reach, invert: settings.invert, view: settings.view, range: settings.range };
     if (!answer || app.doc !== doc) return;
-    working(T("Color Range"));
+    working(T("Colour Range"));
     await new Promise((resolve) => setTimeout(resolve, 30));
     let done = false;
     try {
@@ -20652,8 +20661,8 @@
       null,
       { label: "Cut", keys: "Cmd+X", enabled: canCut, browserWhenOff: true, action: cutSelection },
       { label: "Copy", keys: "Cmd+C", enabled: hasDoc, browserWhenOff: true, action: copySelection },
-      { label: "Fill with Foreground Colour", keys: "Alt+Backspace", enabled: () => hasSelection() || Boolean(maskPainting()), action: () => fillSelectionCheck(toRgb(app.fg)) },
-      { label: "Fill with Background Colour", keys: "Cmd+Backspace", enabled: () => hasSelection() || Boolean(maskPainting()), action: () => fillSelectionCheck(toRgb(app.bg)) },
+      { label: "Fill with Foreground Colour", keys: "Alt+Backspace", enabled: () => hasSelection() || Boolean(maskPainting()) || fillsTexts(), action: () => fillSelectionCheck(toRgb(app.fg)) },
+      { label: "Fill with Background Colour", keys: "Cmd+Backspace", enabled: () => hasSelection() || Boolean(maskPainting()) || fillsTexts(), action: () => fillSelectionCheck(toRgb(app.bg)) },
       { label: "Content-Aware Fill…", keys: "Shift+Backspace", enabled: hasSelection, action: contentAwareFill },
       { label: "Generative Fill…", enabled: () => Boolean(Gen) && hasSelection(), action: openGenerative },
       ...(TextMask ? [{ label: "Remove Text on Several Pages…", enabled: hasDoc, action: startTextBatch }] : []),
@@ -20779,7 +20788,7 @@
       { label: "Reselect", keys: "Shift+Cmd+D", enabled: () => hasDoc() && !app.doc.state.selection && Boolean(app.doc.state.lastSelection), action: () => ops.reselect() },
       { label: "Inverse", keys: "Shift+Cmd+I", enabled: hasSelection, action: () => ops.invert() },
       null,
-      { label: "Color Range…", enabled: hasDoc, action: () => openColorRange() },
+      { label: "Colour Range…", id: "Color Range…", enabled: hasDoc, action: () => openColorRange() },
       ...(TextMask ? [{ label: "Text", id: "Select: Text", enabled: () => hasDoc() && !textFind.running, action: () => selectText() }] : []),
       null,
       { label: "Expand…", enabled: hasSelection, action: () => askRadius(T("Expand selection"), (r) => ops.grow(r)) },

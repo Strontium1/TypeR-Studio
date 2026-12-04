@@ -221,7 +221,7 @@
       "id": "x-picker-eyedropper",
       "at": "2026-11-25T11:00:00+01:00",
       "kind": "feat",
-      "text": "With the Color Picker open, click the page to take its colour",
+      "text": "With the Colour Picker open, click the page to take its colour",
       "lang": {
         "fr": "Sélecteur de couleurs ouvert, cliquez sur la page pour prendre sa couleur"
       }
@@ -293,7 +293,7 @@
       "id": "x-color-range",
       "at": "2026-11-09T12:00:00+01:00",
       "kind": "feat",
-      "text": "Select a colour across the page with Select → Color Range…",
+      "text": "Select a colour across the page with Select → Colour Range…",
       "lang": {
         "fr": "Sélectionner une couleur dans toute la page avec Sélection → Plage de couleurs…"
       }

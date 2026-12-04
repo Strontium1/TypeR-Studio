@@ -600,7 +600,7 @@
   const endField = (last) => {
     const pick = (stops) => (last ? stops[stops.length - 1] : stops[0]);
     let base = null;
-    const input = colorField(T(last ? "End Color" : "Start Color"), toHex(pick(currentStops())), (color) => {
+    const input = colorField(T(last ? "End Colour" : "Start Colour"), toHex(pick(currentStops())), (color) => {
       if (!base) base = currentStops();
       const stops = cleanStops(base);
       Object.assign(pick(stops), color);
@@ -688,7 +688,7 @@
 
     const ramp = make("div", "grad-editor__ramp", el);
     const track = make("div", "grad-editor__track", el);
-    track.title = T("Click to add a color. Drag a color down to remove it.");
+    track.title = T("Click to add a colour. Drag a colour down to remove it.");
 
     const fields = make("div", "grad-editor__fields", el);
     const saveRow = make("div", "grad-editor__save", el);
@@ -698,7 +698,7 @@
     name.setAttribute("aria-label", T("Name"));
     const save = make("button", "btn", saveRow, T("Save as Preset"));
     save.type = "button";
-    make("p", "grad-editor__hint", el, window.TypeRShell.touch ? T("Tap under the bar to add a color, drag one down off it to remove it.") : T("Click under the bar to add a color, drag one down off it to remove it. Alt + click on the page gives the selected color the page's color."));
+    make("p", "grad-editor__hint", el, window.TypeRShell.touch ? T("Tap under the bar to add a colour, drag one down off it to remove it.") : T("Click under the bar to add a colour, drag one down off it to remove it. Alt + click on the page gives the selected colour the page's colour."));
 
     const defaultName = newPresetName;
     const keep = () => {
@@ -776,7 +776,7 @@
       shownFor = chosen || null;
       inputs = null;
       if (!chosen) return;
-      const color = colorField(T("Color"), toHex(chosen), (picked) => {
+      const color = colorField(T("Colour"), toHex(chosen), (picked) => {
         Object.assign(chosen, picked);
         edited(false);
       }, () => {
@@ -834,7 +834,7 @@
         mark.style.left = `${item.at * 100}%`;
         mark.style.setProperty("--color", `rgba(${item.r}, ${item.g}, ${item.b}, ${item.a})`);
         mark.title = `${toHex(item)} · ${Math.round(item.a * 100)}% · ${Math.round(item.at * 100)}%`;
-        mark.setAttribute("aria-label", `${T("Color")} ${i + 1}: ${mark.title}`);
+        mark.setAttribute("aria-label", `${T("Colour")} ${i + 1}: ${mark.title}`);
         mark.setAttribute("aria-pressed", String(i === state.chosen));
       });
     };
