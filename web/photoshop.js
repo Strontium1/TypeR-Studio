@@ -1628,6 +1628,62 @@
     return !(parent && parent.sfx);
   };
 
+  // A text put in perspective by Free Transform (Ctrl or Cmd on a corner): what lay on the
+  // quadrilateral `from` goes where `to` takes it (four corners each, clockwise from the top
+  // left). The text stays a text, on a surface of its own: its frame, turned or skewed with
+  // it, lands where the perspective puts it. One already in perspective keeps its curve, and
+  // stops following a perspective zone. null for a text that can't (see surfaceFits), or one
+  // the perspective would send past the line it vanishes on.
+  const perspectiveText = (layer, from, to, doc) => {
+    const P = window.TypeRPerspective;
+    if (!P || !surfaceFits(layer, doc)) return null;
+    const a = P.squareTo(from);
+    const b = P.squareTo(to);
+    const map = ([x, y]) => {
+      const uv = P.fromQuad(a, x, y);
+      if (!uv) return null;
+      const w = b[6] * uv[0] + b[7] * uv[1] + 1;
+      return w > 1e-3 ? [(b[0] * uv[0] + b[1] * uv[1] + b[2]) / w, (b[3] * uv[0] + b[4] * uv[1] + b[5]) / w] : null;
+    };
+    if (layer.warp) {
+      const corners = layer.warp.corners.map(map);
+      if (!corners.every(Boolean)) return null;
+      const was = surfaceOf(layer.warp);
+      const now = surfaceOf(Object.assign({}, layer.warp, { corners, bendTop: [0, 0], bendBottom: [0, 0] }));
+      // The middle of each edge, curved as it was, where the perspective takes it
+      const bend = (v, push) => {
+        const flat = was.flat(0.5, v);
+        const there = map([flat[0] + push[0], flat[1] + push[1]]);
+        const base = now.flat(0.5, v);
+        return there ? [there[0] - base[0], there[1] - base[1]] : [0, 0];
+      };
+      const warp = Object.assign({}, layer.warp, { corners, bendTop: bend(0, layer.warp.bendTop), bendBottom: bend(1, layer.warp.bendBottom), auto: undefined });
+      return Object.assign({}, layer, layer.warp.auto ? { offSurface: true } : null, { raster: null, warp });
+    }
+    const plain = Object.assign({}, layer, { raster: null, warp: null, rotated: false, spin: null });
+    const f = frameOf(plain, doc);
+    const [ax, ay] = anchorOf(layer.params.layerText, doc);
+    const width = Math.max(1, f.width);
+    const height = Math.max(1, f.height);
+    // Its frame as it shows, turned or skewed around its anchor (see turnedFrame)
+    const spin = spinOf(layer) || [1, 0, 0, 1];
+    const at = (x, y) => [ax + spin[0] * (x - ax) + spin[2] * (y - ay), ay + spin[1] * (x - ax) + spin[3] * (y - ay)];
+    const corners = [at(f.left, f.top), at(f.left + width, f.top), at(f.left + width, f.top + height), at(f.left, f.top + height)].map(map);
+    if (!corners.every(Boolean)) return null;
+    return Object.assign(plain, { warp: { source: { left: f.left - ax, top: f.top - ay, width, height }, corners, bendTop: [0, 0], bendBottom: [0, 0], wrap: 0 } });
+  };
+  // The texts of `ids` put in perspective (see perspectiveText): id → text. The others stay.
+  const perspectiveTexts = (doc, ids, { from, to }) => {
+    const out = new Map();
+    const wanted = new Set(ids);
+    doc.state.layers.forEach((layer) => {
+      if (!wanted.has(layer.id) || layer.kind !== "text") return;
+      const next = perspectiveText(layer, from, to, doc);
+      if (next) out.set(layer.id, next);
+    });
+    return out;
+  };
+
   /* ------------------------------ perspective zones ----------------------------- */
 
   // A zone of the page that is a surface seen in perspective, as the Perspective tool draws
@@ -7010,6 +7066,9 @@
   // What the page shows in a layer's place
   const onPage = (layer, doc) => {
     if (doc.preview && doc.preview.id === layer.id) return doc.preview;
+    // A text Free Transform puts in perspective, shown as it will be until it is applied
+    const turned = doc.liveTransform && doc.liveTransform.layers && doc.liveTransform.layers.get(layer.id);
+    if (turned) return turned;
     // A font only tried out (ops.previewTextStyle): shown, never part of the page's state
     const tried = doc.stylePreview;
     return (tried && tried.state === doc.state && tried.layers.get(layer.id)) || asTyped(layer, doc);
@@ -7386,7 +7445,7 @@
       const family = Array.from(familyOf(layers, layer.id)).filter((id) => byId.get(id).kind !== "group");
       const whole = (set) => set && family.length && family.every((id) => set.has(id));
       const moving = whole(live && live.ids);
-      const turning = whole(doc.liveTransform && doc.liveTransform.ids);
+      const turning = whole(doc.liveTransform && doc.liveTransform.matrix && doc.liveTransform.ids);
       const visual = groupVisual(layer, doc, moving, options.skip);
       if (!visual) return;
       const x = visual.x + (moving ? Math.round(live.dx) : 0);
@@ -10824,15 +10883,16 @@
   // Where what is being transformed shows right now, with room for the smoothing of its edges.
   // Null when it can't be told from the layers' pictures: one of them in a styled folder,
   // drawn with it as one picture.
-  const turnedArea = (doc, { ids, matrix }) => {
+  // Through a matrix, or, in perspective, as `shown` has the texts (see setLiveTransform)
+  const turnedArea = (doc, { ids, matrix, layers: shown }) => {
     const layers = doc.state.layers;
     const byId = new Map(layers.map((layer) => [layer.id, layer]));
-    const [a, b, c, d, e, f] = matrix;
+    const [a, b, c, d, e, f] = matrix || [1, 0, 0, 1, 0, 0];
     let box = null;
     for (const layer of layers) {
       if (!ids.has(layer.id) || layer.kind === "group") continue;
       if (nearestStyledOf(layer, byId, layers)) return null;
-      const visual = pageVisualOf(layer, doc);
+      const visual = pageVisualOf((shown && shown.get(layer.id)) || layer, doc);
       if (!visual || !visual.canvas || !visual.canvas.width) continue;
       const area = visualRect(visual);
       [[area.left, area.top], [area.right, area.top], [area.right, area.bottom], [area.left, area.bottom]].forEach(([x, y]) => {
@@ -12105,12 +12165,13 @@
       return layer.kind === "text" ? boxOf(layer, doc) : trimmedBox(layer, doc);
     },
     // Gives back the part of the page to draw again, when it can be told: where the layers
-    // showed through the matrix before, and where they show through this one
-    setLiveTransform(ids, matrix) {
+    // showed through the matrix before, and where they show through this one. `quad`, in
+    // place of the matrix: { from, to }, the texts put in perspective (see perspectiveText).
+    setLiveTransform(ids, matrix, quad) {
       const doc = app.doc;
       if (!doc) return undefined;
       const last = doc.liveTransform;
-      doc.liveTransform = ids ? { ids: new Set(ids), matrix, area: null } : null;
+      doc.liveTransform = ids ? { ids: new Set(ids), matrix: quad ? null : matrix, layers: quad ? perspectiveTexts(doc, ids, quad) : null, area: null } : null;
       if (!ids) {
         doc.sampleCache = null;
         return undefined;
@@ -12121,9 +12182,17 @@
       if (!area || !last || !last.area || last.ids.size !== ids.length || ids.some((id) => !last.ids.has(id))) return undefined;
       return pageRect(doc, Math.min(area.left, last.area.left), Math.min(area.top, last.area.top), Math.max(area.right, last.area.right), Math.max(area.bottom, last.area.bottom));
     },
-    transformLayers(ids, matrix, name) {
+    // `quad`, in place of the matrix: { from, to }, texts put in perspective (see perspectiveText)
+    transformLayers(ids, matrix, name, quad) {
       const doc = app.doc;
       if (!doc) return;
+      if (quad) {
+        const shown = perspectiveTexts(doc, ids, quad);
+        if (!shown.size) return;
+        commitState(doc, name, { layers: doc.state.layers.map((layer) => shown.get(layer.id) || layer) });
+        firePanelEvent(EVENT_HISTORY);
+        return;
+      }
       const set = new Set(ids);
       const layers = doc.state.layers.map((layer) => {
         if (!set.has(layer.id)) return layer;

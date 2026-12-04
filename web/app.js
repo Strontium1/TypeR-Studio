@@ -2047,7 +2047,16 @@
     const d = clean(cos * t.sy);
     return [a, b, c, d, t.cx - a * t.base.xMid - c * t.base.yMid, t.cy - b * t.base.xMid - d * t.base.yMid];
   };
+  // In perspective (see freeCorner), the frame is `t.quad`: its four corners on the page,
+  // clockwise from the top left. (u, v), from 0 to 1 along its sides, lands where the
+  // perspective puts it: its middle where the diagonals cross.
+  const quadPoint = (quad, u, v) => {
+    const m = window.TypeRPerspective.squareTo(quad);
+    const w = m[6] * u + m[7] * v + 1;
+    return [(m[0] * u + m[1] * v + m[2]) / w, (m[3] * u + m[4] * v + m[5]) / w];
+  };
   const transformPoint = (t, fx, fy) => {
+    if (t.quad) return quadPoint(t.quad, fx + 0.5, fy + 0.5);
     if (!plainTransform(t)) {
       const [a, b, c, d] = frameLinear(t);
       const u = fx * t.base.width;
@@ -2067,9 +2076,28 @@
     const dy = y - t.cy;
     return [a * dx + c * dy, b * dx + d * dy];
   };
-  const transformState = (t) => ({ cx: t.cx, cy: t.cy, sx: t.sx, sy: t.sy, angle: t.angle, kh: t.kh || 0, kv: t.kv || 0 });
+  const transformState = (t) => ({ cx: t.cx, cy: t.cy, sx: t.sx, sy: t.sy, angle: t.angle, kh: t.kh || 0, kv: t.kv || 0, quad: t.quad ? t.quad.map((point) => point.slice()) : null });
+  const FRAME_CORNERS = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+  const frameCorners = (t) => FRAME_CORNERS.map(([fx, fy]) => transformPoint(t, fx, fy));
+  // The frame as it was: where the perspective starts from
+  const baseCorners = (t) => frameCorners(Object.assign({}, t, { cx: t.base.xMid, cy: t.base.yMid, sx: 1, sy: 1, angle: 0, kh: 0, kv: 0, quad: null }));
+  const frameMiddle = (t) => (t.quad ? quadPoint(t.quad, 0.5, 0.5) : [t.cx, t.cy]);
+  // A frame in perspective stays convex and the right way round, none of its sides too short,
+  // and doesn't run to its vanishing line: fifty times nearer on one side at most
+  const quadOk = (quad) => {
+    const turns = quad.every((p, i) => {
+      const q = quad[(i + 1) % 4];
+      const r = quad[(i + 2) % 4];
+      return Math.hypot(q[0] - p[0], q[1] - p[1]) >= 2 && (q[0] - p[0]) * (r[1] - q[1]) - (q[1] - p[1]) * (r[0] - q[0]) > 0;
+    });
+    if (!turns) return false;
+    const m = window.TypeRPerspective.squareTo(quad);
+    return [1, 1 + m[6], 1 + m[7], 1 + m[6] + m[7]].every((w) => w > 0.02 && w < 50);
+  };
+  // Texts alone, each of which can lie on a surface (not Warp Text's, nor an SFX's letters)
+  const perspectiveFits = (t) => !t.place && Boolean(window.TypeRPerspective) && t.ids.length > 0 && t.ids.every((id) => PS.surfaceFits(t.doc.state.layers.find((layer) => layer.id === id), t.doc));
   const transformBounds = (t) => {
-    const corners = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(([fx, fy]) => transformPoint(t, fx, fy));
+    const corners = frameCorners(t);
     const xs = corners.map((p) => p[0]);
     const ys = corners.map((p) => p[1]);
     return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) };
@@ -2077,7 +2105,7 @@
   const showTransform = () => {
     const t = transform;
     // On a large page, only where the layers were and are is drawn again
-    schedule(true, ops.setLiveTransform(t.ids, transformMatrix(t)));
+    schedule(true, t.quad ? ops.setLiveTransform(t.ids, null, { from: baseCorners(t), to: t.quad }) : ops.setLiveTransform(t.ids, transformMatrix(t)));
   };
   const canTransform = () => ops.transformableIds().length > 0;
   // Just outside a corner of the move tool's controls is where a drag turns the layer
@@ -2192,6 +2220,11 @@
     const b = transformBounds(t);
     if (b.right - b.left > MAX_SIDE || b.bottom - b.top > MAX_SIDE) {
       toast(T("The result would be too large: 30000 pixels at most."), true);
+      return;
+    }
+    if (t.quad) {
+      endTransform();
+      ops.transformLayers(t.ids, null, "Free Transform", { from: baseCorners(t), to: t.quad });
       return;
     }
     const matrix = transformMatrix(t);
@@ -2321,23 +2354,42 @@
       setTool(tool);
     }
   };
+  // In perspective, the frame turns round its middle, or is mirrored across it: the texts on
+  // it still read the right way, their corners swapped back
+  const turnQuad = (quad, angle, [px, py]) => {
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    return quad.map(([x, y]) => [px + cos * (x - px) - sin * (y - py), py + sin * (x - px) + cos * (y - py)]);
+  };
+  const mirrorQuad = (t, across) => {
+    const [mx, my] = frameMiddle(t);
+    const q = t.quad.map(([x, y]) => (across ? [2 * mx - x, y] : [x, 2 * my - y]));
+    t.quad = across ? [q[1], q[0], q[3], q[2]] : [q[3], q[2], q[1], q[0]];
+  };
   // Across the frame's own axis: a skew goes the other way too
   const flipH = (t) => {
-    t.sx = -t.sx;
-    if (t.kh || t.kv) Object.assign(t, { kh: -t.kh, kv: -t.kv });
+    if (t.quad) mirrorQuad(t, true);
+    else {
+      t.sx = -t.sx;
+      if (t.kh || t.kv) Object.assign(t, { kh: -t.kh, kv: -t.kv });
+    }
     showTransform();
   };
   const flipV = (t) => {
-    t.sy = -t.sy;
-    if (t.kh || t.kv) Object.assign(t, { kh: -t.kh, kv: -t.kv });
+    if (t.quad) mirrorQuad(t, false);
+    else {
+      t.sy = -t.sy;
+      if (t.kh || t.kv) Object.assign(t, { kh: -t.kh, kv: -t.kv });
+    }
     showTransform();
   };
   const turnBy = (degrees) => (t) => {
+    if (t.quad) t.quad = turnQuad(t.quad, (degrees * Math.PI) / 180, frameMiddle(t));
     t.angle += (degrees * Math.PI) / 180;
     showTransform();
   };
   const drawTransform = (t) => {
-    const screen = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(([fx, fy]) => toScreen(...transformPoint(t, fx, fy)));
+    const screen = frameCorners(t).map((point) => toScreen(...point));
     svgEl("path", { class: "transform-frame", d: `M${screen.map(([x, y]) => `${Math.round(x) + 0.5} ${Math.round(y) + 0.5}`).join("L")}Z` }, ui.handles);
     const HANDLE = handleSize();
     handleArea = 200;
@@ -2349,6 +2401,10 @@
     });
   };
   const inTransform = (t, [x, y]) => {
+    if (t.quad) return t.quad.every((p, i) => {
+      const q = t.quad[(i + 1) % 4];
+      return (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]) >= 0;
+    });
     if (!plainTransform(t)) {
       const [u, v] = inFrameBox(t, [x, y]);
       return Math.abs(u) <= t.base.width / 2 && Math.abs(v) <= t.base.height / 2;
@@ -2362,14 +2418,21 @@
   // Which way a handle points out of the frame, on the page, in degrees
   const handleHeading = (t, kind) => {
     const [x, y] = transformPoint(t, ...HANDLE_SIDES[kind]);
-    return (Math.atan2(y - t.cy, x - t.cx) * 180) / Math.PI;
+    const [mx, my] = frameMiddle(t);
+    return (Math.atan2(y - my, x - mx) * 180) / Math.PI;
   };
   const resizeCursorAt = (degrees) => RESIZE_CURSORS[Math.round((((degrees % 180) + 180) % 180) / 45) % 4];
   const transformCursor = (t, event) => {
     const over = hitHandle(event);
     // Ctrl or Cmd: a side slides along itself, a corner goes where it's taken
     if (over && isCommand(event)) return over.kind.length === 1 ? resizeCursorAt(handleHeading(t, over.kind) + 90) : "default";
-    if (over && !plainTransform(t)) return resizeCursorAt(handleHeading(t, over.kind));
+    if (over && (t.quad || !plainTransform(t))) return resizeCursorAt(handleHeading(t, over.kind));
+    if (t.quad) {
+      const point = toDoc(event);
+      if (inTransform(t, point)) return "move";
+      const [mx, my] = frameMiddle(t);
+      return rotateCursor((Math.atan2(point[1] - my, point[0] - mx) * 180) / Math.PI + 90);
+    }
     if (!plainTransform(t)) {
       if (inTransform(t, toDoc(event))) return "move";
       const [u, v] = inFrameBox(t, toDoc(event));
@@ -2484,14 +2547,147 @@
     t.kv = from.kv;
     hud(`${Math.round(Math.abs(W * t.sx))} × ${Math.round(Math.abs(H * t.sy))} px`, event);
   };
+  // Ctrl or Cmd on a corner of texts puts them in perspective, as Photoshop's Distort (which
+  // Photoshop refuses on a text): the corner goes where it's taken, and the frame is `t.quad`
+  // from then on, the texts drawn on it as they will be. They stay texts. Shift: along one of
+  // the corner's two sides. Alt: around the middle, the opposite corner going the other way;
+  // with Shift too, the other corner of that side (Photoshop's Perspective). A corner can't
+  // go past a side. Pictures, or texts with pictures, skew instead (see skewTransform).
+  const CORNER_INDEX = { nw: 0, ne: 1, se: 2, sw: 3 };
+  const freeCorner = (t, current, point, event) => {
+    const { from, mode, start } = current;
+    if (!from.quad && !perspectiveFits(t)) return false;
+    const quad = from.quad || frameCorners(Object.assign({}, t, from));
+    if (!quadOk(quad)) return false;
+    const i = CORNER_INDEX[mode];
+    // Its neighbours: along the top or bottom side, along the left or right one
+    const sides = [i ^ 1, 3 - i];
+    let dx = point[0] - start[0];
+    let dy = point[1] - start[1];
+    let side = 0;
+    if (event.shiftKey) {
+      const along = sides.map((j) => {
+        const x = quad[i][0] - quad[j][0];
+        const y = quad[i][1] - quad[j][1];
+        const length = Math.hypot(x, y) || 1;
+        return [x / length, y / length];
+      });
+      const reach = along.map(([x, y]) => dx * x + dy * y);
+      side = Math.abs(reach[0]) >= Math.abs(reach[1]) ? 0 : 1;
+      dx = along[side][0] * reach[side];
+      dy = along[side][1] * reach[side];
+    }
+    const next = quad.map((corner) => corner.slice());
+    const push = (k, sign) => {
+      next[k] = [quad[k][0] + sign * dx, quad[k][1] + sign * dy];
+    };
+    push(i, 1);
+    if (event.altKey) push(event.shiftKey ? sides[side] : (i + 2) % 4, -1);
+    hud(null, event);
+    if (!quadOk(next)) return true;
+    if (!from.quad) Object.assign(t, from);
+    t.quad = next;
+    return true;
+  };
+  // A frame already in perspective: moved, turned, scaled as a whole along its own sides, or
+  // a side moved with Ctrl or Cmd, by the same keys as a flat one
+  const dragQuad = (t, current, point, event) => {
+    const { from, mode, start } = current;
+    const quad = from.quad;
+    let dx = point[0] - start[0];
+    let dy = point[1] - start[1];
+    let next;
+    if (mode === "move") {
+      if (event.shiftKey) {
+        if (Math.abs(dx) > Math.abs(dy)) dy = 0;
+        else dx = 0;
+      }
+      // Whole pixels: a half-pixel move would blur the letters
+      dx = Math.round(dx);
+      dy = Math.round(dy);
+      next = quad.map(([x, y]) => [x + dx, y + dy]);
+      hud(`Δ ${dx}, ${dy} px`, event);
+    } else if (mode === "rotate") {
+      const pivot = quadPoint(quad, 0.5, 0.5);
+      const turned = Math.atan2(point[1] - pivot[1], point[0] - pivot[0]) - Math.atan2(start[1] - pivot[1], start[0] - pivot[0]);
+      let degrees = ((from.angle + turned) * 180) / Math.PI;
+      if (event.shiftKey) degrees = Math.round(degrees / 15) * 15;
+      t.angle = (degrees * Math.PI) / 180;
+      next = turnQuad(quad, t.angle - from.angle, pivot);
+      hud(shownAngle(degrees), event);
+    } else {
+      const [hx, hy] = HANDLE_SIDES[mode];
+      const unit = (x, y) => {
+        const length = Math.hypot(x, y) || 1;
+        return [x / length, y / length];
+      };
+      // The frame's own directions: across and down, as its sides go on average
+      const across = unit(quad[1][0] - quad[0][0] + quad[2][0] - quad[3][0], quad[1][1] - quad[0][1] + quad[2][1] - quad[3][1]);
+      const down = unit(quad[3][0] - quad[0][0] + quad[2][0] - quad[1][0], quad[3][1] - quad[0][1] + quad[2][1] - quad[1][1]);
+      if (isCommand(event)) {
+        // A side: both its corners go where it's taken, the opposite side staying, or going
+        // the other way with Alt; with Shift, it only slides along itself
+        const [j, k] = hx ? (hx > 0 ? [1, 2] : [0, 3]) : hy > 0 ? [3, 2] : [0, 1];
+        if (event.shiftKey) {
+          const [ex, ey] = unit(quad[k][0] - quad[j][0], quad[k][1] - quad[j][1]);
+          const length = dx * ex + dy * ey;
+          dx = ex * length;
+          dy = ey * length;
+        }
+        next = quad.map(([x, y], index) => {
+          const sign = index === j || index === k ? 1 : event.altKey ? -1 : 0;
+          return [x + sign * dx, y + sign * dy];
+        });
+        hud(null, event);
+      } else {
+        // Scaled from the opposite handle, or the middle with Alt, in the frame's directions;
+        // in proportion unless Shift is held
+        const anchor = event.altKey ? quadPoint(quad, 0.5, 0.5) : quadPoint(quad, 0.5 - hx, 0.5 - hy);
+        const det = across[0] * down[1] - across[1] * down[0] || 1e-12;
+        const inFrame = ([x, y]) => {
+          const ox = x - anchor[0];
+          const oy = y - anchor[1];
+          return [(ox * down[1] - oy * down[0]) / det, (across[0] * oy - across[1] * ox) / det];
+        };
+        const handle = inFrame(quadPoint(quad, 0.5 + hx, 0.5 + hy));
+        const there = inFrame(point);
+        let rx = hx && Math.abs(handle[0]) > 1e-6 ? there[0] / handle[0] : 1;
+        let ry = hy && Math.abs(handle[1]) > 1e-6 ? there[1] / handle[1] : 1;
+        if (!event.shiftKey) {
+          const r = Math.max(hx ? Math.abs(rx) : 0, hy ? Math.abs(ry) : 0);
+          rx = r * (hx ? Math.sign(rx) || 1 : 1);
+          ry = r * (hy ? Math.sign(ry) || 1 : 1);
+        }
+        next = quad.map((corner) => {
+          const [u, v] = inFrame(corner);
+          return [anchor[0] + across[0] * u * rx + down[0] * v * ry, anchor[1] + across[1] * u * rx + down[1] * v * ry];
+        });
+        const length = (a, b) => Math.hypot(next[b][0] - next[a][0], next[b][1] - next[a][1]);
+        hud(`${Math.round((length(0, 1) + length(3, 2)) / 2)} × ${Math.round((length(0, 3) + length(1, 2)) / 2)} px`, event);
+      }
+    }
+    if (quadOk(next)) t.quad = next;
+  };
   // Scaling keeps the opposite handle where it is, or the middle with Alt, which leaves the
   // smart guides on. Every handle keeps the proportions, the sides around their own middle,
-  // unless Shift is held. Going past the other side flips. Ctrl or Cmd skews (see above).
+  // unless Shift is held. Going past the other side flips. Ctrl or Cmd skews (see above), or
+  // on a corner of texts puts them in perspective.
   const dragTransform = (current, point, event) => {
     const t = transformOf();
     if (!t) return;
     const { from, mode, start } = current;
     smartLines = [];
+    if (mode in CORNER_INDEX && isCommand(event) && freeCorner(t, current, point, event)) {
+      showTransform();
+      return;
+    }
+    if (from.quad) {
+      dragQuad(t, current, point, event);
+      showTransform();
+      return;
+    }
+    // Ctrl or Cmd let go of during the drag: no perspective left from it
+    t.quad = null;
     const box = () => transformBounds(t);
     if (mode === "move") {
       let dx = point[0] - start[0];
@@ -2576,8 +2772,19 @@
       showTransform();
     };
     const field = (name, value, set) => bar.appendChild(scrubbed(name, numberInput(Math.round(value * 100) / 100, undefined, undefined, live(set))));
-    field("X", t.cx, (now, value) => { now.cx = value; });
-    field("Y", t.cy, (now, value) => { now.cy = value; });
+    // In perspective, X and Y are its middle's, and the rest is the frame's corners
+    const [mx, my] = frameMiddle(t);
+    const moveQuad = (dx, dy) => (now) => {
+      now.quad = now.quad.map(([x, y]) => [x + dx, y + dy]);
+    };
+    field("X", mx, (now, value) => (now.quad ? moveQuad(value - frameMiddle(now)[0], 0)(now) : (now.cx = value)));
+    field("Y", my, (now, value) => (now.quad ? moveQuad(0, value - frameMiddle(now)[1])(now) : (now.cy = value)));
+    if (t.quad) {
+      const note = document.createElement("span");
+      note.className = "obar__hint";
+      note.textContent = T("Perspective");
+      bar.appendChild(note);
+    }
     const percent = (scale, other) => (now, value) => {
       if (!value) return;
       const ratio = Math.abs(value / 100 / now[scale]);
@@ -2585,21 +2792,23 @@
       if (now.keep) now[other] *= ratio;
       renderOptions();
     };
-    field(T("Width %"), Math.abs(t.sx) * 100, percent("sx", "sy"));
-    field(T("Height %"), Math.abs(t.sy) * 100, percent("sy", "sx"));
-    bar.appendChild(checkbox(T("Keep proportions"), t.keep, (on) => {
-      t.keep = on;
-      document.activeElement.blur();
-    }));
-    const degrees = (t.angle * 180) / Math.PI;
-    bar.appendChild(scrubbed(T("Angle"), numberInput(Number.parseFloat(shownAngle(degrees)), undefined, undefined, live((now, value) => { now.angle = (value * Math.PI) / 180; }))));
-    // Photoshop's H and V: the skew of the top and bottom sides, then of the left and right ones
-    const skewField = (name, key) => {
-      const shown = Math.round((Math.atan(t[key] || 0) * 180) / Math.PI * 100) / 100;
-      bar.appendChild(scrubbed(name, numberInput(shown || 0, -89, 89, live((now, value) => { now[key] = Math.tan((value * Math.PI) / 180); }))));
-    };
-    skewField(T("H Skew"), "kh");
-    skewField(T("V Skew"), "kv");
+    if (!t.quad) {
+      field(T("Width %"), Math.abs(t.sx) * 100, percent("sx", "sy"));
+      field(T("Height %"), Math.abs(t.sy) * 100, percent("sy", "sx"));
+      bar.appendChild(checkbox(T("Keep proportions"), t.keep, (on) => {
+        t.keep = on;
+        document.activeElement.blur();
+      }));
+      const degrees = (t.angle * 180) / Math.PI;
+      bar.appendChild(scrubbed(T("Angle"), numberInput(Number.parseFloat(shownAngle(degrees)), undefined, undefined, live((now, value) => { now.angle = (value * Math.PI) / 180; }))));
+      // Photoshop's H and V: the skew of the top and bottom sides, then of the left and right ones
+      const skewField = (name, key) => {
+        const shown = Math.round((Math.atan(t[key] || 0) * 180) / Math.PI * 100) / 100;
+        bar.appendChild(scrubbed(name, numberInput(shown || 0, -89, 89, live((now, value) => { now[key] = Math.tan((value * Math.PI) / 180); }))));
+      };
+      skewField(T("H Skew"), "kh");
+      skewField(T("V Skew"), "kv");
+    }
     const press = (text, title, className, action) => {
       const button = document.createElement("button");
       button.type = "button";
@@ -2878,9 +3087,9 @@
   const RETOUCH_BRUSHES = new Set(["blur", "sharpen", "smudge"]);
   // While a text is typed in: what the handles and the edges of its box do
   const TYPING_HINT = "Handles: the text box. Cmd + handle: the text size. Just outside, or Cmd + drag around: turn. A little further: move. Esc or Cmd+Enter: done.";
-  const TRANSFORM_HINT = "Enter or a click outside: apply. Esc: cancel. Handle: scale. Outside: rotate. Inside: move. Shift: free shape, 15° steps. Alt: from the middle. Cmd + handle: skew.";
+  const TRANSFORM_HINT = "Enter or a click outside: apply. Esc: cancel. Handle: scale. Outside: rotate. Inside: move. Shift: free shape, 15° steps. Alt: from the middle. Cmd + handle: skew. Cmd + corner of a text: perspective (Alt+Shift: symmetric).";
   const TOOL_HINT = {
-    move: "Drag to move, live. Arrows: 1 px, Shift: 10 px. Side points: the text box. Corners: the text size. Double-click: edit.",
+    move: "Drag to move, live. Arrows: 1 px, Shift: 10 px. Side points: the text box. Corners: the text size. Cmd + corner: perspective. Double-click: edit.",
     rectangle: "Drag. Shift while dragging: a square. Alt while dragging: from the centre. Space while dragging: move it. Shift before: add, Alt before: subtract.",
     ellipse: "Drag. Shift while dragging: a circle. Alt while dragging: from the centre. Space while dragging: move it. Shift before: add, Alt before: subtract.",
     lasso: "Draw around an area. Shift before: add, Alt before: subtract.",
@@ -4991,7 +5200,10 @@
     const retyped = (answer.typeUnit === "pixels" ? "pixels" : "points") !== (d.typeUnit === "pixels" ? "pixels" : "points");
     d.typeUnit = answer.typeUnit === "pixels" ? "pixels" : undefined;
     const step = Math.round(parseFloat(String(answer.sizeStep).replace(",", ".")) * 100) / 100;
-    if (step > 0 && step <= 100) settings.sizeStep = step;
+    if (step > 0 && step <= 100 && step !== settings.sizeStep) {
+      settings.sizeStep = step;
+      giveTyperSizeStep(step);
+    }
     keepSettings();
     if (shortcuts) shortcuts.save();
     if (generative) generative.save();
@@ -9164,6 +9376,18 @@
       if ((over || inRotateZone(event)) && beginTransform()) {
         gesture = Object.assign(base, { kind: "transform", from: transformState(transform), mode: over ? over.kind : "rotate" });
         ui.stage.setPointerCapture(event.pointerId);
+        return;
+      }
+    }
+    // Ctrl or Cmd on a corner of texts, as in Photoshop: Free Transform, that corner in
+    // perspective (see freeCorner)
+    if (tool === "move" && !lent && !handleWhileTyping && isCommand(event) && !isFinger(event) && (textGroup || activeTexts().length === 1)) {
+      const over = hitHandle(event);
+      const ids = over && over.kind in CORNER_INDEX ? ops.transformableIds() : [];
+      if (ids.length && ids.every((id) => PS.surfaceFits(doc.state.layers.find((layer) => layer.id === id), doc)) && beginTransform()) {
+        gesture = Object.assign(base, { kind: "transform", from: transformState(transform), mode: over.kind });
+        ui.stage.setPointerCapture(event.pointerId);
+        event.preventDefault();
         return;
       }
     }
@@ -17836,7 +18060,50 @@
     }
   });
 
-  // Photoshop's steps: 2 points, and 10 with Alt. The step can be changed in the settings.
+  // The step of TypeR's − and + buttons, the field between them (1 to 99, in the type unit as
+  // here): the same step as these keys'. Each follows the other once one of them is changed;
+  // until then, Photoshop's 2 here and TypeR's 1 there.
+  const typerSizeStep = () => {
+    try {
+      const bridge = panelBridge();
+      const path = Kit.activeStoragePath();
+      const stored = JSON.parse((bridge ? bridge.getFile(path) : Kit.read(path)) || "null");
+      const step = stored && Number(stored.textSizeIncrement);
+      return Number.isInteger(step) && step >= 1 && step <= 99 ? step : null;
+    } catch (error) {
+      return null;
+    }
+  };
+  let typerSizeStepSeen = typerSizeStep();
+  const followTyperSizeStep = () => {
+    const step = typerSizeStep();
+    if (step === null || step === typerSizeStepSeen) return;
+    // Read from a panel that has just started, or from the field itself
+    const changed = typerSizeStepSeen !== null;
+    typerSizeStepSeen = step;
+    if (!changed || step === settings.sizeStep) return;
+    settings.sizeStep = step;
+    keepSettings();
+  };
+  window.addEventListener("typer-storage", followTyperSizeStep);
+  // Typed in the field, as the panel's own input reads it: the panel keeps it
+  const giveTyperSizeStep = (step) => {
+    if (!Number.isInteger(step) || step < 1 || step > 99 || step === typerSizeStep()) return;
+    const docs = [panelDoc(), ...Array.from(document.querySelectorAll("iframe"), (frame) => {
+      try {
+        return frame.contentDocument;
+      } catch (error) {
+        return null;
+      }
+    })];
+    const field = docs.map((doc) => doc && doc.querySelector(".preview-top_size-input input")).find(Boolean);
+    if (!field) return;
+    const win = field.ownerDocument.defaultView;
+    Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(field, String(step));
+    field.dispatchEvent(new win.Event("input", { bubbles: true }));
+  };
+  // Photoshop's steps: 2 points, and 10 with Alt. The step can be changed in the settings, or in
+  // TypeR's field beside its − and + buttons.
   const stepTextSize = (direction, large) => {
     // The step is in the unit the panels show (Settings > Type units); the text's size in points
     const perPoint = typePixelsPerPoint();
@@ -20985,7 +21252,7 @@
 
   const keyLabel = (keys) => {
     if (!keys) return "";
-    const arrows = keys.replace(/ArrowRight/g, "→").replace(/ArrowLeft/g, "←").replace(/PageDown/g, "Pg↓").replace(/PageUp/g, "Pg↑");
+    const arrows = keys.replace(/ArrowRight/g, "→").replace(/ArrowLeft/g, "←").replace(/PageDown/g, "Pg↓").replace(/PageUp/g, "Pg↑").replace(/Mouse\d/g, mouseButtonName);
     if (IS_MAC) return arrows.replace(/Shift\+/g, "⇧").replace(/Alt\+/g, "⌥").replace(/Cmd\+/g, "⌘").replace(/Backspace/g, "⌫");
     return arrows.replace(/Cmd/g, "Ctrl");
   };
@@ -21151,6 +21418,17 @@
     parts.push(key);
     return parts.join("+");
   };
+  // The side buttons of a mouse take a shortcut as a key does: Back is its 4th button, Forward
+  // its 5th. The others click, and the wheel's pans.
+  const MOUSE_BUTTON_KEYS = { 3: "Mouse4", 4: "Mouse5" };
+  const mouseComboOf = (event) => {
+    const key = MOUSE_BUTTON_KEYS[event.button];
+    return key ? [event.altKey && "Alt", event.shiftKey && "Shift", isCommand(event) && "Cmd", key].filter(Boolean).join("+") : null;
+  };
+  const mouseButtonName = (part) => {
+    const button = /^Mouse(\d)$/.exec(part);
+    return button ? fill(T("Mouse {n}"), { n: button[1] }) : null;
+  };
   const RESERVED_KEYS = /^( |Spacebar|Enter|Escape|Tab|ArrowUp|ArrowDown|ArrowLeft|ArrowRight)$/;
   const BROWSER_KEEPS = new Set(["Cmd+T", "Cmd+N", "Cmd+W", "Shift+Cmd+N", "Shift+Cmd+T", "Shift+Cmd+W"]);
   const keyCaps = (keys) => keys.split("+").map((part) => {
@@ -21160,7 +21438,7 @@
     if (part === "Backspace") return IS_MAC ? "⌫" : "Backspace";
     if (part === "PageDown") return "Pg↓";
     if (part === "PageUp") return "Pg↑";
-    return part;
+    return mouseButtonName(part) || part;
   });
 
   // The Shortcuts tab of the settings, in the manner of TypeR's own. Nothing counts until OK.
@@ -21387,7 +21665,11 @@
           return;
         }
         const full = comboOf(event);
-        if (!full) return;
+        if (full) record(full);
+      };
+      // The keys pressed, or a side button of the mouse
+      const record = (full) => {
+        const id = recording;
         // A button's key goes alone: Shift, Alt or Ctrl with it make a Shift-click and so on
         const combo = SHORTCUTS.find((one) => one.id === id).item.mouse === undefined ? full : full.split("+").pop();
         const said = [];
@@ -21404,7 +21686,13 @@
         stopRecording();
       };
       ui.modal.onpointerdown = (event) => {
-        if (recording && !(event.target.closest && event.target.closest(".sk__field"))) stopRecording();
+        if (!recording) return;
+        const button = mouseComboOf(event);
+        // Not for the clicks themselves, which a key can only stand in for
+        if (button && SHORTCUTS.find((one) => one.id === recording).item.mouse === undefined) {
+          event.preventDefault();
+          record(button);
+        } else if (!(event.target.closest && event.target.closest(".sk__field"))) stopRecording();
       };
     };
     render();
@@ -21518,7 +21806,9 @@
             return stop();
           }
           const combo = comboOf(event);
-          if (!combo) return;
+          if (combo) record(combo);
+        };
+        const record = (combo) => {
           value = combo;
           const said = others(combo).map((one) => fill(T("Taken from {name}."), { name: shortcutName(one.item) }));
           typerShortcutsOn(combo).forEach((one) => said.push(fill(T("TypeR uses these keys for {name}: TypeR's command runs."), { name: typerShortcutName(one.id) })));
@@ -21527,7 +21817,12 @@
           stop();
         };
         ui.modal.onpointerdown = (event) => {
-          if (recording && event.target !== field && !field.contains(event.target)) stop();
+          if (!recording) return;
+          const button = mouseComboOf(event);
+          if (button) {
+            event.preventDefault();
+            record(button);
+          } else if (event.target !== field && !field.contains(event.target)) stop();
         };
       },
       keys: () => value,
@@ -22222,6 +22517,7 @@
     if (turning) {
       turning.cx += dx;
       turning.cy += dy;
+      if (turning.quad) turning.quad = turning.quad.map(([x, y]) => [x + dx, y + dy]);
       showTransform();
       renderOptions();
       return;
@@ -22448,6 +22744,28 @@
     if (TURN_KEYS.has(event.key)) showTypingTurn(event);
     PS.setKeys({ meta: event.metaKey, ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey, key: "" });
   });
+  // A side button of the mouse given a shortcut runs it as its keys would, over the page or TypeR's
+  // panel. Its own use, back or forward in the browser, would leave the page: not with it, nor in
+  // a dialog, where the settings record it for a shortcut.
+  const onMouseButton = (event) => {
+    if (!MOUSE_BUTTON_KEYS[event.button]) return;
+    const combo = mouseComboOf(event);
+    const item = allShortcuts().find((one) => one.keys === combo || one.alias === combo);
+    if (!item && !ui.modal.open) return;
+    event.preventDefault();
+    if (event.type !== "mousedown" || !item || ui.modal.open || ui.layerStyle) return;
+    if ((item.keysWhen && !item.keysWhen()) || (item.enabled && !item.enabled())) return;
+    const tool = item.entry && keyedTool(item.entry[0]);
+    const run = toolForKey((tool && TOOL_ITEMS.find((one) => one.entry[0] === tool)) || item);
+    countUse(run, "key");
+    runCommand(run);
+  };
+  const MOUSE_BUTTON_EVENTS = ["mousedown", "mouseup", "auxclick"];
+  const watchMouseButtons = (win) => {
+    MOUSE_BUTTON_EVENTS.forEach((type) => win.addEventListener(type, onMouseButton, true));
+    return () => MOUSE_BUTTON_EVENTS.forEach((type) => win.removeEventListener(type, onMouseButton, true));
+  };
+  watchMouseButtons(window);
   window.addEventListener("blur", () => {
     spacing = false;
     spring = null;
@@ -23671,6 +23989,7 @@
       },
     },
     handleKey,
+    watchMouseButtons,
     presence,
     generate: generateIn,
     showSampling,

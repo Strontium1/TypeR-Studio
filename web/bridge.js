@@ -625,6 +625,8 @@
   window.addEventListener("keydown", (event) => {
     if (window.parent.TypeRApp) window.parent.TypeRApp.handleKey(event, true);
   });
+  // And the mouse's side buttons given a shortcut
+  if (window.parent.TypeRApp) window.parent.TypeRApp.watchMouseButtons(window);
   window.addEventListener("keyup", track, true);
   window.addEventListener("blur", () => photoshop.clearKeys());
   if (window.parent.TypeRApp) window.parent.TypeRApp.watchChoices(document);
@@ -731,6 +733,7 @@
     win.addEventListener("keyup", track, true);
     win.addEventListener("keydown", handleKey);
     win.addEventListener("blur", clearKeys);
+    const unwatchButtons = window.parent && window.parent.TypeRApp ? window.parent.TypeRApp.watchMouseButtons(win) : () => {};
     // Listeners of the app's own, kept for the page's life (the mouse's keys are keyclick.js's)
     if (!doc.__typerChoices && window.parent.TypeRApp) {
       doc.__typerChoices = true;
@@ -743,6 +746,7 @@
       win.removeEventListener("keyup", track, true);
       win.removeEventListener("keydown", handleKey);
       win.removeEventListener("blur", clearKeys);
+      unwatchButtons();
     };
   };
 

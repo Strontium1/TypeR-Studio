@@ -506,7 +506,8 @@
   /* ----------------------------------- once it's up ------------------------------------ */
 
   const ACCELERATOR_KEYS = { ArrowRight: "Right", ArrowLeft: "Left", ArrowUp: "Up", ArrowDown: "Down" };
-  const accelerator = (keys) => (keys
+  // A mouse's button has no accelerator: the page runs it itself (app.js)
+  const accelerator = (keys) => (keys && !/(^|\+)Mouse\d$/.test(keys)
     ? keys.split("+").map((part) => (part === "Cmd" ? "CmdOrCtrl" : ACCELERATOR_KEYS[part] || part)).join("+")
     : undefined);
 
