@@ -275,6 +275,40 @@
   });
 
   let bundle = {};
+  let pageSwitch = null;
+  let pageGeneration = 0;
+  const openingPages = new Set();
+  const switchScriptPages = (run) => {
+    const generation = ++pageGeneration;
+    const current = () => generation === pageGeneration;
+    const next = Promise.allSettled([pageSwitch, ...openingPages]).then(() => {
+      if (current()) return run(current);
+    }).finally(() => {
+      if (pageSwitch === next) pageSwitch = null;
+    });
+    pageSwitch = next;
+    return next;
+  };
+  const panelScript = (script, callback) => {
+    if (!/^(openFile|scanPsdFonts)\(/.test(script)) return photoshop.evalScript(script, callback, true);
+    const generation = pageGeneration;
+    const run = () => {
+      if (generation !== pageGeneration) {
+        callback(JSON.stringify({ ok: false, superseded: true }));
+        return;
+      }
+      let finish;
+      const opening = new Promise((resolve) => { finish = resolve; });
+      openingPages.add(opening);
+      photoshop.evalScript(script, (reply) => {
+        openingPages.delete(opening);
+        finish();
+        callback(generation === pageGeneration ? reply : JSON.stringify({ ok: false, superseded: true }));
+      }, true);
+    };
+    if (pageSwitch) pageSwitch.then(run, run);
+    else run();
+  };
   window.__adobe_cep__ = {
     getHostEnvironment: () => JSON.stringify(environment()),
     getCurrentApiVersion: () => JSON.stringify({ major: 11, minor: 0, micro: 0 }),
@@ -283,7 +317,7 @@
     getHostCapabilities: () => JSON.stringify({ EXTENDED_PANEL_MENU: false, EXTENDED_PANEL_ICONS: false, DELEGATE_APE_ENGINE: false, SUPPORT_HTML_EXTENSIONS: true, DISABLE_FLASH_EXTENSIONS: true }),
     // Everything the panel sends goes through here. Tell the host so only these calls are
     // offered its startup page arbitration: direct editor/test evalScript calls are intentional.
-    evalScript: (script, callback) => photoshop.evalScript(script, callback, true),
+    evalScript: panelScript,
     addEventListener: (type, listener, obj) => photoshop.addPanelListener(type, listener, obj),
     removeEventListener: (type, listener) => photoshop.removePanelListener(type, listener),
     dispatchEvent() {},
@@ -502,6 +536,7 @@
   // page opened. The app then gives the pages to this button (pagesFromApp, below). The same
   // button, lit, unlinks them.
   let fromApp = false;
+  const psdSync = {};
   document.addEventListener("change", (event) => {
     const input = event.target;
     if (!fromApp && input instanceof HTMLInputElement && input.dataset.tour === "import-pages-input" && window.parent.TypeRApp) window.parent.TypeRApp.setPages(input.files, true);
@@ -511,12 +546,17 @@
     const app = window.parent.TypeRApp;
     if (fromApp || !button || !app) return;
     if (button.classList.contains("is-active")) {
+      if (psdSync.unlinkFolder?.()) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       app.setPages(null, true);
       return;
     }
     event.preventDefault();
     event.stopPropagation();
-    app.openPages();
+    app.openPages(psdSync.folderPicker?.());
   }, true);
   // The walkthrough offered by the panel's Help is Photoshop's: here the app's own tutorial
   // (guide.js) takes its place, the Help closing behind it
@@ -531,10 +571,9 @@
     if (close) close.click();
     guide.show();
   }, true);
-  // The panel keeps its pages script by script, and the app has one chapter: the script that
-  // comes in front (another tab, a new one) is linked to the chapter's pages too
+  // Without a local file picker, scripts still share the editor's current chapter.
   let scriptInFront = null;
-  new MutationObserver(() => {
+  if (typeof window.showOpenFilePicker !== "function") new MutationObserver(() => {
     const tab = document.querySelector(".tab-bar-tab.m-active");
     const id = tab ? tab.getAttribute("data-tour-tab") : null;
     if (!id || id === scriptInFront) return;
@@ -883,7 +922,8 @@
   });
 
   window.__typerWeb = {
-    connectScriptStore: (store) => window.TypeRScriptSync.connect(store),
+    connectScriptStore: (store) => window.TypeRScriptSync.connect(store, switchScriptPages, psdSync),
+    switchingPages: () => Boolean(pageSwitch),
     importPages: pagesFromApp.importPages,
     unlinkPages: pagesFromApp.unlinkPages,
     getFile: (path) => files[path],

@@ -7511,7 +7511,7 @@
   // removed and its art drawn, it's saved as a PSD where it is (a picture gets a PSD beside it,
   // which the pager then opens) and closed: one page of the chapter in a tab at a time. A page
   // that can't be saved there stays open, to be saved by hand.
-  const chapterFile = async (ref) => (ref.handle ? ref.handle.getFile() : app.files.get(pageKey(ref)) || ref.file);
+  const chapterFile = async (ref) => (ref.handle ? ref.handle.getFile() : ref.file instanceof File ? ref.file : app.files.get(pageKey(ref)) || ref.file);
   // A file of the name of a page of the chapter that isn't that page (another chapter's 02.psd):
   // it opens as a document apart, not as the page (setPages)
   const notThePage = async (file, handle) => {
@@ -13680,7 +13680,7 @@
       const doc = app.doc;
       if (pageOf(doc) < 0) return;
       const bridge = panelBridge();
-      if (bridge && bridge.showPage) bridge.showPage(doc.path);
+      if (bridge && !bridge.switchingPages?.() && bridge.showPage) bridge.showPage(doc.path);
     }, 0);
   };
   const renderStatus = () => {
@@ -14138,9 +14138,12 @@
 
   // The folders opened or dropped here: Batch Save finds in them where the open pages are
   const openedFolders = [];
-  const filesOfFolder = async (folder) => {
+  const rememberOpenedFolder = (folder) => {
     if (!openedFolders.includes(folder)) openedFolders.unshift(folder);
     openedFolders.length = Math.min(openedFolders.length, 20);
+  };
+  const filesOfFolder = async (folder) => {
+    rememberOpenedFolder(folder);
     const entries = [];
     for await (const handle of folder.values()) {
       if (handle.kind === "file" && OPENABLE.test(handle.name)) entries.push({ file: await handle.getFile(), handle });
@@ -14151,7 +14154,7 @@
     if (entries.length) openChapter(entries);
     else toast(T("There is no PSD, PNG, JPEG or WebP in this folder."));
   };
-  const openFolder = async () => {
+  const openFolder = async (useFolder) => {
     if (typeof window.showDirectoryPicker !== "function") {
       const input = document.createElement("input");
       input.type = "file";
@@ -14161,7 +14164,13 @@
       return;
     }
     try {
-      openFolderEntries(await filesOfFolder(await pickIn("showDirectoryPicker", { id: "typer-open-folder", mode: "readwrite" })));
+      const folder = await pickIn("showDirectoryPicker", { id: "typer-open-folder", mode: "readwrite" });
+      const entries = await filesOfFolder(folder);
+      if (useFolder && entries.some(({ file }) => PAGE_FILES.test(file.name))) {
+        const linked = await useFolder(folder);
+        const others = entries.filter(({ file }) => !PAGE_FILES.test(file.name));
+        if (linked && others.length) await openFiles(others);
+      } else openFolderEntries(entries);
     } catch (error) {
       if (error.name !== "AbortError") toast(fill(T("{name} can't be read: {error}"), { name: T("Open a Chapter…"), error: error.message || error }), true);
     }
@@ -14190,7 +14199,7 @@
       if (error.name !== "AbortError") toast(fill(T("{name} can't be read: {error}"), { name: T("Open a Chapter…"), error: error.message || error }), true);
     }
   };
-  const openPages = async () => {
+  const openPages = async (useFolder) => {
     const answer = await dialog({
       title: T("Open a Chapter"),
       body: T("Pick the pages you want, or a whole folder. They open one at a time, in the order of their names."),
@@ -14198,7 +14207,7 @@
       also: T("Choose a Folder…"),
     });
     if (!answer) return;
-    if (answer.also) openFolder();
+    if (answer.also) await openFolder(typeof useFolder === "function" ? useFolder : null);
     else pickPageFiles();
   };
 
@@ -14867,7 +14876,7 @@
     return { pane, save: () => (panelBridge() ? setTheme(chosen) : null) };
   };
 
-  const setPages = (entries, fromPanel, { restoring = false } = {}) => {
+  const setPages = (entries, fromPanel, { restoring = false, allowSingle = false } = {}) => {
     const pages = Array.from(entries || [])
       .map((entry) => ({ file: entry.file || entry, handle: entry.handle || ops.fileHandle(entry.file || entry) }))
       .filter((page) => PAGE_FILES.test(page.file.name))
@@ -14894,11 +14903,11 @@
     };
     const joined = new Set(pages.flatMap((page) => madeOf(base(page.file.name), base(page.file.name))));
     for (let at = pages.length - 1; at >= 0; at--) if (joined.has(base(pages[at].file.name))) pages.splice(at, 1);
-    const singleSpread = pages.length === 1 && namedChapterSpread(pages[0].file.name);
+    const singlePage = pages.length === 1 && (allowSingle || namedChapterSpread(pages[0].file.name));
     // Another chapter's pages bear the same names (01.psd, 02.psd…): an open document is one of
     // these pages only if it is that very file. Any other is set aside, a document apart, and the
     // page reads its own file.
-    if (!restoring && (pages.length > 1 || singleSpread)) {
+    if (!restoring && (pages.length > 1 || singlePage)) {
       pages.forEach((page) => {
         const key = pageKey(page);
         const stamp = ops.fileStamp(page.file);
@@ -14917,7 +14926,7 @@
       if (page.handle) ops.rememberHandle(page.file, page.handle);
     }
     const had = Boolean(chapter);
-    chapter = pages.length > 1 || singleSpread ? { pages, at: 0 } : null;
+    chapter = pages.length > 1 || singlePage ? { pages, at: 0 } : null;
     if (chapter && pageOf(app.doc) >= 0) chapter.at = pageOf(app.doc);
     if (Flow) Flow.pagesChanged(true);
     renderStatus();
@@ -14985,7 +14994,7 @@
     return keepChapter();
   };
   function keepChapter(pages = chapter?.pages || []) {
-    if (!window.TypeRSession) return;
+    if (workFolderOpen || !window.TypeRSession) return;
     const readable = pages.filter((page) => page.handle?.kind === "file");
     const saved = window.TypeRSession.keepChapter(readable, chapter?.pages[chapter.at]?.file.name);
     // Also keep the official record readable across a return to an upstream build.
@@ -14997,6 +15006,70 @@
   // While the pages come back: a page TypeR asks for meanwhile waits for them (openFile in
   // photoshop.js)
   let pagesComing = null;
+  let workFolderOpen = false;
+  let sharedChapter = null;
+  const switchWorkFolder = async (folder, lastPath, current) => {
+    if (!folder && !workFolderOpen) return false;
+    await pagesComing;
+    if (!current()) return false;
+    const shared = workFolderOpen ? sharedChapter : chapter;
+    let entries = shared?.pages || [];
+    let folderError;
+    if (folder) {
+      entries = [];
+      try {
+        for await (const handle of folder.values()) {
+          if (handle.kind === "file" && PAGE_FILES.test(handle.name)) entries.push({ file: { name: handle.name }, handle });
+        }
+        if (!entries.length) throw new Error("No pages found in " + folder.name + ".");
+      } catch (error) {
+        entries = [];
+        folderError = error;
+      }
+    }
+    // Filenames repeat across series. Match open documents by their actual disk
+    // handles before giving the new chapter its normal web-file paths.
+    const documents = new Map();
+    for (const page of entries) {
+      const key = pageKey(page);
+      for (const doc of app.docs.filter((doc) => ops.sharedPath(doc.path) === key)) {
+        const same = doc.handle && page.handle?.isSameEntry
+          ? await page.handle.isSameEntry(doc.handle).catch(() => false)
+          : !folder && doc.stamp && page.file instanceof File && doc.stamp === ops.fileStamp(page.file);
+        if (same && !documents.has(key)) documents.set(key, doc);
+      }
+    }
+    if (!current()) return false;
+    sharedChapter = folder ? shared : null;
+    workFolderOpen = Boolean(folder);
+    for (const key of new Set([...(chapter?.pages || []), ...entries].map(pageKey))) {
+      const keep = documents.get(key);
+      for (const doc of app.docs) if (doc.path === key && doc !== keep) ops.setAside(doc);
+      if (keep) keep.path = key;
+    }
+    setPages(entries, true, { restoring: true, allowSingle: workFolderOpen });
+    disarmStartupArbitration();
+    const bridge = panelBridge();
+    if (chapter) {
+      const targetPath = folder ? lastPath : pageKey(shared.pages[shared.at]);
+      const target = chapter.pages.findIndex((page) => pageKey(page) === targetPath);
+      if (folder) rememberOpenedFolder(folder);
+      scriptLeads = true;
+      try {
+        const page = chapter.pages[target < 0 ? 0 : target];
+        const open = documents.get(pageKey(page));
+        if (open) switchDoc(open);
+        else await ops.openBlob(await chapterFile(page), page.file.name, pageKey(page), page.handle);
+      } catch (error) {
+        if (current()) toast(error.message, true);
+      } finally {
+        scriptLeads = false;
+      }
+      if (current()) bridge?.importPages(chapter.pages.map((page) => page.file));
+    } else bridge?.unlinkPages();
+    if (folderError) throw folderError;
+    return true;
+  };
   // The panel restores its own position. Keep the editor's restored chapter page in front
   // until the panel acknowledges it, the document changes, or the user takes over.
   let startupPage = null;
@@ -22868,7 +22941,7 @@
       if (startupPage && detail?.path !== startupPage) disarmStartupArbitration();
       if (at >= 0) {
         chapter.at = at;
-        if (window.TypeRSession) window.TypeRSession.chapterPage(chapter.pages[at].file.name);
+        if (!workFolderOpen && window.TypeRSession) window.TypeRSession.chapterPage(chapter.pages[at].file.name);
       }
       layersKey = "";
       historyKey = "";
@@ -23619,6 +23692,8 @@
     openFiles,
     setPages,
     linkPages,
+    switchWorkFolder,
+    workFolderOpen: () => workFolderOpen,
     pagesComing: () => pagesComing,
     chapterHandle: (path) => chapter?.pages.find((page) => pageKey(page) === path)?.handle,
     openChapter,

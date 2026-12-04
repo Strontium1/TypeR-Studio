@@ -15772,8 +15772,15 @@
       // The same name isn't the same file: every chapter has its 01.psd, and a file can
       // change on disk while its document is kept in the browser
       const stamp = fileStamp(file);
-      const same = (doc) => !doc.stamp || doc.stamp === stamp;
-      const known = (!aside && app.docs.find((doc) => doc.path === named && same(doc))) || app.docs.find((doc) => doc.path !== named && ops.sharedPath(doc.path) === named && same(doc));
+      const linkedPage = handle && window.TypeRApp?.workFolderOpen?.() && window.TypeRApp.chapterHandle(named);
+      let known = null;
+      for (const doc of app.docs) {
+        if (ops.sharedPath(doc.path) !== named || (aside && doc.path === named) || (doc.stamp && doc.stamp !== stamp)) continue;
+        if (linkedPage && !doc.handle?.isSameEntry) continue;
+        if (doc.handle && handle?.isSameEntry && !await handle.isSameEntry(doc.handle).catch(() => false)) continue;
+        known = doc;
+        if (doc.path === named) break;
+      }
       if (known) {
         if (handle && !known.handle) known.handle = handle;
         setDoc(known);
@@ -17019,6 +17026,9 @@
         const verdict = api && typeof api.reconcileStartupPage === "function" && api.reconcileStartupPage(raw);
         if (verdict && verdict.action === "skip") {
           return JSON.stringify({ ok: true, path: verdict.keep, documentKey: "web:" + app.doc.id });
+        }
+        if (api?.workFolderOpen?.() && raw.startsWith("web-file://") && !api.chapterHandle(raw)) {
+          return JSON.stringify({ ok: false, superseded: true });
         }
       }
       const previous = app.doc;
