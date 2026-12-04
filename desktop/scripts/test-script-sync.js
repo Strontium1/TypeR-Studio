@@ -40,6 +40,8 @@ const launch = async () => {
   if (await page.locator("dialog.modal--flow-offer[open]").isVisible()) await page.keyboard.press("Escape");
 };
 const exit = async () => {
+  await page.evaluate(() => window.TypeRSession.flush());
+  await page.waitForFunction(() => window.TypeRPhotoshop.app.docs.every(window.TypeRSession.isKept));
   await page.waitForTimeout(800); // panel's normal settings persistence
   const stopped = new Promise(resolve => app.process().once("exit", resolve));
   await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
@@ -170,7 +172,9 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
   await frame.evaluate(() => { window.showOpenFilePicker = async () => [window.parent.testHandle]; });
   await manage("Choose TXT…");
   await waitText(original);
-  assert.equal(await frame.locator('[data-tour="sync-txt"]').textContent(), "en.txt");
+  const syncButton = frame.locator('[data-tour="sync-txt"]');
+  await frame.waitForFunction(() => document.querySelector('[data-tour="sync-txt"]').textContent === "en.txt")
+    .catch(async (error) => { throw new Error(await syncButton.getAttribute("title"), { cause: error }); });
   console.log("ok file picker imports UTF-8 BOM/CRLF en.txt through the real panel reducer");
   await manage("Enable two-way sync");
   const panelEdit = original.replace("Hello!", "Edited in TypeR!");
