@@ -1328,6 +1328,20 @@
 
     await Fonts.ready(fontNames);
     const missing = Array.from(new Set(fontNames)).filter((name) => name && Fonts.isMissing(name));
+    // A font this computer has under another spelling of its name (Photoshop and the computer
+    // don't spell every name alike): the text takes the font as it's known here, family and
+    // style with it, and the file's own name is kept for when it's saved again
+    layers.forEach((layer) => {
+      if (layer.kind !== "text") return;
+      layer.params.layerText.textStyleRange.forEach(({ textStyle }) => {
+        const name = textStyle.fontPostScriptName;
+        const font = name && Fonts.match(name);
+        if (!font || font.postScriptName === name) return;
+        Fonts.psdNamed(font.postScriptName, name);
+        textStyle.fontPostScriptName = font.postScriptName;
+        if (!font.guessed) Object.assign(textStyle, { fontName: font.family, fontStyleName: font.style });
+      });
+    });
 
     const source = Object.assign({}, psd);
     delete source.children;
@@ -1387,7 +1401,7 @@
   const styleToPsd = (style, resolution, vertical) => {
     const color = style.color || { red: 0, green: 0, blue: 0 };
     const out = {
-      font: { name: style.fontPostScriptName || style.fontName || "ArialMT" },
+      font: { name: Fonts.psdNameOf(style.fontPostScriptName) || style.fontName || "ArialMT" },
       fontSize: ((style.impliedFontSize || style.size || 12) * resolution) / 72,
       fillColor: { r: color.red, g: color.green, b: color.blue },
       autoLeading: style.autoLeading !== false,
@@ -2336,6 +2350,8 @@
   // A PSB when the file's name says so, or when the page is too large for a PSD
   const write = async (doc, target = doc.name) => {
     await nextFrame();
+    // Each font goes into the file under the name Photoshop knows it by, which its file says
+    await Fonts.psdNamesReady(doc.state.layers.flatMap((layer) => (layer.kind === "text" && layer.params && layer.params.layerText ? (layer.params.layerText.textStyleRange || []).map((range) => range.textStyle.fontPostScriptName) : [])));
     const engine = PS();
     const flags = { editedText: false, written: new Map() };
     const children = [];

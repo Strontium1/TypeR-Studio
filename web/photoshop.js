@@ -2905,8 +2905,10 @@
     const top = Math.floor(Math.min(...ys) - size);
     return { left, top, width: Math.ceil(Math.max(...xs) + size - left + 2), height: Math.ceil(Math.max(...ys) + size - top + 2) };
   };
-  // A Clone Stamp stroke over `box`: where it passed, filled with the source, pixel for pixel
-  const clonedPixels = (op, box, drawCoverage) => {
+  // A Clone Stamp stroke over `box`: where it passed, filled with the source, pixel for pixel.
+  // `cover`, given, gets where it passed (`cover.canvas`), for a stroke that puts its source in
+  // place of what was there (see laySource).
+  const clonedPixels = (op, box, drawCoverage, cover) => {
     const shape = newCanvas(box.width, box.height);
     const c = shape.getContext("2d");
     c.translate(-box.left, -box.top);
@@ -2916,9 +2918,33 @@
       if (op.clip.canvas) c.drawImage(op.clip.canvas, op.clip.x, op.clip.y);
       else c.fillRect(op.clip.x, op.clip.y, op.clip.width, op.clip.height);
     }
+    if (cover) {
+      cover.canvas = newCanvas(box.width, box.height);
+      cover.canvas.getContext("2d").drawImage(shape, 0, 0);
+    }
     c.globalCompositeOperation = "source-in";
     c.drawImage(op.source.canvas, op.source.x, op.source.y);
     return shape;
+  };
+  // A stroke's pixels laid on a layer. The Clone Stamp's go over what is there; the History
+  // Brush's (`restore`) in its place, as much as the brush covers, so that what was transparent
+  // then is again: what is there goes as much as the brush covers, and the source comes in
+  // added. Only where the source has pixels: the layer's beyond the page stay. On a layer whose
+  // transparent pixels are locked, both only go where there are pixels.
+  const laySource = (ctx, op, box, drawCoverage) => {
+    const cover = op.restore && !op.atop ? {} : null;
+    const pixels = clonedPixels(op, box, drawCoverage, cover);
+    ctx.save();
+    if (cover) {
+      ctx.beginPath();
+      ctx.rect(op.source.x, op.source.y, op.source.canvas.width, op.source.canvas.height);
+      ctx.clip();
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.drawImage(cover.canvas, box.left, box.top);
+      ctx.globalCompositeOperation = "lighter";
+    } else ctx.globalCompositeOperation = op.atop ? "source-atop" : "source-over";
+    ctx.drawImage(pixels, box.left, box.top);
+    ctx.restore();
   };
   // A stroke lays its source on the layer once. Segment by segment, each one over the last, a
   // half-transparent source would turn opaque: every segment starts again from the layer as it
@@ -2935,12 +2961,9 @@
     }
     paintStroke(live.coverage.getContext("2d"), op, points);
     const box = strokeBox(points, op.size);
-    const pixels = clonedPixels(op, box, (c) => c.drawImage(live.coverage, entry.cx0, entry.cy0));
     entry.ctx.clearRect(box.left, box.top, box.width, box.height);
     entry.ctx.drawImage(live.base, box.left - entry.cx0, box.top - entry.cy0, box.width, box.height, box.left, box.top, box.width, box.height);
-    entry.ctx.globalCompositeOperation = op.atop ? "source-atop" : "source-over";
-    entry.ctx.drawImage(pixels, box.left, box.top);
-    entry.ctx.globalCompositeOperation = "source-over";
+    laySource(entry.ctx, op, box, (c) => c.drawImage(live.coverage, entry.cx0, entry.cy0));
   };
 
   // One painted thing on a layer, in the layer's own coordinates
@@ -2972,12 +2995,10 @@
     } else if (op.t === "gradient") {
       ctx.drawImage(gradientShape(op, op.canvas), op.x, op.y);
     } else if (op.t === "stroke" && op.source) {
-      const box = strokeBox(op.points, op.size);
-      const pixels = clonedPixels(op, box, (c) => {
+      laySource(ctx, op, strokeBox(op.points, op.size), (c) => {
         c.strokeStyle = "#000";
         op.points.forEach((point, index) => paintStroke(c, op, index ? [op.points[index - 1], point] : [point]));
       });
-      ctx.drawImage(pixels, box.left, box.top);
     } else if (op.t === "stroke" && !points) {
       // Redrawn the way it was painted, segment by segment: its edges come out the same
       op.points.forEach((point, index) => drawOp(ctx, op, index ? [op.points[index - 1], point] : [point]));
@@ -8015,6 +8036,10 @@
     if (top) doc.state.activeIds = [top.id];
     pushHistory(doc, "Open");
     doc.savedId = doc.history[0].id;
+    // What the History Brush paints back: the page as it was opened, kept as Photoshop keeps its
+    // snapshot when the oldest steps go, or the step chosen in the History panel (its id)
+    doc.openStep = doc.history[0];
+    doc.historySource = null;
     return doc;
   };
 
@@ -8301,6 +8326,317 @@
       if (!inner.open && inner.size > page * BUBBLE_INNER_WHITE) return false;
     }
     return true;
+  };
+
+  // A Magic Wand selection that runs over the page: its click was in a bubble whose outline
+  // has a gap (the frame it stands against is broken, its strokes do not meet), and the white
+  // of the gutters and the margins came with it.
+  const leaksIntoPage = (doc, bounds) => {
+    const sw = bounds.right - bounds.left;
+    const sh = bounds.bottom - bounds.top;
+    return (sw >= doc.width * 0.94 && sh >= Math.min(doc.width * 0.7, doc.height * 0.6)) || (sh >= doc.height * 0.96 && sw >= doc.width * 0.6);
+  };
+  // How far each cell of a grid is from the cells at 0, in thirds of a cell (a 3-4 chamfer,
+  // close to a disc), in place. The grid's sides count as 0 too, unless they are `free`.
+  const chamferDistance = (dist, gw, gh, free) => {
+    for (let y = 0; y < gh; y++) {
+      for (let x = 0; x < gw; x++) {
+        const i = y * gw + x;
+        if (!dist[i]) continue;
+        if (!free && (!x || !y || x === gw - 1 || y === gh - 1)) {
+          dist[i] = 3;
+          continue;
+        }
+        let d = dist[i];
+        if (x && dist[i - 1] + 3 < d) d = dist[i - 1] + 3;
+        if (y) {
+          if (dist[i - gw] + 3 < d) d = dist[i - gw] + 3;
+          if (x && dist[i - gw - 1] + 4 < d) d = dist[i - gw - 1] + 4;
+          if (x + 1 < gw && dist[i - gw + 1] + 4 < d) d = dist[i - gw + 1] + 4;
+        }
+        dist[i] = d;
+      }
+    }
+    for (let y = gh - 1; y >= 0; y--) {
+      for (let x = gw - 1; x >= 0; x--) {
+        const i = y * gw + x;
+        if (!dist[i]) continue;
+        let d = dist[i];
+        if (x + 1 < gw && dist[i + 1] + 3 < d) d = dist[i + 1] + 3;
+        if (y + 1 < gh) {
+          if (dist[i + gw] + 3 < d) d = dist[i + gw] + 3;
+          if (x && dist[i + gw - 1] + 4 < d) d = dist[i + gw - 1] + 4;
+          if (x + 1 < gw && dist[i + gw + 1] + 4 < d) d = dist[i + gw + 1] + 4;
+        }
+        dist[i] = d;
+      }
+    }
+  };
+  // The bubble of a click whose selection leaks into the page, as if its outline had no gap,
+  // or null when no gap explains the leak (a text set on the bare page, a gap too wide). The
+  // selection is opened around the click: eroded, which closes the gap, then grown back by as
+  // much from what is left around the click, never out of the selection. The first radius that
+  // leaves a bubble wins. The radii are shares of the page's width: the widest closes a gap of
+  // about 6% of it. Read on a grid of 1200 cells at most, then cut out of the selection itself.
+  const LEAK_RADII = [0.004, 0.008, 0.012, 0.016, 0.02, 0.025, 0.03];
+  // A piece of ink this long (a share of the page's width) is no letter: the region that holds
+  // one is a panel's background, not a bubble
+  const LEAK_LONG_INK = 0.045;
+  const leakedBubbles = new WeakMap();
+  const leakedBubble = (doc, selection, x, y) => {
+    const kept = leakedBubbles.get(selection);
+    if (kept && kept.x === x && kept.y === y) return kept.bubble;
+    const bubble = findLeakedBubble(doc, selection, x, y);
+    leakedBubbles.set(selection, { x, y, bubble });
+    return bubble;
+  };
+  const findLeakedBubble = (doc, selection, x, y) => {
+    const m = selection.mask;
+    if (!m || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const W = doc.width;
+    const H = doc.height;
+    const stride = Math.max(1, Math.ceil(Math.max(W, H) / 1200));
+    const gw = Math.ceil(W / stride);
+    const gh = Math.ceil(H / stride);
+    const count = gw * gh;
+    // A cell is in the selection when all of it is: a line thinner than a cell still stands
+    const filled = new Uint8Array(count);
+    const x0 = Math.max(0, m.left);
+    const x1 = Math.min(W, m.left + m.width);
+    for (let py = Math.max(0, m.top); py < Math.min(H, m.top + m.height); py++) {
+      const row = (py - m.top) * m.width - m.left;
+      const cells = Math.floor(py / stride) * gw;
+      for (let px = x0; px < x1; px++) if (m.data[row + px]) filled[cells + Math.floor(px / stride)]++;
+    }
+    const inside = new Uint8Array(count);
+    for (let cy = 0; cy < gh; cy++) {
+      const ch = Math.min(stride, H - cy * stride);
+      for (let cx = 0; cx < gw; cx++) if (filled[cy * gw + cx] === ch * Math.min(stride, W - cx * stride)) inside[cy * gw + cx] = 1;
+    }
+    // The click's cell, or the closest selected one when it sits on a line
+    const cx = Math.max(0, Math.min(gw - 1, Math.floor(x / stride)));
+    const cy = Math.max(0, Math.min(gh - 1, Math.floor(y / stride)));
+    let origin = -1;
+    let nearest = Infinity;
+    for (let dy = -3; dy <= 3; dy++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        if (cx + dx < 0 || cy + dy < 0 || cx + dx >= gw || cy + dy >= gh || !inside[(cy + dy) * gw + cx + dx] || dx * dx + dy * dy >= nearest) continue;
+        nearest = dx * dx + dy * dy;
+        origin = (cy + dy) * gw + cx + dx;
+      }
+    }
+    if (origin < 0) return null;
+    const queue = new Int32Array(count);
+    const seen = new Uint8Array(count);
+    // Each patch of the cells `within` keeps, joined by their sides: visit(from, to) gets its
+    // cells, queue[from] to queue[to - 1]. `fromSides`: only the patches that reach the grid's
+    // sides, as one.
+    const patches = (within, visit, fromSides) => {
+      let tail = 0;
+      const push = (i) => {
+        if (seen[i] || !within(i)) return;
+        seen[i] = 1;
+        queue[tail++] = i;
+      };
+      const spread = (head) => {
+        for (; head < tail; head++) {
+          const i = queue[head];
+          const px = i % gw;
+          if (px > 0) push(i - 1);
+          if (px < gw - 1) push(i + 1);
+          if (i >= gw) push(i - gw);
+          if (i + gw < count) push(i + gw);
+        }
+      };
+      seen.fill(0);
+      if (fromSides) {
+        for (let px = 0; px < gw; px++) {
+          push(px);
+          push((gh - 1) * gw + px);
+        }
+        for (let py = 0; py < gh; py++) {
+          push(py * gw);
+          push(py * gw + gw - 1);
+        }
+        spread(0);
+        return;
+      }
+      for (let start = 0; start < count; start++) {
+        const from = tail;
+        push(start);
+        if (tail === from) continue;
+        spread(from);
+        visit(from, tail);
+      }
+    };
+    // The long pieces of ink, told from the letters before the opening joins a line's letters
+    const longInk = new Uint8Array(count);
+    const long = (W * LEAK_LONG_INK) / stride;
+    patches((i) => !inside[i], (from, to) => {
+      let left = gw;
+      let right = -1;
+      let top = gh;
+      let bottom = -1;
+      for (let q = from; q < to; q++) {
+        const px = queue[q] % gw;
+        const py = (queue[q] - px) / gw;
+        if (px < left) left = px;
+        if (px > right) right = px;
+        if (py < top) top = py;
+        if (py > bottom) bottom = py;
+      }
+      if (Math.max(right - left, bottom - top) + 1 < long) return;
+      for (let q = from; q < to; q++) longInk[queue[q]] = 1;
+    });
+    const dist = new Uint16Array(count);
+    for (let i = 0; i < count; i++) dist[i] = inside[i] ? 30000 : 0;
+    chamferDistance(dist, gw, gh, false);
+    const grown = new Uint8Array(count);
+    const back = new Uint16Array(count);
+    const tried = new Set();
+    for (const share of LEAK_RADII) {
+      const radius = Math.max(1, Math.round((W * share) / stride));
+      if (tried.has(radius)) continue;
+      tried.add(radius);
+      // The nearest cell around the click that the erosion leaves, reached through the
+      // selection (never across a line)
+      let seed = -1;
+      let head = 0;
+      let tail = 1;
+      seen.fill(0);
+      queue[0] = origin;
+      seen[origin] = 1;
+      const ox = origin % gw;
+      const oy = (origin - ox) / gw;
+      while (head < tail && seed < 0) {
+        const i = queue[head++];
+        if (dist[i] > radius * 3) {
+          seed = i;
+          break;
+        }
+        const px = i % gw;
+        const py = (i - px) / gw;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = px + dx;
+            const ny = py + dy;
+            if ((!dx && !dy) || nx < 0 || ny < 0 || nx >= gw || ny >= gh) continue;
+            const n = ny * gw + nx;
+            if (seen[n] || !inside[n] || Math.max(Math.abs(nx - ox), Math.abs(ny - oy)) > radius + 2) continue;
+            seen[n] = 1;
+            queue[tail++] = n;
+          }
+        }
+      }
+      // Too narrow here for this radius, and for the wider ones
+      if (seed < 0) break;
+      // What the erosion leaves around the seed
+      grown.fill(0);
+      head = 0;
+      tail = 1;
+      queue[0] = seed;
+      grown[seed] = 1;
+      let left = gw;
+      let right = -1;
+      let top = gh;
+      let bottom = -1;
+      while (head < tail) {
+        const i = queue[head++];
+        const px = i % gw;
+        const py = (i - px) / gw;
+        if (px < left) left = px;
+        if (px > right) right = px;
+        if (py < top) top = py;
+        if (py > bottom) bottom = py;
+        if (px > 0 && !grown[i - 1] && dist[i - 1] > radius * 3) { grown[i - 1] = 1; queue[tail++] = i - 1; }
+        if (px < gw - 1 && !grown[i + 1] && dist[i + 1] > radius * 3) { grown[i + 1] = 1; queue[tail++] = i + 1; }
+        if (i >= gw && !grown[i - gw] && dist[i - gw] > radius * 3) { grown[i - gw] = 1; queue[tail++] = i - gw; }
+        if (i + gw < count && !grown[i + gw] && dist[i + gw] > radius * 3) { grown[i + gw] = 1; queue[tail++] = i + gw; }
+      }
+      // Still over the page: the gap is wider than this radius closes
+      if (leaksIntoPage(doc, { left: left * stride, top: top * stride, right: (right + 1) * stride, bottom: (bottom + 1) * stride })) continue;
+      // Grown back by the same radius, inside the selection
+      for (let i = 0; i < count; i++) back[i] = grown[i] ? 0 : 30000;
+      chamferDistance(back, gw, gh, true);
+      for (let i = 0; i < count; i++) if (!grown[i] && inside[i] && back[i] <= radius * 3) grown[i] = 1;
+      // What it holds: letters and specks are part of it, as in a closed bubble; a long piece
+      // of ink (a drawing, another bubble) says it is a background
+      patches((i) => !grown[i], null, true);
+      let drawing = false;
+      for (let i = 0; i < count && !drawing; i++) if (!grown[i] && !seen[i] && longInk[i]) drawing = true;
+      if (drawing) continue;
+      left = gw;
+      right = -1;
+      top = gh;
+      bottom = -1;
+      for (let i = 0; i < count; i++) {
+        if (!grown[i] && seen[i]) continue;
+        grown[i] = 1;
+        const px = i % gw;
+        const py = (i - px) / gw;
+        if (px < left) left = px;
+        if (px > right) right = px;
+        if (py < top) top = py;
+        if (py > bottom) bottom = py;
+      }
+      // Cut out of the selection itself, a cell further (the cells its outline runs through),
+      // and only what is joined to the click there
+      const bx = Math.max(0, (left - 1) * stride);
+      const by = Math.max(0, (top - 1) * stride);
+      const bw = Math.min(W, (right + 2) * stride) - bx;
+      const bh = Math.min(H, (bottom + 2) * stride) - by;
+      const near = (px, py) => {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (px + dx >= 0 && py + dy >= 0 && px + dx < gw && py + dy < gh && grown[(py + dy) * gw + px + dx]) return true;
+          }
+        }
+        return false;
+      };
+      const cut = new Uint8Array(bw * bh);
+      for (let py = by; py < by + bh; py++) {
+        if (py < m.top || py >= m.top + m.height) continue;
+        const row = (py - m.top) * m.width - m.left;
+        const gy = Math.floor(py / stride);
+        let cell = -1;
+        let on = false;
+        for (let px = Math.max(bx, m.left); px < Math.min(bx + bw, m.left + m.width); px++) {
+          if (!m.data[row + px]) continue;
+          const gx = Math.floor(px / stride);
+          if (gx !== cell) {
+            cell = gx;
+            on = near(gx, gy);
+          }
+          if (on) cut[(py - by) * bw + px - bx] = 1;
+        }
+      }
+      let start = -1;
+      for (let reach = 0; reach <= 3 * stride && start < 0; reach++) {
+        for (let dy = -reach; dy <= reach && start < 0; dy++) {
+          for (let dx = -reach; dx <= reach && start < 0; dx++) {
+            const px = Math.round(x) + dx - bx;
+            const py = Math.round(y) + dy - by;
+            if (px >= 0 && py >= 0 && px < bw && py < bh && cut[py * bw + px]) start = py * bw + px;
+          }
+        }
+      }
+      if (start < 0) continue;
+      const joined = new Uint8Array(bw * bh);
+      const stack = [start];
+      joined[start] = 1;
+      while (stack.length) {
+        const i = stack.pop();
+        const px = i % bw;
+        if (px > 0 && cut[i - 1] && !joined[i - 1]) { joined[i - 1] = 1; stack.push(i - 1); }
+        if (px < bw - 1 && cut[i + 1] && !joined[i + 1]) { joined[i + 1] = 1; stack.push(i + 1); }
+        if (i >= bw && cut[i - bw] && !joined[i - bw]) { joined[i - bw] = 1; stack.push(i - bw); }
+        if (i + bw < bw * bh && cut[i + bw] && !joined[i + bw]) { joined[i + bw] = 1; stack.push(i + bw); }
+      }
+      const bubble = fromBoxMask(joined, bx, by, bw, bh, "wand");
+      if (!bubble || bubble.bounds.width < 24 || bubble.bounds.height < 24 || leaksIntoPage(doc, bubble.bounds) || !looksLikeBubble(doc, bubble)) continue;
+      return bubble;
+    }
+    return null;
   };
 
   /* -------------------------------- Color Range ------------------------------- */
@@ -10846,6 +11182,56 @@
     const at = doc.state.layers.indexOf(layer);
     paintDoc(doc, canvas.getContext("2d"), { keep: true, skip: sample === "below" ? (item) => doc.state.layers.indexOf(item) > at : null });
     return { canvas, x: 0, y: 0 };
+  };
+  // The History Brush's source: the step chosen in the History panel, or the page as it was opened
+  const historySourceOf = (doc) => (doc.historySource != null && doc.history.find((entry) => entry.id === doc.historySource)) || doc.openStep || doc.history[0];
+  // A pixel layer as it was in an older step, drawn as it was then, on its own: its picture
+  // made again from its first one, without the one the page keeps of it now (see rasterEntry)
+  const pastRaster = (layer, doc) => {
+    const paint = layer.paint || NONE;
+    const dx = layer.dx || 0;
+    const dy = layer.dy || 0;
+    const left = layer.left || 0;
+    const top = layer.top || 0;
+    const w = layer.bitmap ? layer.bitmap.width : 0;
+    const h = layer.bitmap ? layer.bitmap.height : 0;
+    const cx0 = Math.min(0, -dx, layer.bitmap ? left : 0);
+    const cy0 = Math.min(0, -dy, layer.bitmap ? top : 0);
+    const canvas = newCanvas(Math.max(doc.width, doc.width - dx, left + w) - cx0, Math.max(doc.height, doc.height - dy, top + h) - cy0);
+    const ctx = canvas.getContext("2d");
+    ctx.translate(-cx0, -cy0);
+    if (layer.bitmap) ctx.drawImage(asCanvas(layer.bitmap), left, top);
+    paint.forEach((op) => drawOp(ctx, op));
+    return { canvas, x: cx0 + dx, y: cy0 + dy };
+  };
+  // What a History Brush stroke on `layer` paints from, in the page's places: the layer's own
+  // pixels at the source step, transparent where it had none, as in Photoshop. A layer made since
+  // (a copy of the scan, TypeR Clean) takes the page under it as it was then: what it covers comes
+  // back. Null when the page has had another size since. The same source serves the strokes that
+  // follow, until another is chosen.
+  const historyShot = (doc, layer) => {
+    const step = historySourceOf(doc);
+    if (!step) return null;
+    if (step.size && (step.size.width !== doc.width || step.size.height !== doc.height)) return null;
+    const layers = step.state.layers;
+    const then = layers.find((item) => item.id === layer.id);
+    const own = then && then.kind === "raster" && !then.adjustment;
+    const at = doc.state.layers.indexOf(layer);
+    const under = own ? null : new Set(doc.state.layers.filter((item, index) => index < at).map((item) => item.id));
+    const key = own ? `own:${layer.id}` : `under:${Array.from(under).join(",")}`;
+    const kept = doc.historyShot;
+    if (kept && kept.layers === layers && kept.key === key) return kept.shot;
+    let shot;
+    if (own) shot = pastRaster(then, doc);
+    else {
+      // The page drawn as it was then: nothing of what moves or is tried out now
+      const past = Object.assign({}, doc, { state: step.state, live: null, liveStroke: null, liveTransform: null, orderPreview: null, blendPreview: null, stylePreview: null, extra: null });
+      const canvas = newCanvas(doc.width, doc.height);
+      paintDoc(past, canvas.getContext("2d"), { keep: true, skip: (item) => item.kind !== "group" && !under.has(item.id) });
+      shot = { canvas, x: 0, y: 0 };
+    }
+    doc.historyShot = { layers, key, shot };
+    return shot;
   };
   // A stroke only needs what is under it: a whole page for each one would fill the memory
   const cropCloneSource = (op) => {
@@ -14139,7 +14525,14 @@
       const selection = doc.state.selection;
       const dx = layer.dx || 0;
       const dy = layer.dy || 0;
-      const { clone, ...rest } = fields;
+      const { clone, history, ...rest } = fields;
+      // The History Brush: the page as it was at the source step, which a page cropped or
+      // resized since can't give
+      const past = history ? historyShot(doc, layer) : null;
+      if (history && !past) {
+        emit("history-brush-size");
+        return false;
+      }
       const op = Object.assign({ t: "stroke", points: [] }, rest);
       // Transparent pixels locked: paint only on what is there, and the Eraser paints the
       // background colour, as in Photoshop
@@ -14153,6 +14546,10 @@
       if (clone) {
         const shot = cloneSource(doc, layer, clone.sample);
         op.source = { canvas: shot.canvas, x: shot.x - clone.ox - dx, y: shot.y - clone.oy - dy };
+      }
+      if (past) {
+        op.source = { canvas: past.canvas, x: past.x - dx, y: past.y - dy };
+        op.restore = true;
       }
       if (selection) op.clip = clipOf(selection, dx, dy);
       doc.liveStroke = { layerId, op, dx, dy };
@@ -14242,7 +14639,7 @@
         if (paint.length % MARK_EVERY === 0) markRaster(entry, paint);
       }
       if (effectsOn(layer)) settleEffects(doc, layer.id);
-      commitState(doc, live.op.source ? "Clone Stamp" : live.op.erase ? "Eraser" : "Brush", { layers: replaceLayer(doc, layer, { paint }) }, undefined, strokeEnd(doc, layer, live));
+      commitState(doc, live.op.restore ? "History Brush" : live.op.source ? "Clone Stamp" : live.op.erase ? "Eraser" : "Brush", { layers: replaceLayer(doc, layer, { paint }) }, undefined, strokeEnd(doc, layer, live));
     },
     // Alt+Backspace, Cmd+Backspace, Delete: fills or clears the selection on a pixel layer
     fillSelection(color) {
@@ -16348,6 +16745,19 @@
       emit("history");
       return true;
     },
+    // The step the History Brush paints back, in the History panel: its place there, or -1 when
+    // the step isn't listed any more (the page as it was opened, its step gone with the oldest)
+    historySource() {
+      const doc = app.doc;
+      return doc ? doc.history.indexOf(historySourceOf(doc)) : -1;
+    },
+    setHistorySource(index) {
+      const doc = app.doc;
+      const entry = doc && doc.history[index];
+      if (!entry) return;
+      doc.historySource = entry === doc.openStep ? null : entry.id;
+      emit("history");
+    },
     jump(index) {
       const doc = app.doc;
       const before = sizeOf(doc);
@@ -17522,7 +17932,11 @@
         if (!layer) return "sizeSource";
         size = shownSize(layer.params.layerText.textStyleRange[0].textStyle);
       }
-      const params = classicParams(doc, Object.assign({}, data, { textSizeOverride: size }), selection.bounds, point !== false);
+      // A Magic Wand click that leaked into the page through a gap in its bubble's outline: the
+      // text goes in the bubble, not in the middle of the page
+      const click = selection.trigger && selection.trigger.source === "wand" ? selection.trigger : null;
+      const bubble = click && leaksIntoPage(doc, selection.bounds) ? leakedBubble(doc, selection, click.x, click.y) : null;
+      const params = classicParams(doc, Object.assign({}, data, { textSizeOverride: size }), (bubble || selection).bounds, point !== false);
       const layer = newTextLayer(doc, params, data.style && data.style.stroke, data.text);
       layer.source = String(data.text || "");
       commitState(doc, "TyperTools Paste", { layers: addNewTexts(doc.state.layers, [layer], textSpotOf(doc)), activeIds: [layer.id] });
@@ -17815,14 +18229,19 @@
       const clicked = !!trigger && ((trigger.source === "wand" && typeof trigger.x === "number") ||
         (trigger.source === "manual" && trigger.lastSource === "wand" && !!trigger.lastClick));
       const local = data && Array.isArray(data.local) && data.local.length >= 3 ? data.local : null;
-      const sw = b.right - b.left;
-      const sh = b.bottom - b.top;
-      const leak = (sw >= doc.width * 0.94 && sh >= Math.min(doc.width * 0.7, doc.height * 0.6)) || (sh >= doc.height * 0.96 && sw >= doc.width * 0.6);
-      if (!local && clicked && trigger.source !== "rectangle" && leak) {
-        result.leak = true;
-        return JSON.stringify(result);
-      }
       let read = selection;
+      if (!local && clicked && trigger.source !== "rectangle" && leaksIntoPage(doc, b)) {
+        // Through a gap in the bubble's outline: the bubble itself is read, as if it were
+        // closed, and the text is set in the middle of it like in any other
+        const at = trigger.source === "wand" ? trigger : trigger.lastClick;
+        const bubble = leakedBubble(doc, selection, at.x, at.y);
+        if (!bubble) {
+          result.leak = true;
+          return JSON.stringify(result);
+        }
+        read = bubble;
+        result.selectionBounds = { left: bubble.bounds.left, top: bubble.bounds.top, right: bubble.bounds.right, bottom: bubble.bounds.bottom };
+      }
       if (local) {
         const disc = polygonSelection(doc, local);
         read = disc ? combineSelections(doc, selection, disc, "intersect") : null;

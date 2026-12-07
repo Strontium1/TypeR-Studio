@@ -102,6 +102,8 @@
     eraser: SVG('<path d="M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21"/> <path d="m5.082 11.09 8.828 8.828"/>'),
     // Lucide's eraser, with the sparkles of its wand-sparkles in the corner left free
     magicEraser: SVG('<path d="M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21"/> <path d="m5.082 11.09 8.828 8.828"/> <path d="M4 2v4"/> <path d="M6 4H2"/> <path d="M9 1v2"/> <path d="M10 2H8"/>'),
+    // Lucide's brush, with an arrow turning back in the corner left free
+    historyBrush: SVG('<path d="m11 10 3 3"/> <path d="M6.5 21A3.5 3.5 0 1 0 3 17.5a2.62 2.62 0 0 1-.708 1.792A1 1 0 0 0 3 21z"/> <path d="M9.969 17.031 21.378 5.624a1 1 0 0 0-3.002-3.002L6.967 14.031"/> <path d="M2 2v3.5h3.5"/> <path d="M2.4 5.5A5 5 0 1 1 5 10.4"/>'),
     crop: SVG('<path d="M6 2v14a2 2 0 0 0 2 2h14"/> <path d="M18 22V8a2 2 0 0 0-2-2H2"/>'),
     stamp: SVG('<path d="M14 13V8.5C14 7 15 7 15 5a3 3 0 0 0-6 0c0 2 1 2 1 3.5V13"/> <path d="M20 15.5a2.5 2.5 0 0 0-2.5-2.5h-11A2.5 2.5 0 0 0 4 15.5V17a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1z"/> <path d="M5 22h14"/>'),
     // Lucide's bandage, turned as Photoshop's
@@ -3139,6 +3141,8 @@
     // name and its hint. U, Photoshop's shapes, since Shift+J is the Spot Healing Brush's.
     ["reshape", "Bubble Reshaper (experimental)", "U"],
     ["stamp", "Clone Stamp", "S"],
+    // Y, as in Photoshop
+    ["historyBrush", "History Brush", "Y"],
     // Photoshop gives them no key either: one can be given in Keyboard Shortcuts
     ["blur", "Blur Tool", ""],
     ["sharpen", "Sharpen Tool", ""],
@@ -3180,6 +3184,7 @@
     eraser: "Erases on the active pixel layer. [ ]: size. Alt + right-drag: size / hardness.",
     magicEraser: "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.",
     stamp: "Alt + click: where to clone from. Then paint. [ and ] change the size. Alt + right-drag: size / hardness.",
+    historyBrush: "Paint to bring back the page as it was when opened, or at the step whose left box you click in the History panel. [ ]: size. Alt + right-drag: size / hardness.",
     heal: "Paint over a spot, a letter or a line: it is filled with what surrounds it. Shift + click: a straight line from the last stroke. [ ]: size. With no pixel layer active, it heals on TypeR Clean.",
     patch: "Draw around an area, then drag it. Source: it is replaced with where you drop it, in the tones around it. Destination: it is laid where you drop it. Shift: 45° steps. Esc: cancel. Shift before: add, Alt before: subtract. With no pixel layer active, it patches on TypeR Clean.",
     blur: "Paint to soften what is under the brush: each pass blurs a little more. Alt: Sharpen. Shift + click: a straight line. [ ]: size. With no pixel layer active, it works on TypeR Clean.",
@@ -4307,11 +4312,61 @@
     return button;
   };
 
-  const facesOf = (family) => Fonts.list().filter((font) => font.family === family);
-
   // The face a family is picked and shown with: faces are in alphabetical order, so the
   // first one is often Bold
   const mainFace = (faces) => faces.find((face) => /^(regular|normal|roman|book)$/i.test(face.style)) || faces.find((face) => !face.italic && !/bold|italic|oblique/i.test(face.style)) || faces[0];
+
+  const NON_ASCII = /[^\x00-\x7f]/;
+  const folded = (value) => {
+    const text = String(value);
+    return (NON_ASCII.test(text) ? text.normalize("NFD").replace(/\p{M}/gu, "") : text).toLowerCase().replace(/[\s\-_]+/g, "");
+  };
+
+  // Families grouped once per change of the font list, with their main face and folded names
+  // ready for searching, so opening the menu or typing doesn't rescan or re-fold thousands of fonts
+  let fontCatalogList = null;
+  let fontCatalog = null;
+  const getFontCatalog = () => {
+    const list = Fonts.list();
+    if (list === fontCatalogList && fontCatalog) return fontCatalog;
+    const byFamily = new Map();
+    for (let i = 0; i < list.length; i++) {
+      const font = list[i];
+      let faces = byFamily.get(font.family);
+      if (!faces) {
+        faces = [];
+        byFamily.set(font.family, faces);
+      }
+      faces.push(font);
+    }
+    const families = [];
+    byFamily.forEach((faces, family) => {
+      const face = mainFace(faces);
+      const foldedFamily = folded(family);
+      const foldedPs = [];
+      for (let i = 0; i < faces.length; i++) {
+        const ps = folded(faces[i].postScriptName);
+        if (ps && ps !== foldedFamily) foldedPs.push(ps);
+      }
+      families.push({
+        family,
+        face,
+        foldedFamily,
+        foldedPs,
+        familyCss: `"${String(face.family).replace(/"/g, "")}", sans-serif`,
+        weight: face.weight || 400,
+        style: face.italic ? "italic" : "normal",
+      });
+    });
+    fontCatalogList = list;
+    fontCatalog = { byFamily, families };
+    return fontCatalog;
+  };
+
+  const facesOf = (family) => {
+    const faces = getFontCatalog().byFamily.get(family);
+    return faces ? faces.map((font) => Fonts.get(font.postScriptName) || font) : [];
+  };
 
   // The letters selected in the editor, when there are some: what the controls then act on
   const editRange = () => {
@@ -4360,9 +4415,8 @@
     Fonts.ensure(face.postScriptName).then(() => applyTextPatch(patch, null, "font"));
   };
 
-  // Every family, written in itself, with a search field. A computer can have hundreds of
-  // fonts: the browser skips the rows out of sight (content-visibility in app.css).
-  const folded = (value) => String(value).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[\s\-_]+/g, "");
+  // Every family, written in itself, with a search field. A computer can have thousands of
+  // fonts: only the rows in view (plus a small margin) live in the DOM and get reused on scroll.
   let closeFontMenu = null;
   // Favourite fonts, as in Photoshop: a star beside each family, first in the list, and a
   // filter that shows only them. Kept with the browser, like the settings.
@@ -4383,25 +4437,26 @@
     }
   };
   const STAR = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 1.6l1.9 4.1 4.5.5-3.4 3 1 4.4L8 11.3l-4 2.3 1-4.4-3.4-3 4.5-.5z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>';
+  const starIcon = (() => {
+    const holder = document.createElement("div");
+    holder.innerHTML = STAR;
+    return holder.firstElementChild;
+  })();
   const showStar = (star, on) => {
     star.classList.toggle("is-on", on);
     star.title = T(on ? "Remove from favourites" : "Add to favourites");
     star.setAttribute("aria-label", star.title);
     star.setAttribute("aria-pressed", String(on));
   };
+  // Font families the browser has already resolved in this session, so applying them on scroll is cheap
+  const seenPreviewFonts = new Set();
   // `chosen`: what to do with the family picked, when it isn't for the selected texts
   const openFontMenu = (anchor, current, chosen) => {
     const back = document.activeElement;
-    const stored = new WeakMap();
-    const keptFonts = new IntersectionObserver((entries) => entries.forEach(({ isIntersecting, target }) => {
-      if (!isIntersecting) return;
-      keptFonts.unobserve(target);
-      const face = stored.get(target);
-      Fonts.ensure(face.postScriptName).then(() => {
-        const loaded = Fonts.get(face.postScriptName);
-        if (loaded && loaded.ready) target.style.fontFamily = `"${String(loaded.css).replace(/"/g, "")}", sans-serif`;
-      });
-    }));
+    const rowHeight = Shell.touch ? 50 : 30;
+    const OVERSCAN = 2;
+    const TRY_DELAY = 60;
+    const SETTLE_DELAY = 80;
     const menu = document.createElement("div");
     menu.className = "font-menu";
     const search = document.createElement("input");
@@ -4414,7 +4469,7 @@
     const filter = document.createElement("button");
     filter.type = "button";
     filter.className = "font-menu__filter";
-    filter.innerHTML = STAR;
+    filter.appendChild(starIcon.cloneNode(true));
     filter.title = T("Show favourites only");
     filter.setAttribute("aria-label", T("Show favourites only"));
     const showFilter = () => {
@@ -4429,13 +4484,22 @@
     list.className = "font-menu__list";
     list.setAttribute("role", "listbox");
     list.setAttribute("aria-label", T("Font"));
+    const spacer = document.createElement("li");
+    spacer.className = "font-menu__spacer";
+    spacer.setAttribute("aria-hidden", "true");
+    spacer.setAttribute("role", "presentation");
+    const empty = document.createElement("li");
+    empty.className = "font-menu__empty";
+    list.appendChild(spacer);
     menu.append(head, list);
 
     // The font under the pointer, or reached with the arrows, shows on the selected texts at
     // once, as in Photoshop: only shown, until it is picked. Not for a list with a use of its
-    // own (`chosen`), which has no text to show it on.
+    // own (`chosen`), which has no text to show it on. Debounced lightly so gliding across
+    // dozens of fonts doesn't load every intermediate face.
     const shownOn = chosen ? null : { doc: app.doc, range: editRange(), ids: (editRange() ? [editing] : activeTexts()).map((layer) => layer.id), family: current, asked: 0 };
-    const tryFont = (family) => {
+    let tryTimer = 0;
+    const applyTryFont = (family, face) => {
       if (!shownOn || !shownOn.ids.length || shownOn.family === family) return;
       shownOn.family = family;
       const asked = ++shownOn.asked;
@@ -4443,11 +4507,27 @@
         if (asked === shownOn.asked && app.doc === shownOn.doc) ops.previewTextStyle(shownOn.ids, patch, shownOn.range);
       };
       // Back on the texts' own font: as they were, each with its own face
-      const face = family === current ? null : mainFace(facesOf(family));
-      if (!face) show(null);
-      else Fonts.ensure(face.postScriptName).then((ready) => show(ready === false ? null : { fontPostScriptName: face.postScriptName, fontName: face.family, fontStyleName: face.style }));
+      const picked = family === current ? null : (face || mainFace(facesOf(family)));
+      if (!picked) show(null);
+      else Fonts.ensure(picked.postScriptName).then((ready) => show(ready === false ? null : { fontPostScriptName: picked.postScriptName, fontName: picked.family, fontStyleName: picked.style }));
+    };
+    const tryFont = (family, face) => {
+      if (!shownOn || !shownOn.ids.length) return;
+      if (tryTimer) {
+        clearTimeout(tryTimer);
+        tryTimer = 0;
+      }
+      if (shownOn.family === family) return;
+      tryTimer = window.setTimeout(() => {
+        tryTimer = 0;
+        applyTryFont(family, face);
+      }, TRY_DELAY);
     };
     const untryFont = () => {
+      if (tryTimer) {
+        clearTimeout(tryTimer);
+        tryTimer = 0;
+      }
       if (!shownOn) return;
       shownOn.asked++;
       shownOn.family = current;
@@ -4455,79 +4535,326 @@
       ops.previewTextStyle(shownOn.ids, null, null, shownOn.doc);
     };
 
-    let rows = [];
+    let found = [];
+    let lastFavoriteIndex = -1;
     let active = -1;
-    const setActive = (index, reveal, tried) => {
-      if (rows[active]) rows[active].classList.remove("is-active");
-      active = index;
-      if (!rows[active]) return;
-      rows[active].classList.add("is-active");
-      if (reveal) rows[active].scrollIntoView({ block: "nearest" });
-      if (tried) tryFont(rows[active].dataset.family);
+    const rendered = new Map(); // index -> row slot currently in the DOM
+    const freePool = [];
+    const storedAsked = new Set();
+    let renderedStart = -1;
+    let renderedEnd = -1;
+    let renderedVisStart = -1;
+    let renderedVisEnd = -1;
+    let renderFrame = 0;
+    let lastScrollTop = 0;
+    let fastScrolling = false;
+    let settleTimer = 0;
+
+    const makeSlot = () => {
+      const el = document.createElement("li");
+      el.className = "font-menu__item";
+      el.setAttribute("role", "option");
+      const name = document.createElement("span");
+      name.className = "font-menu__name";
+      const star = document.createElement("button");
+      star.type = "button";
+      star.className = "font-menu__star";
+      star.tabIndex = -1;
+      star.appendChild(starIcon.cloneNode(true));
+      el.append(name, star);
+      return { el, name, star, index: -1, family: null, selected: null, active: false, lastFav: false, starOn: null, fontFamily: "", fontWeight: "", fontStyle: "" };
     };
+
+    const ensureStoredPreview = (entry, face) => {
+      const ps = face.postScriptName;
+      if (storedAsked.has(ps)) return;
+      storedAsked.add(ps);
+      Fonts.ensure(ps).then(() => {
+        if (!menu.isConnected) return;
+        const loaded = Fonts.get(ps);
+        if (!loaded || !loaded.ready) return;
+        const cssFamily = `"${String(loaded.css).replace(/"/g, "")}", sans-serif`;
+        seenPreviewFonts.add(cssFamily);
+        rendered.forEach((slot) => {
+          if (slot.family === entry.family && slot.fontFamily !== cssFamily) {
+            slot.name.style.fontFamily = cssFamily;
+            slot.fontFamily = cssFamily;
+          }
+        });
+      });
+    };
+
+    const bindSlot = (slot, index) => {
+      const entry = found[index];
+      const family = entry.family;
+      if (slot.index !== index) {
+        slot.index = index;
+        slot.el._index = index;
+        slot.el.style.transform = `translateY(${index * rowHeight}px)`;
+      }
+      if (slot.family !== family) {
+        slot.family = family;
+        slot.el.dataset.family = family;
+        slot.el.title = family;
+        slot.name.textContent = family;
+      }
+      const selected = family === current;
+      if (slot.selected !== selected) {
+        slot.selected = selected;
+        slot.el.setAttribute("aria-selected", String(selected));
+      }
+      const isActive = index === active;
+      if (slot.active !== isActive) {
+        slot.active = isActive;
+        slot.el.classList.toggle("is-active", isActive);
+      }
+      const lastFav = index === lastFavoriteIndex;
+      if (slot.lastFav !== lastFav) {
+        slot.lastFav = lastFav;
+        slot.el.classList.toggle("is-last-favorite", lastFav);
+      }
+      const starOn = favoriteFonts.families.has(family);
+      if (slot.starOn !== starOn) {
+        slot.starOn = starOn;
+        showStar(slot.star, starOn);
+      }
+      // An installed font not used yet is reached by its name, without loading it. During a
+      // fast scroll jump, defer brand-new system font lookups until scrolling settles so the
+      // list doesn't stall on hundreds of fonts flown past.
+      const face = Fonts.get(entry.face.postScriptName) || entry.face;
+      const cssFamily = face.ready ? `"${String(face.css).replace(/"/g, "")}", sans-serif` : entry.familyCss;
+      const deferPreview = fastScrolling && !seenPreviewFonts.has(cssFamily);
+      const shownFamily = deferPreview ? "" : cssFamily;
+      if (!deferPreview) seenPreviewFonts.add(cssFamily);
+      if (slot.fontFamily !== shownFamily) {
+        slot.name.style.fontFamily = shownFamily;
+        slot.fontFamily = shownFamily;
+      }
+      if (slot.fontWeight !== entry.weight) {
+        slot.name.style.fontWeight = entry.weight;
+        slot.fontWeight = entry.weight;
+      }
+      if (slot.fontStyle !== entry.style) {
+        slot.name.style.fontStyle = entry.style;
+        slot.fontStyle = entry.style;
+      }
+    };
+
+    const loadVisibleStored = (visStart, visEnd) => {
+      if (fastScrolling) return;
+      for (let i = visStart; i < visEnd; i++) {
+        const entry = found[i];
+        const face = Fonts.get(entry.face.postScriptName) || entry.face;
+        // A kept file is read once its row shows, to write the family in itself
+        if (!face.ready && face.source === "file") ensureStoredPreview(entry, face);
+      }
+    };
+
+    const renderWindow = (refresh) => {
+      if (!found.length) {
+        if (rendered.size) {
+          rendered.forEach((slot) => {
+            slot.el.remove();
+            freePool.push(slot);
+          });
+          rendered.clear();
+        }
+        renderedStart = -1;
+        renderedEnd = -1;
+        renderedVisStart = -1;
+        renderedVisEnd = -1;
+        return;
+      }
+      const scrollTop = list.scrollTop;
+      const viewHeight = list.clientHeight || 420;
+      const visStart = Math.max(0, Math.floor(scrollTop / rowHeight));
+      const visEnd = Math.min(found.length, Math.ceil((scrollTop + viewHeight) / rowHeight));
+      const start = Math.max(0, visStart - OVERSCAN);
+      const end = Math.min(found.length, visEnd + OVERSCAN);
+
+      if (!refresh && start === renderedStart && end === renderedEnd) {
+        if (visStart !== renderedVisStart || visEnd !== renderedVisEnd) {
+          renderedVisStart = visStart;
+          renderedVisEnd = visEnd;
+          loadVisibleStored(visStart, visEnd);
+        }
+        return;
+      }
+
+      // Free slots that scrolled out of the window first so entering rows reuse them in place
+      const entering = [];
+      rendered.forEach((slot, idx) => {
+        if (idx < start || idx >= end) {
+          rendered.delete(idx);
+          freePool.push(slot);
+        }
+      });
+
+      const toAppend = [];
+      for (let i = start; i < end; i++) {
+        let slot = rendered.get(i);
+        if (slot) {
+          if (refresh) bindSlot(slot, i);
+          continue;
+        }
+        slot = freePool.pop() || makeSlot();
+        if (!slot.el.parentNode) toAppend.push(slot.el);
+        rendered.set(i, slot);
+        entering.push([slot, i]);
+      }
+      for (let i = 0; i < entering.length; i++) bindSlot(entering[i][0], entering[i][1]);
+
+      if (toAppend.length) {
+        const frag = document.createDocumentFragment();
+        for (let i = 0; i < toAppend.length; i++) frag.appendChild(toAppend[i]);
+        list.appendChild(frag);
+      }
+      // Detach any leftover slots when the filtered list is shorter than the previous window
+      for (let i = 0; i < freePool.length; i++) {
+        if (freePool[i].el.parentNode) freePool[i].el.remove();
+      }
+
+      renderedStart = start;
+      renderedEnd = end;
+      renderedVisStart = visStart;
+      renderedVisEnd = visEnd;
+      loadVisibleStored(visStart, visEnd);
+    };
+
+    const scheduleRender = () => {
+      if (renderFrame) return;
+      renderFrame = window.requestAnimationFrame(() => {
+        renderFrame = 0;
+        const nextTop = list.scrollTop;
+        const delta = Math.abs(nextTop - lastScrollTop);
+        lastScrollTop = nextTop;
+        if (delta > rowHeight * 6) {
+          fastScrolling = true;
+          if (settleTimer) clearTimeout(settleTimer);
+          settleTimer = window.setTimeout(() => {
+            settleTimer = 0;
+            fastScrolling = false;
+            renderWindow(true);
+          }, SETTLE_DELAY);
+        }
+        renderWindow(false);
+      });
+    };
+
+    const revealIndex = (index) => {
+      const viewHeight = list.clientHeight || 420;
+      const top = index * rowHeight;
+      const bottom = top + rowHeight;
+      if (top < list.scrollTop) list.scrollTop = top;
+      else if (bottom > list.scrollTop + viewHeight) list.scrollTop = bottom - viewHeight;
+      lastScrollTop = list.scrollTop;
+    };
+
+    const setActive = (index, reveal, tried) => {
+      const prev = rendered.get(active);
+      if (prev) {
+        prev.active = false;
+        prev.el.classList.remove("is-active");
+      }
+      if (!found[index]) {
+        active = -1;
+        return;
+      }
+      active = index;
+      if (reveal) {
+        revealIndex(active);
+        renderWindow(false);
+      }
+      const next = rendered.get(active);
+      if (next) {
+        next.active = true;
+        next.el.classList.add("is-active");
+      }
+      if (tried) tryFont(found[active].family, found[active].face);
+    };
+
     // `typed`: drawn again for what was typed in the search, whose first font shows on the texts
     const draw = (typed) => {
+      if (settleTimer) {
+        clearTimeout(settleTimer);
+        settleTimer = 0;
+      }
+      fastScrolling = false;
       const query = folded(search.value);
-      const startsWith = (family) => (folded(family).startsWith(query) ? 0 : 1);
-      const families = new Map();
-      Fonts.list().forEach((font) => {
-        if (!families.has(font.family)) families.set(font.family, []);
-        families.get(font.family).push(font);
-      });
-      const favorite = (family) => (favoriteFonts.families.has(family) ? 0 : 1);
-      const found = Array.from(families.keys()).filter((family) => (!favoriteFonts.only || favoriteFonts.families.has(family)) && (!query || folded(family).includes(query) || families.get(family).some((face) => folded(face.postScriptName).includes(query))));
-      // The favourites first; with a search, the names that start with it first of all
-      found.sort((a, b) => (query ? startsWith(a) - startsWith(b) : 0) || favorite(a) - favorite(b));
-      list.textContent = "";
-      rows = found.map((family, index) => {
-        const face = mainFace(families.get(family));
-        const row = document.createElement("li");
-        row.className = "font-menu__item";
-        row.setAttribute("role", "option");
-        row.setAttribute("aria-selected", String(family === current));
-        row.dataset.family = family;
-        row.title = family;
-        const name = document.createElement("span");
-        name.className = "font-menu__name";
-        name.textContent = family;
-        // An installed font not used yet is reached by its name, without loading it
-        name.style.fontFamily = `"${String(face.ready ? face.css : face.family).replace(/"/g, "")}", sans-serif`;
-        name.style.fontWeight = face.weight || 400;
-        name.style.fontStyle = face.italic ? "italic" : "normal";
-        // A kept file is read once its row shows, to write the family in itself
-        if (!face.ready && face.source === "file") {
-          stored.set(name, face);
-          keptFonts.observe(name);
+      const { families } = getFontCatalog();
+      const favs = favoriteFonts.families;
+      const onlyFavs = favoriteFonts.only;
+
+      // Single O(N) pass preserving alphabetical order within each priority bucket:
+      // the favourites first; with a search, the names that start with it first of all
+      const startFav = [];
+      const startOther = [];
+      const restFav = [];
+      const restOther = [];
+      for (let i = 0; i < families.length; i++) {
+        const entry = families[i];
+        const isFav = favs.has(entry.family);
+        if (onlyFavs && !isFav) continue;
+        if (!query) {
+          (isFav ? restFav : restOther).push(entry);
+          continue;
         }
-        const star = document.createElement("button");
-        star.type = "button";
-        star.className = "font-menu__star";
-        star.tabIndex = -1;
-        star.innerHTML = STAR;
-        showStar(star, favoriteFonts.families.has(family));
-        row.append(name, star);
-        // A line under the last favourite, when the other fonts follow
-        if (!query && !favoriteFonts.only && favorite(family) === 0 && found[index + 1] && favorite(found[index + 1]) === 1) row.classList.add("is-last-favorite");
-        return row;
-      });
-      list.append(...rows);
-      if (!rows.length) {
-        const empty = document.createElement("li");
-        empty.className = "font-menu__empty";
-        empty.textContent = favoriteFonts.only && !favoriteFonts.families.size
+        const famMatch = entry.foldedFamily.includes(query);
+        if (!famMatch) {
+          let psMatch = false;
+          for (let k = 0; k < entry.foldedPs.length; k++) {
+            if (entry.foldedPs[k].includes(query)) {
+              psMatch = true;
+              break;
+            }
+          }
+          if (!psMatch) continue;
+        }
+        if (famMatch && entry.foldedFamily.startsWith(query)) (isFav ? startFav : startOther).push(entry);
+        else (isFav ? restFav : restOther).push(entry);
+      }
+
+      found = query ? startFav.concat(startOther, restFav, restOther) : restFav.concat(restOther);
+      // A line under the last favourite, when the other fonts follow
+      lastFavoriteIndex = !query && !onlyFavs && restFav.length > 0 && restOther.length > 0 ? restFav.length - 1 : -1;
+
+      spacer.style.height = `${found.length * rowHeight}px`;
+      if (!found.length) {
+        empty.textContent = onlyFavs && !favs.size
           ? (Shell.touch ? T("No favourite fonts yet: tap the star beside a font to add it.") : T("No favourite fonts yet: click the star beside a font to add it."))
           : fill(notLoadedText(), { font: search.value.trim() });
-        list.appendChild(empty);
+        if (!empty.parentNode) list.appendChild(empty);
+      } else if (empty.parentNode) {
+        empty.remove();
       }
+
       active = -1;
-      setActive(Math.max(0, found.indexOf(current)), true, typed === true && Boolean(query));
-      if (typed === true && !(query && rows.length)) untryFont();
+      if (found.length) {
+        const currentIndex = found.findIndex((entry) => entry.family === current);
+        active = Math.max(0, currentIndex);
+        revealIndex(active);
+      }
+      renderWindow(true);
+      if (typed === true) {
+        if (query && found.length) tryFont(found[active].family, found[active].face);
+        else untryFont();
+      }
     };
+
+    const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(() => renderWindow(false)) : null;
 
     const close = (giveFocusBack) => {
       closeFontMenu = null;
+      if (renderFrame) {
+        window.cancelAnimationFrame(renderFrame);
+        renderFrame = 0;
+      }
+      if (settleTimer) {
+        clearTimeout(settleTimer);
+        settleTimer = 0;
+      }
+      if (resizeObserver) resizeObserver.disconnect();
       untryFont();
-      keptFonts.disconnect();
       menu.remove();
       anchor.setAttribute("aria-expanded", "false");
       document.removeEventListener("pointerdown", outside, true);
@@ -4552,6 +4879,7 @@
       renderCharacter();
     };
 
+    list.addEventListener("scroll", scheduleRender, { passive: true });
     search.addEventListener("input", () => draw(true));
     filter.addEventListener("mousedown", (event) => event.preventDefault());
     filter.addEventListener("click", () => {
@@ -4568,10 +4896,10 @@
       const steps = { ArrowDown: 1, ArrowUp: -1, PageDown: 8, PageUp: -8 }[event.key];
       if (steps) {
         event.preventDefault();
-        if (rows.length) setActive(Math.max(0, Math.min(rows.length - 1, active + steps)), true, true);
+        if (found.length) setActive(Math.max(0, Math.min(found.length - 1, active + steps)), true, true);
       } else if (event.key === "Enter") {
         event.preventDefault();
-        if (rows[active]) choose(rows[active].dataset.family);
+        if (found[active]) choose(found[active].family);
       } else if (event.key === "Escape") {
         event.preventDefault();
         close(true);
@@ -4580,7 +4908,7 @@
     list.addEventListener("pointermove", (event) => {
       const row = event.target.closest(".font-menu__item");
       // A finger on the list scrolls it: nothing to show until a font is tapped
-      if (row && rows[active] !== row) setActive(rows.indexOf(row), false, event.pointerType !== "touch");
+      if (row && row._index !== active) setActive(row._index, false, event.pointerType !== "touch");
     });
     // The search keeps the focus, and the star doesn't pick the font
     list.addEventListener("mousedown", (event) => {
@@ -4605,6 +4933,8 @@
       }
       keepFavoriteFonts();
       showStar(star, on);
+      const slot = rendered.get(row._index);
+      if (slot) slot.starOn = on;
     });
     // A phone has no fonts to offer a web page: its own files are the way
     if (Shell.touch) {
@@ -4651,6 +4981,7 @@
       window.addEventListener("blur", away);
       window.addEventListener("resize", away);
     }
+    if (resizeObserver) resizeObserver.observe(list);
     draw();
     if (!Shell.touch) search.focus();
   };
@@ -7250,7 +7581,7 @@
   // With nothing selected, the bar offers Detect Text only with a tool for cleaning the page:
   // whoever only letters doesn't see it. The marquees have it in their options bar instead, as
   // the Bubble Cleaner also does; and it's always in Select > Text.
-  const TEXT_BAR_TOOLS = new Set(["clean", "heal", "patch", "stamp", "brush", "eraser", "magicEraser", "lasso", "polygon", "wand", "quickSelect"]);
+  const TEXT_BAR_TOOLS = new Set(["clean", "heal", "patch", "stamp", "historyBrush", "brush", "eraser", "magicEraser", "lasso", "polygon", "wand", "quickSelect"]);
   const placeTextBar = (doc) => {
     const several = app.docs.length > 1;
     const picked = several ? pickedDocs() : [];
@@ -8558,7 +8889,7 @@
         bar.append(c.family, c.faces, scrubbed(T("Size"), c.size, c.sizeBox), labelled("aa", c.antiAlias), c.color, c.aligns, ...[recentGradientSwatches()].filter(Boolean), hiddenCharsButton());
       }
     }
-    if (tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "heal" || RETOUCH_BRUSHES.has(tool)) {
+    if (tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "historyBrush" || tool === "heal" || RETOUCH_BRUSHES.has(tool)) {
       const size = document.createElement("input");
       size.type = "range";
       size.min = 1;
@@ -8718,6 +9049,8 @@
       const preset = Object.assign({ color: window.TypeRLibrary.rgbOf(toRgb(app.fg)), sub: window.TypeRLibrary.rgbOf(toRgb(app.bg)) }, chosen);
       return painting ? { size, target: painting.target, gray: PS.grayOf(toRgb(app.fg)), preset } : { size, preset };
     }
+    // The History Brush paints back pixels, never on a mask (see pixelsOnly)
+    if (tool === "historyBrush") return { size, hardness, color: { red: 0, green: 0, blue: 0 }, history: true };
     if (painting && tool !== "stamp") return { size, hardness, target: painting.target, gray: PS.grayOf(toRgb(tool === "eraser" ? app.bg : app.fg)), erase: tool === "eraser" };
     if (tool === "stamp") return { size, hardness, color: { red: 0, green: 0, blue: 0 }, clone: { ox: stamp.offset[0], oy: stamp.offset[1], sample: stamp.sample } };
     return tool === "eraser" ? { size, hardness, erase: true } : { size, hardness, color: toRgb(app.fg) };
@@ -8735,7 +9068,7 @@
   // Cmd on a Mac, Ctrl elsewhere, lends the Move tool while it is held, as in Photoshop: a drag
   // moves the layer, a click on another one picks it. Not to the tools Ctrl already means
   // something to (the Magic Wand, the Bubble Cleaner, the SFX), nor while a polygon is drawn.
-  const LENDS_MOVE = new Set(["rectangle", "ellipse", "lasso", "polygon", "quickSelect", "brush", "eraser", "magicEraser", "stamp", "heal", "patch", "blur", "sharpen", "smudge", "gradient", "eyedropper", "text"]);
+  const LENDS_MOVE = new Set(["rectangle", "ellipse", "lasso", "polygon", "quickSelect", "brush", "eraser", "magicEraser", "stamp", "historyBrush", "heal", "patch", "blur", "sharpen", "smudge", "gradient", "eyedropper", "text"]);
   // Ctrl + click with the Type tool (Alt elsewhere than on a Mac, where Ctrl lends the Move
   // tool) makes a text in the other style than Settings > Style of new text says (see newTextLook)
   const swapLookHeld = (event) => (IS_MAC ? event.ctrlKey && !event.metaKey : event.altKey && !event.ctrlKey);
@@ -8833,7 +9166,7 @@
 
   // A right click with a brush, as in Photoshop: its size and hardness, beside the pointer, and
   // the brush drawn where the click was. Shift + right click keeps the usual menu.
-  const sizesBrush = (tool) => tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "heal" || RETOUCH_BRUSHES.has(tool);
+  const sizesBrush = (tool) => tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "historyBrush" || tool === "heal" || RETOUCH_BRUSHES.has(tool);
   let brushPicker = null;
   const closeBrushPicker = () => {
     if (!brushPicker) return;
@@ -9204,6 +9537,7 @@
 
   // A stroke starts once the finger moves: two fingers arriving to zoom leave no dot behind
   const startStroke = (current) => {
+    if (app.tool === "historyBrush" && pixelsOnly()) return false;
     const layer = RETOUCH_BRUSHES.has(app.tool) ? retouchTarget() : paintTarget();
     if (!layer) return false;
     const ok = ops.beginStroke(layer.id, strokeFields(app.tool, current.altAtStart));
@@ -9339,7 +9673,7 @@
     const doc = app.doc;
     const pan = (extra) => Object.assign(base, { kind: "pan", vx: doc.view.x, vy: doc.view.y }, extra);
     if (event.pointerType === "touch" && penSeen && DRAWN_TOOLS.has(tool)) return pan();
-    if (tool === "brush" || tool === "eraser" || RETOUCH_BRUSHES.has(tool)) return Object.assign(base, { kind: "pendingStroke" });
+    if (tool === "brush" || tool === "eraser" || tool === "historyBrush" || RETOUCH_BRUSHES.has(tool)) return Object.assign(base, { kind: "pendingStroke" });
     if (tool === "text") {
       const hit = textAt(point);
       return hit ? pan({ tapEdit: hit }) : null;
@@ -9446,7 +9780,7 @@
       beginZoom(base, event);
       return;
     }
-    if ((tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "heal" || RETOUCH_BRUSHES.has(tool)) && isBrushAdjust(event)) {
+    if (sizesBrush(tool) && isBrushAdjust(event)) {
       gesture = Object.assign(base, { kind: "brushAdjust", size: app.brush.size, hardness: app.brush.hardness, slop: 0 });
       ui.stage.setPointerCapture(event.pointerId);
       showSampling(event);
@@ -9709,7 +10043,7 @@
       ui.stage.setPointerCapture(event.pointerId);
       return;
     }
-    if (tool === "stamp" && pixelsOnly()) return;
+    if ((tool === "stamp" || tool === "historyBrush") && pixelsOnly()) return;
     if (tool === "stamp") {
       if (event.altKey && !event.ctrlKey && !event.metaKey) {
         setStampSource(point);
@@ -9723,7 +10057,7 @@
       stamp.pointer = point;
       hideStampPreview();
     }
-    if (tool === "brush" || tool === "eraser" || tool === "stamp" || RETOUCH_BRUSHES.has(tool)) {
+    if (tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "historyBrush" || RETOUCH_BRUSHES.has(tool)) {
       const layer = RETOUCH_BRUSHES.has(tool) ? retouchTarget() : paintTarget();
       if (!layer) return;
       const ok = ops.beginStroke(layer.id, strokeFields(tool, event.altKey));
@@ -9827,7 +10161,7 @@
     }
     // The Quick Selection Tool's brush has its own size (quick-select.js)
     const quickBrush = tool === "quickSelect" && window.TypeRQuickSelect;
-    if ((tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "heal" || RETOUCH_BRUSHES.has(tool) || quickBrush) && !(event.pointerType === "touch" && !gesture) && !(gesture && gesture.kind === "brushAdjust")) {
+    if ((sizesBrush(tool) || quickBrush) && !(event.pointerType === "touch" && !gesture) && !(gesture && gesture.kind === "brushAdjust")) {
       const rect = stageRectOf(event);
       showBrushRing(event.clientX - rect.left, event.clientY - rect.top, Math.max(1, ((quickBrush ? quickBrush.size() : app.brush.size) / 2) * view().zoom));
     }
@@ -13002,7 +13336,10 @@
     const row = event.target.closest("li");
     if (!row || row.parentNode !== ui.history) return;
     const index = Array.prototype.indexOf.call(ui.history.children, row);
-    if (index >= 0) ops.jump(index);
+    if (index < 0) return;
+    // The box at its left, as in Photoshop: the step the History Brush paints back
+    if (event.target.closest(".history__source")) ops.setHistorySource(index);
+    else ops.jump(index);
   });
   const renderHistory = () => {
     const doc = app.doc;
@@ -13016,7 +13353,8 @@
       return;
     }
     const list = doc.history;
-    const key = doc.id + ":" + doc.historyIndex + ":" + list.length + ":" + list[0].id + ":" + list[list.length - 1].id;
+    const source = ops.historySource();
+    const key = doc.id + ":" + doc.historyIndex + ":" + list.length + ":" + list[0].id + ":" + list[list.length - 1].id + ":" + source;
     if (key === historyKey) return;
     historyKey = key;
     const rows = ui.history.children;
@@ -13035,14 +13373,21 @@
       let row = rows[index];
       if (!row) {
         row = document.createElement("li");
+        const box = document.createElement("span");
+        box.className = "history__source";
+        box.title = T("Source for the History Brush (Y)");
+        box.innerHTML = ICON.historyBrush;
+        const name = document.createElement("span");
+        name.className = "history__name";
+        row.append(box, name);
         ui.history.appendChild(row);
       }
       if (historyIds[index] !== entry.id) {
-        row.textContent = T(entry.name);
+        row.lastChild.textContent = T(entry.name);
         historyIds[index] = entry.id;
       }
-      const cls = index === doc.historyIndex ? "is-on" : index > doc.historyIndex ? "is-after" : "";
-      if (row.className !== cls) row.className = cls;
+      const cls = (index === doc.historyIndex ? "is-on" : index > doc.historyIndex ? "is-after" : "") + (index === source ? " is-source" : "");
+      if (row.className !== cls.trim()) row.className = cls.trim();
     }
     const on = rows[doc.historyIndex];
     if (on) on.scrollIntoView({ block: "nearest" });
@@ -17163,7 +17508,8 @@
     const settings = batchSettings();
     const toFolder = canPickFolder();
     const state = { sourceFolder: null, sourceName: "", items: null, scanning: false, targetFolder: null, docsFolder: null };
-    if (!app.docs.length) settings.source = "folder";
+    const open = openForBatch();
+    if (!open.length) settings.source = "folder";
     const make = (tag, className, parent, text) => {
       const node = document.createElement(tag);
       if (className) node.className = className;
@@ -17217,9 +17563,9 @@
 
     // 1. The images
     const one = step("1", T("Images"));
-    const syncSource = segmented(one, [["open", fill(T("Open documents ({count})"), { count: app.docs.length })], ["folder", T("A folder")]], () => settings.source, (value) => { settings.source = value; });
+    const syncSource = segmented(one, [["open", fill(T("Open documents ({count})"), { count: open.length })], ["folder", T("A folder")]], () => settings.source, (value) => { settings.source = value; });
     const openButton = one.querySelector(".bsave__seg button");
-    openButton.disabled = !app.docs.length;
+    openButton.disabled = !open.length;
     const scan = async () => {
       if (!state.sourceFolder) return;
       state.scanning = true;
@@ -17276,9 +17622,8 @@
     // folder of the images, one click from choosing it
     const imagesPlace = () => {
       if (settings.source === "folder") return state.sourceFolder;
-      const docs = [app.doc, ...app.docs];
-      const doc = docs.find((one) => one && one.handle && one.handle.kind === "file");
-      return doc ? doc.handle : null;
+      const handles = [app.doc && app.doc.handle, ...open.map(handleForBatch)];
+      return handles.find((handle) => handle && handle.kind === "file") || null;
     };
     const target = toFolder ? folderRow(two, async () => {
       try {
@@ -17388,7 +17733,7 @@
     const sameFolder = () => toFolder && settings.target === "same" && canSame();
     const sameRoot = () => (settings.source === "folder" ? state.sourceFolder : state.docsFolder && state.docsFolder.folder);
     const ready = () => {
-      const images = settings.source === "open" ? app.docs.length > 0 : Boolean(state.items && state.items.length) && !state.scanning;
+      const images = settings.source === "open" ? open.length > 0 : Boolean(state.items && state.items.length) && !state.scanning;
       const place = !toFolder || (sameFolder() ? Boolean(sameRoot()) : Boolean(state.targetFolder));
       return images && place && (!preparesCLRD() || settings.formats.psd) && BATCH_FORMATS.some((format) => settings.formats[format.id]);
     };
@@ -17444,10 +17789,10 @@
       }
       const fromFolder = settings.source === "folder";
       const same = sameFolder();
-      const inFolder = (doc) => (same && state.docsFolder && state.docsFolder.paths.get(doc)) || [];
+      const inFolder = (item) => (same && state.docsFolder && state.docsFolder.paths.get(item)) || [];
       resolve({
         settings,
-        items: fromFolder ? state.items : app.docs.map((doc) => ({ doc, name: doc.name, path: inFolder(doc) })),
+        items: fromFolder ? state.items : open.map((item) => Object.assign({}, item, { path: inFolder(item) })),
         root: !toFolder ? null : same ? sameRoot() : state.targetFolder,
         // Next to open documents in subfolders: each one's PNG/, PSD/… is in its subfolder's place
         keepTree: fromFolder ? settings.subfolders && settings.keepTree : same,
@@ -17458,25 +17803,48 @@
     ui.modal.classList.add("modal--batch");
     okButton = ui.modal.querySelector(".modal__foot .btn--main");
     render();
-    if (toFolder) folderOfDocs().then((found) => {
+    if (toFolder) folderOfDocs(open).then((found) => {
       state.docsFolder = found;
       if (showing) render();
     });
   });
 
-  // The folder opened or dropped here that holds every open document, and where each one is in
+  // What Batch Save takes as the open documents: each one, and the pages of the chapter that no
+  // tab shows. A page left without a change is closed as the next one opens (goToPage), and is
+  // as much a page of the chapter as the others: all of it is saved, in its order, then the
+  // documents that aren't its pages. { doc, page, name }: `doc` null for a page no tab shows.
+  const openForBatch = () => {
+    const list = [];
+    const taken = new Set();
+    const keys = new Set();
+    if (chapter) {
+      chapter.pages.forEach((page) => {
+        const key = pageKey(page);
+        if (keys.has(key)) return;
+        keys.add(key);
+        const doc = app.docs.find((one) => one.path === key) || null;
+        if (doc) taken.add(doc);
+        list.push({ doc, page, name: doc ? doc.name : page.file.name });
+      });
+    }
+    app.docs.forEach((doc) => {
+      if (!taken.has(doc)) list.push({ doc, page: null, name: doc.name });
+    });
+    return list;
+  };
+  const handleForBatch = (item) => (item.doc ? item.doc.handle : item.page.handle) || null;
+  // The folder opened or dropped here that holds every one of them, and where each one is in
   // it, or null. A browser never says which folder a file is in: only one it was given can.
-  const folderOfDocs = async () => {
-    const docs = app.docs.slice();
-    if (!docs.length || docs.some((doc) => !doc.handle || doc.handle.kind !== "file")) return null;
+  const folderOfDocs = async (items) => {
+    if (!items.length || items.some((item) => !handleForBatch(item) || handleForBatch(item).kind !== "file")) return null;
     for (const folder of openedFolders) {
       const paths = new Map();
-      for (const doc of docs) {
-        const path = await folder.resolve(doc.handle).catch(() => null);
+      for (const item of items) {
+        const path = await folder.resolve(handleForBatch(item)).catch(() => null);
         if (!path) break;
-        paths.set(doc, path.slice(0, -1));
+        paths.set(item, path.slice(0, -1));
       }
-      if (paths.size === docs.length) return { folder, paths };
+      if (paths.size === items.length) return { folder, paths };
     }
     return null;
   };
@@ -17609,23 +17977,27 @@
     const actionErrors = [];
     const maskErrors = [];
     // Written aside: the pages stay free meanwhile. Each open page is saved as it is when its
-    // turn comes; one closed before then is left out.
+    // turn comes; one closed before then is left out, unless it is a page of the chapter, which
+    // is then read from its file as the pages no tab shows are.
     const task = background(T("Batch Save"));
     for (const [index, { item, outputs }] of plan.entries()) {
       task.say(fill(T("Saving {current}/{total}: {name}…"), { current: index + 1, total: plan.length, name: item.name }));
       await nextPaint();
-      if (item.doc && !app.docs.includes(item.doc)) continue;
-      let doc = item.doc;
+      const paged = item.page && chapter && chapter.pages.includes(item.page) ? item.page : null;
+      let doc = item.doc && app.docs.includes(item.doc) ? item.doc : (paged && app.docs.find((one) => one.path === pageKey(paged))) || null;
+      if (!doc && (item.doc || item.page) && !paged) continue;
+      // In a tab: saved as it is, and still open afterwards
+      const shown = Boolean(doc);
       let file = null;
       let prepared = null;
       try {
         if (!doc) {
-          file = item.file || (await item.handle.getFile());
+          file = paged ? await chapterFile(paged) : item.file || (await item.handle.getFile());
           doc = await ops.readDetached(file, item.name);
         }
         if (prepareCLRD) {
           prepared = ops.detachedFlattenedCopy(doc, "Base Image");
-          if (!item.doc) {
+          if (!shown) {
             ops.dropDetached(doc);
             doc = null;
           }
@@ -17645,7 +18017,7 @@
           task.say(fill(T("Saving {current}/{total}: {name}…"), { current: index + 1, total: plan.length, name: item.name }));
         } else if (action) {
           // An image of the folder becomes a page for as long as the action plays
-          if (!item.doc) PS.setActiveDoc(doc);
+          if (!shown) PS.setActiveDoc(doc);
           const outcome = await window.TypeRActions.playForBatch(action, doc);
           if (outcome.error) actionErrors.push(`${item.name}: ${outcome.error}`);
         }
@@ -17653,7 +18025,7 @@
         for (const output of outputs) {
           const { format } = output;
           if (format.id === "psd") {
-            const updateOpen = item.doc && !prepared;
+            const updateOpen = shown && !prepared;
             const savedId = updateOpen ? doc.history[doc.historyIndex].id : null;
             // A PSD from the folder goes as it is: nothing in it has changed
             const blob = file && !action && !prepared && /\.ps[db]$/i.test(item.name) ? file : new Blob([await window.TypeRPSD.write(exportDoc, output.name)], { type: "image/vnd.adobe.photoshop" });
@@ -17672,8 +18044,8 @@
         failed.push(item.name);
       } finally {
         if (prepared) ops.dropDetached(prepared);
-        if (doc && !item.doc && app.docs.includes(doc)) ops.closeDoc(doc);
-        else if (doc && !item.doc) ops.dropDetached(doc);
+        if (doc && !shown && app.docs.includes(doc)) ops.closeDoc(doc);
+        else if (doc && !shown) ops.dropDetached(doc);
       }
     }
     task.done();
@@ -23008,7 +23380,7 @@
 
   // 1 gives 10 %, 5 gives 50 %, 0 gives 100 %; two keys within a moment give their number,
   // 4 then 5 for 45 %, 0 then 0 for 0 %. The painting tools keep the keys, as in Photoshop.
-  const PAINTING_TOOLS = new Set(["brush", "eraser", "magicEraser", "stamp", "clean", "heal", "gradient", "blur", "sharpen", "smudge"]);
+  const PAINTING_TOOLS = new Set(["brush", "eraser", "magicEraser", "stamp", "historyBrush", "clean", "heal", "gradient", "blur", "sharpen", "smudge"]);
   let opacityKey = null;
   let opacityKeys = 0;
   // With Shift, Fill
@@ -23834,6 +24206,7 @@
       renderStatus();
       renderMenusState();
     } else if (type === "layer-locked") toast(T("This layer is locked."));
+    else if (type === "history-brush-size") toast(T("The page has changed size since that step: click the left box of a later one in the History panel."));
     else if (type === "storage-low") toast(IN_APP ? T("The app's storage is nearly full: save your documents, or close the ones you're done with.") : T("This browser's storage is nearly full: save your documents, or close the ones you're done with."), true);
     else if (type === "storage-full") toast(IN_APP ? T("The app's storage is full: your last changes couldn't be kept. Save your documents.") : T("The browser's storage is full: your last TypeR settings couldn't be kept."), true);
     else if (type === "documents-not-kept") toast(IN_APP ? T("The app's storage is full: your last changes couldn't be kept. Save your documents.") : T("Your open documents couldn't be kept in this browser (its storage may be full). Save them before reloading the page."), true);
@@ -24501,7 +24874,7 @@
   // unless the user would rather not, what is being done on it, where it is in the chapter.
   // Null: nothing shown. Moving around or zooming doesn't change what was being done.
   const TYPESETTING = new Set(["text", "sfx", "wand", "perspective"]);
-  const CLEANING = new Set(["brush", "eraser", "magicEraser", "stamp", "clean", "heal", "patch", "reshape", "blur", "sharpen", "smudge", "pen", "quickSelect"]);
+  const CLEANING = new Set(["brush", "eraser", "magicEraser", "stamp", "historyBrush", "clean", "heal", "patch", "reshape", "blur", "sharpen", "smudge", "pen", "quickSelect"]);
   let presenceWork = "";
   const presence = () => {
     if (settings.discord === "off") return null;

@@ -140,7 +140,8 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .font-field[aria-expanded="true"] { outline: 1px solid var(--blue); outline-offset: -1px; }
 .font-menu { position: fixed; z-index: 45; display: flex; flex-direction: column; background: var(--ui); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
 .font-menu__search { flex: none; height: 26px; margin: 6px; }
-.font-menu__list { flex: 1; min-height: 0; margin: 0; padding: 0 0 4px; overflow-y: auto; list-style: none; }
+.font-menu__list { position: relative; flex: 1; min-height: 0; margin: 0; padding: 0 0 4px; overflow-y: auto; list-style: none; }
+.font-menu__spacer { pointer-events: none; }
 .font-menu__head { flex: none; display: flex; align-items: center; gap: 4px; margin: 6px; }
 .font-menu__head .font-menu__search { flex: 1; min-width: 0; margin: 0; }
 .font-menu__filter, .font-menu__star { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 3px; background: none; color: var(--muted); cursor: pointer; }
@@ -148,7 +149,7 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .font-menu__filter:hover, .font-menu__star:hover { background: var(--ui-3); color: var(--text); }
 .font-menu__filter.is-on, .font-menu__star.is-on { color: #f5c542; }
 .font-menu__filter.is-on svg, .font-menu__star.is-on svg { fill: currentColor; }
-.font-menu__item { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 4px 0 10px; color: var(--text); content-visibility: auto; contain-intrinsic-size: auto 30px; }
+.font-menu__item { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 4px 0 10px; color: var(--text); contain: layout style; }
 .font-menu__name { flex: 1; min-width: 0; overflow: hidden; font-size: 16px; line-height: 30px; text-overflow: ellipsis; white-space: nowrap; }
 /* The star shows on the row pointed at, and always on a favourite */
 .font-menu__item .font-menu__star:not(.is-on) { visibility: hidden; }
@@ -465,7 +466,7 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .hud { position: absolute; z-index: 6; padding: 2px 6px; background: rgba(20, 19, 19, 0.92); border-radius: 2px; color: #fff; font-variant-numeric: tabular-nums; pointer-events: none; white-space: pre; }
 
 /* The contextual task bar: a text's main controls, just under it (Window > Contextual Task Bar) */
-.ctxbar { position: absolute; z-index: 7; display: flex; align-items: center; gap: 6px; padding: 4px 5px; background: var(--ui); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); white-space: nowrap; animation: ctxbar-in 0.12s ease-out; }
+.ctxbar { position: absolute; z-index: 7; cursor: default; display: flex; align-items: center; gap: 6px; padding: 4px 5px; background: var(--ui); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); white-space: nowrap; animation: ctxbar-in 0.12s ease-out; }
 .ctxbar[hidden] { display: none; }
 .ctxbar label { display: inline-flex; align-items: center; gap: 3px; }
 .ctxbar .font-field { width: 150px; }
@@ -563,7 +564,7 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 @media (prefers-reduced-motion: reduce) { .ctxbar { animation: none; } }
 
 /* no document yet */
-.start { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; background: var(--ui-darker); }
+.start { position: absolute; inset: 0; z-index: 4; cursor: default; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; background: var(--ui-darker); }
 .start h1 { margin: 0; font-size: 24px; font-weight: 600; line-height: 1.15; letter-spacing: -0.01em; color: var(--text); }
 .start__badge { display: inline-block; margin-left: 8px; padding: 1px 6px; border: 1px solid var(--ui-3); border-radius: 3px; color: var(--muted); font-size: 10px; font-weight: 600; letter-spacing: 0.06em; line-height: 1.4; text-transform: uppercase; vertical-align: middle; }
 .start p { max-width: 46ch; margin: 0; color: var(--muted); font-size: 13px; }
@@ -813,7 +814,13 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 
 /* history */
 .history { flex: 1; min-height: 40px; margin: 0; padding: 0; overflow-y: auto; list-style: none; background: var(--ui-dark); }
-.history li { height: 22px; line-height: 22px; padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; contain: layout style paint; }
+.history li { display: flex; align-items: center; height: 22px; line-height: 22px; padding: 0 10px 0 0; white-space: nowrap; cursor: default; contain: layout style paint; }
+.history__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The History Brush's source, as Photoshop marks it: a box at the left of each step, its brush on the one chosen */
+.history__source { flex: none; display: flex; align-items: center; justify-content: center; width: 22px; height: 100%; margin-right: 4px; border-right: 1px solid var(--ui-2); }
+.history__source svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; visibility: hidden; }
+.history li.is-source .history__source svg { visibility: visible; }
+.history li:not(.is-source) .history__source:hover svg { visibility: visible; opacity: 0.4; }
 .history li:hover { background: var(--ui-2); }
 .history li.is-on { background: var(--blue-dark); color: var(--on-blue); }
 .history li.is-after { color: var(--disabled); }

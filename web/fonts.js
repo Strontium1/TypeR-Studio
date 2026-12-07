@@ -14,6 +14,16 @@
 
   const fonts = new Map(); // PostScript name -> font
   const normalize = (value) => String(value || "").toLowerCase().replace(/[\s\-_.,]+/g, "");
+  // A PostScript name isn't spelled the same by everyone. Of a font whose file calls it
+  // "[UEE] HomeEducation-Regular", Photoshop makes "[UEE]-HomeEducation-Regular" (its spaces
+  // become hyphens, an opening parenthesis goes), and macOS, whose spelling the browser lists
+  // and looks fonts up by, "UEE-HomeEducation-Regular" (its brackets, parentheses, braces, angle
+  // brackets, slashes, percent signs and accented letters go too). `systemName`: a name as
+  // macOS spells it; `loose`: what is left of a name under any of these spellings.
+  const systemName = (ps) => String(ps || "").replace(/[\[\](){}<>\/%]|[^\x20-\x7e]/g, "").trim().replace(/ /g, "-");
+  const loose = (ps) => normalize(systemName(ps));
+  // A font's PostScript name as Photoshop spells it, from the one its file gives
+  const photoshopName = (ps) => String(ps || "").replace(/\(/g, "").trimEnd().replace(/ /g, "-");
   const missing = new Set();
   const localFailures = new Map(); // names to try again after refreshing the system fonts
   const pending = new Map();
@@ -65,8 +75,21 @@
     if (pending.has(ps)) return pending.get(ps);
     const stored = known && known.source === "file" ? known : storedFont(ps, fullName);
     if (stored) return loadStored(stored.postScriptName);
+    // Listed on the computer under another spelling of its name: that font is loaded, and
+    // sameFont finds it from then on
+    const listed = known ? null : firstNamed(indexOf().listed, ps, family, style);
+    if (listed && listed.postScriptName !== ps) {
+      const promise = ensure(listed.postScriptName).then((loaded) => {
+        if (loaded && sameFont(ps)) missing.delete(ps);
+        else missing.add(ps);
+        pending.delete(ps);
+        return loaded;
+      });
+      pending.set(ps, promise);
+      return promise;
+    }
     if (missing.has(ps)) return Promise.resolve(false);
-    const names = [...new Set([ps, fullName, known && known.name].filter(Boolean))];
+    const names = Array.from(new Set([ps, systemName(ps), fullName, known && known.name].filter(Boolean)));
     const css = cssNameOf(ps);
     const local = names.map((name) => `local(${quote(name)})`).join(", ");
     const load = async () => {
@@ -112,8 +135,10 @@
   let indexVersion = -1;
   const indexOf = () => {
     if (index && indexVersion === version) return index;
-    const ready = { ps: new Map(), name: new Map(), familyStyle: new Map(), family: new Map(), exact: new Map() };
-    const stored = { ps: new Map(), name: new Map(), familyStyle: new Map() };
+    const ready = { ps: new Map(), loose: new Map(), name: new Map(), familyStyle: new Map(), family: new Map(), exact: new Map() };
+    const stored = { ps: new Map(), loose: new Map(), name: new Map(), familyStyle: new Map() };
+    // The computer's fonts, listed and not loaded yet
+    const listed = { ps: new Map(), loose: new Map(), name: new Map(), familyStyle: new Map() };
     const order = new Map();
     const add = (map, key, font) => {
       if (key && !map.has(key)) map.set(key, font);
@@ -121,9 +146,10 @@
     let at = 0;
     for (const font of fonts.values()) {
       order.set(font, at++);
-      const into = font.ready ? ready : font.source === "file" ? stored : null;
+      const into = font.ready ? ready : font.source === "file" ? stored : font.source === "local" ? listed : null;
       if (!into) continue;
       add(into.ps, normalize(font.postScriptName), font);
+      add(into.loose, loose(font.postScriptName), font);
       add(into.name, normalize(font.name), font);
       add(into.familyStyle, normalize(`${font.family}${font.style}`), font);
       if (!font.ready) continue;
@@ -131,7 +157,7 @@
       const exact = `${font.family}\u0000${font.style}`;
       if (!ready.exact.has(exact)) ready.exact.set(exact, font);
     }
-    index = { ready, stored, order };
+    index = { ready, stored, listed, order };
     indexVersion = version;
     return index;
   };
@@ -149,6 +175,10 @@
       consider(maps.name.get(full));
       consider(maps.familyStyle.get(full));
     }
+    // Nothing by these names: the same PostScript name as another program spells it, then a
+    // font whose family and style make that name (a file can give two PostScript names, and
+    // Photoshop and the computer don't read the same one)
+    if (!best && wanted) best = maps.loose.get(loose(ps)) || maps.familyStyle.get(wanted) || null;
     return best;
   };
 
@@ -182,6 +212,32 @@
 
   // The same font under a slightly different spelling, as TypeR matches them
   const sameFont = (ps, family, style) => firstNamed(indexOf().ready, ps, family, style);
+
+  // The name a font goes by in a PSD: the one Photoshop knows it by, which isn't always the
+  // one it has here (see systemName). A font's file says it, read when the font is drawn
+  // (fileNames), and so does a PSD whose text is set in it (psdNamed). A font neither says
+  // anything of keeps the name it was asked by.
+  const fileNames = new Map(); // PostScript name here -> in Photoshop, where they differ
+  const psdNames = new Map(); // PostScript name here -> in the PSD it was read from
+  const fileNamed = (ps, names) => {
+    const named = names && photoshopName(names.ps);
+    // The file's other name (it can give two) isn't this font's name here: left alone
+    if (named && named !== ps && loose(named) === loose(ps)) fileNames.set(ps, named);
+  };
+  const psdNamed = (ps, name) => {
+    if (ps && name && ps !== name) psdNames.set(ps, name);
+  };
+  const psdNameOf = (ps) => {
+    const known = fonts.get(ps);
+    const font = known && known.ready ? known : sameFont(ps) || known;
+    const here = font ? font.postScriptName : ps;
+    return fileNames.get(here) || psdNames.get(here) || ps;
+  };
+  // The loaded font a name stands for, under any spelling
+  const match = (ps) => {
+    const known = fonts.get(ps);
+    return known && known.ready ? known : sameFont(ps) || null;
+  };
 
   // What to draw a text style with, right now. An unknown font starts loading and
   // the page is drawn again when it arrives. The answer for a font that isn't there is
@@ -275,13 +331,18 @@
     return entry.blob().then((blob) => blob.arrayBuffer()).then((buffer) => {
       const parts = splitCollection(buffer);
       if (parts.length === 1 && parts[0] === buffer) return buffer;
-      return parts.find((part) => {
+      const candidates = parts.flatMap((part) => {
         try {
-          return readNames(part).ps === ps;
+          const name = readNames(part).ps;
+          return name ? [{ part, name }] : [];
         } catch (error) {
-          return false;
+          return [];
         }
-      }) || null;
+      });
+      const exact = candidates.find(({ name }) => name === ps);
+      if (exact) return exact.part;
+      const matching = candidates.filter(({ name }) => loose(name) === loose(ps));
+      return matching.length === 1 ? matching[0].part : null;
     });
   };
   // The sum a font file keeps of each of its tables, and of itself
@@ -381,12 +442,37 @@
 
   const builtinsLoaded = () => Promise.all(BUILTIN.map((font) => document.fonts.load(`${font.italic ? "italic " : ""}${font.weight} 32px "${font.family}"`))).catch(() => []);
 
+  const compareNames = new Intl.Collator().compare;
   // Sorted once per change of the fonts: the menus ask for it often
   let listed = null;
   let listedVersion = -1;
   const list = () => {
     if (!listed || listedVersion !== version) {
-      listed = Array.from(fonts.values()).filter((font) => font.source !== "local" || font.listed !== false).sort((a, b) => a.family.localeCompare(b.family) || a.style.localeCompare(b.style));
+      // When a known font only finishes loading, its place in the list hasn't changed: refresh
+      // the references in place without sorting thousands of fonts again
+      let sameOrder = Boolean(listed);
+      if (sameOrder) {
+        let count = 0;
+        for (const font of fonts.values()) {
+          if (font.source === "local" && font.listed === false) continue;
+          count++;
+        }
+        if (count !== listed.length) sameOrder = false;
+        else {
+          for (let i = 0; i < listed.length; i++) {
+            const prev = listed[i];
+            const next = fonts.get(prev.postScriptName);
+            if (!next || (next.source === "local" && next.listed === false) || next.family !== prev.family || next.style !== prev.style) {
+              sameOrder = false;
+              break;
+            }
+            listed[i] = next;
+          }
+        }
+      }
+      if (!sameOrder) {
+        listed = Array.from(fonts.values()).filter((font) => font.source !== "local" || font.listed !== false).sort((a, b) => compareNames(a.family, b.family) || compareNames(a.style, b.style));
+      }
       listedVersion = version;
     }
     return listed;
@@ -543,13 +629,44 @@
     if (!bytes) return null;
     measures.set(ps, null);
     bytes.then((buffer) => {
-      const found = buffer && readMeasures(buffer);
+      if (!buffer) return;
+      if (!namesRead.has(ps)) {
+        namesRead.set(ps, Promise.resolve());
+        try {
+          fileNamed(ps, readNames(buffer));
+        } catch (error) {
+          // A file whose names can't be read: the font keeps its name
+        }
+      }
+      const found = readMeasures(buffer);
       if (!found) return;
       measures.set(ps, found);
       changed();
     }).catch(() => null);
     return null;
   };
+
+  // What the files of these fonts call them, read before a PSD is written (psdNameOf): an
+  // installed font's file is read once the computer's fonts are listed, a font file as it's
+  // loaded. A file that can't be read, or isn't after a few seconds, is done without.
+  const namesRead = new Map(); // PostScript name -> its file's names are read, or being read
+  const readFileNames = (ps) => {
+    if (namesRead.has(ps)) return namesRead.get(ps);
+    const bytes = bytesOf({ source: "local", postScriptName: ps });
+    if (!bytes) return Promise.resolve();
+    const reading = bytes.then((buffer) => {
+      if (buffer) fileNamed(ps, readNames(buffer));
+    }).catch(() => null);
+    namesRead.set(ps, reading);
+    return reading;
+  };
+  const psdNamesReady = (names) => Promise.race([
+    Promise.all(Array.from(new Set(names)).filter(Boolean).map((ps) => {
+      const font = match(ps);
+      return font ? readFileNames(font.postScriptName) : null;
+    })),
+    new Promise((done) => setTimeout(done, 4000)),
+  ]);
 
   /* ---------------------- fonts installed on the computer ---------------------- */
 
@@ -574,6 +691,10 @@
         }
         return;
       }
+      // Loaded before the list was read, under the name a PSD gave it: the same font, which
+      // the font list shows once, under its family
+      const loaded = sameFont(ps);
+      if (loaded && loaded.guessed && loaded.source === "local") put(loaded.postScriptName, Object.assign({}, loaded, { listed: false }));
       put(ps, { name: entry.fullName || ps, postScriptName: ps, family: entry.family || ps, style: entry.style || "Regular", source: "local", css: cssNameOf(ps), weight: 400, italic: false, ready: false });
       added++;
     });
@@ -680,6 +801,7 @@
       measures.set(ps, null);
     }
     put(ps, Object.assign({}, known, { name: names.full || ps, postScriptName: ps, family: names.family || ps, style: names.style || "Regular", source: "local", css, weight: 400, italic: false, ready: true, guessed: false, url: URL.createObjectURL(new Blob([buffer])) }));
+    fileNamed(ps, names);
     missing.delete(ps);
     return true;
   };
@@ -869,6 +991,7 @@
     }
     const font = { name: names.full || base, postScriptName: ps, family: names.family || base, style: names.style || "Regular", source: "file", css, weight: 400, italic: false, ready: true, size: buffer.byteLength, url: URL.createObjectURL(new Blob([buffer])) };
     put(ps, font);
+    fileNamed(ps, names);
     missing.delete(ps);
     localFailures.delete(ps);
     return font;
@@ -1015,6 +1138,10 @@
     ensure,
     ready,
     isMissing,
+    match,
+    psdNameOf,
+    psdNamesReady,
+    psdNamed,
     builtinsLoaded,
     canListInstalled,
     useInstalled,
