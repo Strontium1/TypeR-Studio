@@ -285,7 +285,7 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .status.is-under { position: relative; z-index: 1; }
 /* Two fingers zooming on a touch screen: the page alone, to see the text as it will be */
 .stage.is-pinching #over-screen { visibility: hidden; }
-.stage[data-tool="wand"], .stage[data-tool="magicEraser"], .stage[data-tool="clean"], .stage[data-tool="rectangle"], .stage[data-tool="ellipse"], .stage[data-tool="lasso"], .stage[data-tool="polygon"], .stage[data-tool="crop"] { cursor: crosshair; }
+.stage[data-tool="wand"], .stage[data-tool="magicEraser"], .stage[data-tool="clean"], .stage[data-tool="rectangle"], .stage[data-tool="ellipse"], .stage[data-tool="lasso"], .stage[data-tool="polygon"], .stage[data-tool="patch"], .stage[data-tool="crop"] { cursor: crosshair; }
 /* A selection tool that adds, takes away or intersects says so beside its cross, as Photoshop does */
 .stage[data-sel="add"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32' fill='none'%3E%3Cpath stroke='%23fff' stroke-width='3' stroke-linecap='square' d='M12.5 3v6.500m0 6v6.500M3 12.500h6.500m6 0h6.500M18 23.500h7M21.500 20v7'/%3E%3Cpath stroke='%23000' stroke-width='1' d='M12.5 3v6.500m0 6v6.500M3 12.500h6.500m6 0h6.500M18 23.500h7M21.500 20v7'/%3E%3C/svg%3E") 12 12, crosshair; }
 .stage[data-sel="subtract"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32' fill='none'%3E%3Cpath stroke='%23fff' stroke-width='3' stroke-linecap='square' d='M12.5 3v6.500m0 6v6.500M3 12.500h6.500m6 0h6.500M18 23.500h7'/%3E%3Cpath stroke='%23000' stroke-width='1' d='M12.5 3v6.500m0 6v6.500M3 12.500h6.500m6 0h6.500M18 23.500h7'/%3E%3C/svg%3E") 12 12, crosshair; }
@@ -333,6 +333,16 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .room__gap { fill: var(--blue-dark); font-size: 9px; font-variant-numeric: tabular-nums; stroke: rgb(255 255 255 / 0.85); stroke-width: 2.5px; stroke-linejoin: round; paint-order: stroke; }
 .room.is-even .room__line { stroke: #12a150; stroke-opacity: 0.8; }
 .room.is-even .room__gap { fill: #0b7a3b; }
+/* What Harmonize Text Sizes did to the texts of the page: a frame around each text changed, with
+   its size before and now; a red broken one and a "!" where a text is still close to its
+   bubble's edge; a grey dotted one and a "?" around a text it couldn't read */
+.harmonized { pointer-events: none; }
+.harmonized__frame { fill: rgb(var(--blue-rgb) / 0.06); stroke: var(--blue); stroke-width: 1.5px; }
+.harmonized__size { fill: var(--blue-dark); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; stroke: rgb(255 255 255 / 0.9); stroke-width: 3px; stroke-linejoin: round; paint-order: stroke; }
+.harmonized.is-tight .harmonized__frame { fill: rgb(208 0 0 / 0.06); stroke: #d00000; stroke-dasharray: 5 3; }
+.harmonized.is-tight .harmonized__size { fill: #b00000; }
+.harmonized.is-unread .harmonized__frame { fill: none; stroke: #777; stroke-dasharray: 1.5 3; }
+.harmonized.is-unread .harmonized__size { fill: #555; }
 .crop-shade { fill: rgba(0, 0, 0, 0.55); fill-rule: evenodd; }
 .crop-grid { fill: none; stroke: rgba(255, 255, 255, 0.45); stroke-width: 1px; shape-rendering: crispEdges; }
 .crop-frame { fill: none; stroke: #fff; stroke-width: 1px; shape-rendering: crispEdges; }
@@ -366,6 +376,17 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .brush-ring { fill: none; stroke: #fff; stroke-width: 1px; }
 .brush-ring--shade { stroke: rgb(0 0 0 / 0.75); }
 .stamp-preview { position: absolute; z-index: 5; border-radius: 50%; transform: translate(-50%, -50%); opacity: 0.85; pointer-events: none; }
+/* The Patch Tool's patch, shown where it goes while it is dragged and until it is done */
+.patch-preview { position: absolute; pointer-events: none; }
+.patch-direction { gap: 0; }
+.patch-direction .btn { border-radius: 0; }
+.patch-direction .btn:first-child { border-radius: 3px 0 0 3px; }
+.patch-direction .btn:last-child { border-radius: 0 3px 3px 0; }
+.patch-direction .btn.is-on { background: var(--blue-dark); color: var(--strong); }
+.patch-preview.is-pixelated { image-rendering: pixelated; }
+.patch-preview.is-working { animation: patch-working 0.8s ease-in-out infinite alternate; }
+@keyframes patch-working { from { opacity: 1; } to { opacity: 0.7; } }
+@media (prefers-reduced-motion: reduce) { .patch-preview.is-working { animation: none; } }
 .stamp-mark { fill: none; stroke: #fff; stroke-width: 1px; shape-rendering: crispEdges; }
 .stamp-mark--shade { stroke: rgb(0 0 0 / 0.75); stroke-width: 3px; stroke-linecap: square; }
 /* The Spot Healing Brush's strokes, dark until healed; the one healing glows */
@@ -1101,6 +1122,12 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .combo > .combo__open:focus-visible, .combo > .combo__open[aria-expanded="true"] { outline: 1px solid var(--blue); outline-offset: -1px; }
 .combo::after { content: ""; position: absolute; right: 5px; top: 50%; margin-top: -2px; border: 4px solid transparent; border-top-color: var(--muted); border-bottom-width: 0; pointer-events: none; }
 .character__row { display: flex; align-items: center; gap: 6px; }
+/* Size and Leading, with the chain that links them between the two */
+.character__sizes { gap: 2px; }
+.character__sizes > label { flex: 1; min-width: 0; }
+.character__sizes > .character__link { flex: none; width: 18px; margin: 0 3px; color: var(--muted); }
+.character__sizes > .character__link.is-on { color: var(--blue-text); }
+.character__sizes > .character__link svg { width: 13px; height: 13px; }
 .character__end { margin-left: auto; }
 .character__sub { padding-left: 22px; }
 .character__label { color: var(--muted); }
@@ -1138,7 +1165,11 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .scrub { cursor: ew-resize; touch-action: none; user-select: none; }
 
 /* notices */
-.busy { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.45); font-size: 14px; }
+.busy { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.45); font-size: 14px; animation: busy-in 0.12s ease-out 0.3s both; }
+/* It holds the clicks at once, but shows only for work that lasts: a short one (joining two
+   pages) doesn't flash the window dark. Opacity, so it still comes while a long task holds the
+   page. */
+@keyframes busy-in { from { opacity: 0; } to { opacity: 1; } }
 .refine-review, .refine-restore { position: fixed; right: 12px; bottom: 44px; z-index: 50; border: 1px solid var(--ui-4); box-shadow: 0 5px 22px #0008; }
 .refine-review { display: flex; flex-direction: column; width: min(420px, calc(100vw - 24px)); max-height: min(70dvh, calc(100dvh - 56px)); background: var(--ui-dark); border-radius: 8px; overflow: hidden; font-size: 13px; overflow-wrap: anywhere; }
 .refine-review__head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); cursor: move; touch-action: none; user-select: none; }
@@ -1226,6 +1257,8 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .ff-chip--done { color: #6fcf7f; }
 .ff-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px; background: var(--ui-dark); border: 1px solid var(--line); border-radius: 3px; font-size: 12px; }
 .ff-banner[hidden] { display: none; }
+.ff-reload { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+.ff-reload .ff-btn { flex: none; }
 .ff-search { display: grid; gap: 6px; margin: 6px 0 4px; }
 .modal__body .ff-search input { width: 100%; height: 26px; padding: 0 8px; background: var(--ui-dark); border: 1px solid var(--line); border-radius: 3px; color: var(--text); }
 .ff-search input:focus { outline: 1px solid var(--blue); outline-offset: -1px; }
@@ -1314,6 +1347,12 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .set__switch:checked::before { transform: translateX(14px); }
 .set__switch:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .set__row:has(.set__switch) { cursor: pointer; }
+/* Under a switch, what turning it off means */
+/* Yellow, and a sign before it so it doesn't hang on the colour alone; the text mixes with the
+   theme's own so it stays readable on a light one */
+.modal--settings .modal__body .set__warning { display: flex; gap: 8px; margin: -2px 0 12px; padding: 8px 10px; border-left: 3px solid #f5c542; border-radius: 4px; background: rgb(245 197 66 / 0.12); color: color-mix(in srgb, #f5c542 50%, var(--text)); }
+.set__warning::before { content: "⚠"; flex: none; color: #f5c542; }
+.set__warning[hidden] { display: none; }
 .modal--settings .modal__body .set__card--fields { gap: 10px; padding: 14px 16px; }
 .modal--settings .modal__body .set__card--fields label { grid-template-columns: 130px minmax(0, 1fr); gap: 12px; }
 .gensettings__heading { margin: 10px 0 0 !important; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }

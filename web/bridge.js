@@ -22,9 +22,9 @@
   const seed = window.parent.TypeRSeed;
   const ROOT = "/typer";
   const language = params.get("lang") || "en";
-  const LOCALES = { en: "en_US", fr: "fr_FR", es: "es_SP", it: "it_IT", de: "de_DE", pt: "pt_BR", ru: "ru_RU", tr: "tr_TR", uk: "uk_UA", vi: "vi_VN", ar: "ar_AE" };
-  // Languages the Photoshop plugin doesn't ship yet live in web/panel-locale/
-  const EXTRA_LOCALES = ["it_IT"];
+  const LOCALES = { en: "en_US", fr: "fr_FR", es: "es_SP", it: "it_IT", de: "de_DE", pt: "pt_BR", ru: "ru_RU", tr: "tr_TR", uk: "uk_UA", vi: "vi_VN", ar: "ar_AE", id: "id_ID", ja: "ja_JP", ko: "ko_KR", nl: "nl_NL", pl: "pl_PL", th: "th_TH", zh: "zh_CN" };
+  // Every language of the app is one of the plugin's (scripts/test-locales.js checks that none
+  // is missing a sentence)
   const appLocale = LOCALES[language] || "en_US";
   const gray = { antialiasLevel: 0, type: 1, color: { red: 58, green: 56, blue: 56, alpha: 255 } };
 
@@ -155,6 +155,8 @@
       const loaded = window.parent.TypeRFonts.get(font.postScriptName);
       return loaded && loaded.url ? new Uint8Array(await (await fetch(loaded.url)).arrayBuffer()) : null;
     }
+    // Installed while the desktop app was open: read from its file (fonts.js)
+    if (font.url) return new Uint8Array(await (await fetch(font.url)).arrayBuffer());
     if (font.source !== "local" || !window.parent.queryLocalFonts) return null;
     const [local] = await window.parent.queryLocalFonts({ postscriptNames: [font.postScriptName] });
     return local ? new Uint8Array(await (await local.blob()).arrayBuffer()) : null;
@@ -911,7 +913,7 @@
 
   Promise.all([
     load("locale/messages.properties"),
-    appLocale === "en_US" ? "" : load(EXTRA_LOCALES.includes(appLocale) ? `../panel-locale/${appLocale}/messages.properties` : `locale/${appLocale}/messages.properties`),
+    appLocale === "en_US" ? "" : load(`locale/${appLocale}/messages.properties`),
     loadWebText(),
   ]).then(([fullBase, fullLocal, webText]) => {
     const base = withoutHiddenTitles(fullBase);

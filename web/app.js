@@ -106,6 +106,8 @@
     stamp: SVG('<path d="M14 13V8.5C14 7 15 7 15 5a3 3 0 0 0-6 0c0 2 1 2 1 3.5V13"/> <path d="M20 15.5a2.5 2.5 0 0 0-2.5-2.5h-11A2.5 2.5 0 0 0 4 15.5V17a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1z"/> <path d="M5 22h14"/>'),
     // Lucide's bandage, turned as Photoshop's
     heal: SVG('<g transform="rotate(-45 12 12) translate(1.2 1.2) scale(0.9)"><path d="M10 10.01h.01"/><path d="M10 14.01h.01"/><path d="M14 10.01h.01"/><path d="M14 14.01h.01"/><path d="M18 6v12"/><path d="M6 6v12"/><rect x="2" y="6" width="20" height="12" rx="2"/></g>'),
+    // A patch sewn on: a piece taken from the dashed outline, stitched where it lands
+    patch: SVG('<path d="M3 9V5a2 2 0 0 1 2-2h4" stroke-dasharray="2 2.5"/><path d="M13 3h2" stroke-dasharray="2 2.5"/><path d="M3 13v2" stroke-dasharray="2 2.5"/><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M11 11h7v7h-7z" stroke-dasharray="1.5 1.5" stroke-width="1.5"/>'),
     // Photoshop's three: Lucide's droplet, a narrow cone on its grid, and its pointer, turned
     blur: SVG('<path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 10.1 5 12 5 15a7 7 0 0 0 7 7z"/>'),
     sharpen: SVG('<path d="M11.1 3.6a1 1 0 0 1 1.8 0l5.6 16a1 1 0 0 1-.9 1.4H6.4a1 1 0 0 1-.9-1.4z"/>'),
@@ -132,6 +134,8 @@
     copy: SVG('<rect x="8" y="8" width="12" height="12"/><path d="M4 16V4h12"/>'),
     lock: SVG('<rect x="5" y="11" width="14" height="9"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
     textSize: SVG('<path d="M3 7V5h10v2M8 5v14M6 19h4M14 12v-1.500h7V12M17.500 10.500V19M16 19h3"/>'),
+    // Harmonize Text Sizes: lines of text sitting in their bubble
+    harmonize: SVG('<path d="M12 3c5 0 9 3.300 9 7.400s-4 7.400-9 7.400c-.900 0-1.700-.100-2.500-.300L5 21l1.100-4.400C4.200 15.200 3 12.900 3 10.400 3 6.300 7 3 12 3z"/><path d="M8.500 8.700h7M7.500 12h9"/>'),
     alignLeft: SVG('<path d="M4 6h16M4 10h10M4 14h16M4 18h10"/>'),
     alignCenter: SVG('<path d="M4 6h16M7 10h10M4 14h16M7 18h10"/>'),
     alignRight: SVG('<path d="M4 6h16M10 10h10M4 14h16M10 18h10"/>'),
@@ -160,6 +164,8 @@
     alignMiddle: SVG('<rect x="4" y="4" width="16" height="16"/><path d="M8 10h8M8 14h8"/>'),
     warp: SVG('<path d="M7.500 5h9L21 19H3Z"/><path d="M12 5v14M5.200 12h13.600"/>'),
     warpText: SVG('<path d="M7 4h10M12 4v9"/><path d="M3 20c3.500-5 14.500-5 18 0"/>'),
+    // Two letters a dashed line apart: a text cut in two
+    splitText: SVG('<path d="M2 2.500h10M7 2.500v6"/><path d="M2 12h20" stroke-dasharray="3 3"/><path d="M12 15.500h10M17 15.500v6"/>'),
     pilcrow: SVG('<path d="M13 4v16"/> <path d="M17 4v16"/> <path d="M19 4H9.500a4.500 4.500 0 0 0 0 9H13"/>'),
     pencil: SVG('<path d="m4 20 1-4L16 5a2.100 2.100 0 0 1 3 3L8 19ZM14.500 6.500l3 3"/>'),
     lines: SVG('<path d="M4 6h16M4 12h11a3 3 0 0 1 0 6H9M12 15l-3 3 3 3"/>'),
@@ -907,6 +913,44 @@
     c.drawImage(docCanvas, left, top, width, height, 0, 0, width, height);
     return { canvas: onScreen, left, top, width, height };
   };
+  // The page shown below 75% (in the screen's pixels) comes from a copy of it made smaller in
+  // halves (see PS.halve: the screentones do not beat into a moiré): each copy half the one
+  // before, kept while the page stays as it is, and drawn again only where it changed. `dirty`
+  // is what changed since, in the page's pixels: true for all of it.
+  const pageHalves = [];
+  const pageChanged = (rect) => pageHalves.forEach((half) => {
+    if (half.dirty === true || !rect) half.dirty = true;
+    else if (!half.dirty) half.dirty = { ...rect };
+    else half.dirty = { left: Math.min(half.dirty.left, rect.left), top: Math.min(half.dirty.top, rect.top), right: Math.max(half.dirty.right, rect.right), bottom: Math.max(half.dirty.bottom, rect.bottom) };
+  });
+  // What to draw the page from at `scale` screen pixels to one of the page's: the copy that
+  // leaves between ¾ and 4/3 to the last drawing. Drawn smaller than ¾ by the browser, which
+  // reads four pixels for each, a screentone still beats; drawn from the copy below, a little
+  // larger than it is, it reads as a grey, the letters a touch softer.
+  const SMALL = 3 / 4;
+  const pageAt = (scale) => {
+    let from = docCanvas;
+    for (let k = 1; scale * 2 ** k <= 1 / SMALL && from.width > 1 && from.height > 1; k++) {
+      const w = Math.ceil(from.width / 2);
+      const h = Math.ceil(from.height / 2);
+      if (!pageHalves[k - 1]) pageHalves[k - 1] = { canvas: document.createElement("canvas"), dirty: true };
+      const half = pageHalves[k - 1];
+      if (half.canvas.width !== w || half.canvas.height !== h) {
+        half.canvas.width = w;
+        half.canvas.height = h;
+        half.dirty = true;
+      }
+      const d = half.dirty;
+      if (d === true) PS.halve(from, half.canvas);
+      else if (d) {
+        const f = 2 ** k;
+        PS.halve(from, half.canvas, Math.max(0, Math.floor(d.left / f)), Math.max(0, Math.floor(d.top / f)), Math.min(w, Math.ceil(d.right / f)), Math.min(h, Math.ceil(d.bottom / f)));
+      }
+      half.dirty = null;
+      from = half.canvas;
+    }
+    return from;
+  };
   // Where the columns leave room below their panels, the page shows through: the canvas and the
   // marks over it reach there, past the stage's edges. Fitting and centring keep to the stage.
   let under = { l: 0, t: 0, r: 0, b: 0 };
@@ -1014,9 +1058,11 @@
     ctx.imageSmoothingEnabled = v.zoom < 2;
     // While something moves, speed: the sharp picture comes when it stops
     ctx.imageSmoothingQuality = quality;
-    const part = PS.offCard(docCanvas) ? partOnScreen(doc, x, y, v.zoom) : null;
+    const small = v.zoom * ratio * 2 <= 1 / SMALL ? pageAt(v.zoom * ratio) : null;
+    const part = !small && PS.offCard(docCanvas) ? partOnScreen(doc, x, y, v.zoom) : null;
     if (!part) onScreen = null;
-    if (!part) ctx.drawImage(docCanvas, x, y, dw, dh);
+    if (small) ctx.drawImage(small, x, y, dw, dh);
+    else if (!part) ctx.drawImage(docCanvas, x, y, dw, dh);
     else if (part.width && part.height) ctx.drawImage(part.canvas, 0, 0, part.width, part.height, x + part.left * v.zoom, y + part.top * v.zoom, part.width * v.zoom, part.height * v.zoom);
     // In Flow, open on the side of the page it faces, two by two
     if (flowing) Flow.frameFront(ctx, x, y, dw, dh);
@@ -1054,8 +1100,13 @@
         docCanvas.height = doc.height;
         composeAll = true;
       }
-      if (composeAll || composedDoc !== doc || !composeRect) PS.paintDoc(doc, docCanvas.getContext("2d"), { screen: true });
-      else if (composeRect.right > composeRect.left && composeRect.bottom > composeRect.top) PS.paintDoc(doc, docCanvas.getContext("2d"), { rect: composeRect, screen: true });
+      if (composeAll || composedDoc !== doc || !composeRect) {
+        PS.paintDoc(doc, docCanvas.getContext("2d"), { screen: true });
+        pageChanged(null);
+      } else if (composeRect.right > composeRect.left && composeRect.bottom > composeRect.top) {
+        PS.paintDoc(doc, docCanvas.getContext("2d"), { rect: composeRect, screen: true });
+        pageChanged(composeRect);
+      }
       composedDoc = doc;
       pageStamp++;
     }
@@ -1067,6 +1118,7 @@
       composedDoc = null;
       docCanvas.width = 1;
       docCanvas.height = 1;
+      pageHalves.splice(0).forEach((half) => (half.canvas.width = half.canvas.height = 0));
     }
     blit();
     placeScrollbars();
@@ -1664,8 +1716,10 @@
     if (turning && !(gesture && gesture.kind === "transform" && gesture.mode === "move" && gesture.moved)) drawTransform(turning);
     drawSmartLines();
     drawRoom();
+    drawHarmonized();
     drawStampMark();
     if (window.TypeRRetouch) window.TypeRRetouch.drawOverlay(ui.handles, gesture);
+    if (window.TypeRPatchTool) window.TypeRPatchTool.drawOverlay();
     if (turning) return;
     const surface = warpedLayer();
     if (surface) {
@@ -1936,17 +1990,39 @@
     svgEl("path", { class: "smart-line", d }, ui.handles);
   };
 
-  // While a text is dragged, the room it has in its bubble: from the middle of each of its sides,
-  // a thin line to the bubble's wall, and how long it is. Two facing sides as far as each other
-  // (a pixel apart at most): the text is centred between them, and they say so in green. Towards
-  // the other half of a double bubble, nothing: that wall isn't this text's. Faint, so the page
-  // stays what is looked at; View > Show Bubble Distances turns them off.
+  // While a text is dragged, or moved with the arrows, the room it has in its bubble: from the
+  // middle of each of its sides, a thin line to the bubble's wall, and how long it is. Two facing
+  // sides as far as each other (a pixel apart at most): the text is centred between them, and
+  // they say so in green. Towards the other half of a double bubble, nothing: that wall isn't
+  // this text's. Faint, so the page stays what is looked at; View > Show Bubble Distances turns
+  // them off.
   const FACING = [["top", "bottom"], ["left", "right"]];
-  const drawRoom = () => {
+  // The text the arrows last moved, while they keep it moving and a moment after
+  const ROOM_AFTER_NUDGE = 1200;
+  let nudged = null;
+  const roomAfterNudge = (doc) => {
+    if (nudged) window.clearTimeout(nudged.timer);
+    nudged = null;
+    const ids = doc.state.activeIds;
+    if (!settings.bubbleRoom || !ids || ids.length !== 1) return;
+    const timer = window.setTimeout(() => {
+      nudged = null;
+      schedule(false);
+    }, ROOM_AFTER_NUDGE);
+    nudged = { doc, id: ids[0], timer };
+  };
+  const roomFor = () => {
     const doc = app.doc;
     const live = doc && doc.live;
-    if (!settings.bubbleRoom || !live || live.ids.size !== 1 || !gesture || gesture.kind !== "move" || !gesture.moved) return;
-    const rooms = ops.roomAround(Array.from(live.ids)[0], Math.round(live.dx), Math.round(live.dy));
+    if (live) return live.ids.size === 1 && gesture && gesture.kind === "move" && gesture.moved ? { id: Array.from(live.ids)[0], dx: live.dx, dy: live.dy } : null;
+    if (gesture || !nudged || nudged.doc !== doc) return null;
+    const ids = doc.state.activeIds;
+    return ids && ids.length === 1 && ids[0] === nudged.id ? { id: nudged.id, dx: 0, dy: 0 } : null;
+  };
+  const drawRoom = () => {
+    const moving = settings.bubbleRoom && roomFor();
+    if (!moving) return;
+    const rooms = ops.roomAround(moving.id, Math.round(moving.dx), Math.round(moving.dy));
     if (!rooms.length) return;
     const gaps = new Map(rooms.map((room) => [room.side, room.gap]));
     const even = new Set();
@@ -3056,6 +3132,9 @@
     ["clean", "Bubble Cleaner", "J"],
     // Shift+J, as in Photoshop
     ["heal", "Spot Healing Brush", "Shift+J"],
+    // Photoshop's Shift+J goes round its healing tools: here Shift+J pressed once more on the
+    // Spot Healing Brush is the Patch Tool (keyedTool), unless it is given a key of its own
+    ["patch", "Patch Tool", ""],
     // The Bubble Reshaper (reshape.js, reshape-tool.js): still experimental, and said so in its
     // name and its hint. U, Photoshop's shapes, since Shift+J is the Spot Healing Brush's.
     ["reshape", "Bubble Reshaper (experimental)", "U"],
@@ -3102,6 +3181,7 @@
     magicEraser: "Click: the area of that colour on the active pixel layer goes transparent, as the Magic Wand would select it. A Background becomes a normal layer.",
     stamp: "Alt + click: where to clone from. Then paint. [ and ] change the size. Alt + right-drag: size / hardness.",
     heal: "Paint over a spot, a letter or a line: it is filled with what surrounds it. Shift + click: a straight line from the last stroke. [ ]: size. With no pixel layer active, it heals on TypeR Clean.",
+    patch: "Draw around an area, then drag it. Source: it is replaced with where you drop it, in the tones around it. Destination: it is laid where you drop it. Shift: 45° steps. Esc: cancel. Shift before: add, Alt before: subtract. With no pixel layer active, it patches on TypeR Clean.",
     blur: "Paint to soften what is under the brush: each pass blurs a little more. Alt: Sharpen. Shift + click: a straight line. [ ]: size. With no pixel layer active, it works on TypeR Clean.",
     sharpen: "Paint to sharpen what is under the brush, without halos: each pass a little more. Alt: Blur. Shift + click: a straight line. [ ]: size. With no pixel layer active, it works on TypeR Clean.",
     smudge: "Drag to pull the colour under the brush along: the higher the Strength, the further it goes. Alt: Finger Painting. Shift + click: a straight line. [ ]: size. With no pixel layer active, it works on TypeR Clean.",
@@ -3222,7 +3302,7 @@
   // Each place shows one tool of its group, the last one used. A drag moves a place, or one
   // tool out of its group's list; dropped on another place, it joins that group.
   const STORE_TOOLBAR = "typer.web.toolbar";
-  const TOOL_GROUPS = [["rectangle", "ellipse"], ["lasso", "polygon"], ["wand", "quickSelect"], ["clean", "heal", "reshape"], ["eraser", "magicEraser"], ["blur", "sharpen", "smudge"]];
+  const TOOL_GROUPS = [["rectangle", "ellipse"], ["lasso", "polygon"], ["wand", "quickSelect"], ["clean", "heal", "patch", "reshape"], ["eraser", "magicEraser"], ["blur", "sharpen", "smudge"]];
   const toolEntry = (id) => TOOLS.find((entry) => entry && entry[0] === id);
   // Tools that share a key, as in Photoshop: the first has the key, the second Shift + it. While
   // they keep these keys, Shift + the key goes from one to the other at each press; the plain key
@@ -3234,7 +3314,8 @@
     { tools: ["rectangle", "ellipse"], key: "M", last: true },
     { tools: ["lasso", "polygon"], key: "L", last: true },
     { tools: ["eraser", "magicEraser"], key: "E" },
-    { tools: ["clean", "heal"], key: "J" },
+    // Shift+J goes round three: the Bubble Cleaner, the Spot Healing Brush, the Patch Tool
+    { tools: ["clean", "heal"], key: "J", then: "patch" },
   ];
   // The one used last is the one their group shows in the toolbar, which remembers it. Set
   // apart in the toolbar (an imported one, the tablet's), the one picked last since the start.
@@ -3258,7 +3339,10 @@
     const [first, second] = pair.tools;
     const last = pairLast(pair);
     if (id === first) return last;
-    const from = pair.tools.includes(app.tool) ? app.tool : last;
+    // A third tool with no key of its own comes after the second
+    const then = pair.then && !toolEntry(pair.then)[2] ? pair.then : null;
+    const from = pair.tools.includes(app.tool) || (then && app.tool === then) ? app.tool : last;
+    if (then && from === second) return then;
     return from === first ? second : first;
   };
   // The key a toolbar's tool shows: the pair's own on both, as Photoshop does, when that key
@@ -3267,7 +3351,8 @@
     const pair = pairOf(id);
     if (pair && pair.last) return pair.key;
     // The Quick Selection Tool's is the Magic Wand's, pressed again
-    return toolEntry(id)[2] || (id === "quickSelect" ? toolEntry("wand")[2] : "");
+    // The Patch Tool's, the Spot Healing Brush's, pressed again
+    return toolEntry(id)[2] || (id === "quickSelect" ? toolEntry("wand")[2] : id === "patch" ? toolEntry("heal")[2] : "");
   };
   const defaultSlots = () => {
     const slots = [];
@@ -4240,7 +4325,20 @@
     const run = range && ranges.find((item) => range[0] >= item.from && range[0] < item.to);
     return (run || ranges[0]).textStyle;
   };
+  // Leading linked to the size (the chain between Size and Leading): a leading set by hand
+  // grows or shrinks with the letters, in the same proportion, as Auto does
+  const withLinkedLeading = (patch) => {
+    if (!patch || !app.textDefaults.leadingFollowsSize) return patch;
+    return (style) => {
+      const change = typeof patch === "function" ? patch(style) : patch;
+      const was = style.impliedFontSize || style.size;
+      if (!change || !(change.size > 0) || !(was > 0) || change.leading !== undefined || change.autoLeading !== undefined) return change;
+      if (!(style.autoLeading === false && style.leading > 0)) return change;
+      return Object.assign({}, change, { leading: Math.max(0.1, Math.min(5000, style.leading * (change.size / was))) });
+    };
+  };
   const applyTextPatch = (patch, paragraph, coalesce) => {
+    patch = withLinkedLeading(patch);
     const range = patch ? editRange() : null;
     if (range) {
       ops.setTextStyle([editing.id], patch, paragraph, coalesce, range);
@@ -4563,7 +4661,15 @@
   // How far a notch of a mouse's wheel scrolls or zooms, against the usual: some mice turn in
   // many small notches, and the page then runs away
   const WHEEL_SPEEDS = { verySlow: 0.25, slow: 0.5, normal: 1, fast: 2 };
-  const settings = { wheel: "pan", zoomSpeed: "normal", wheelSpeed: "normal", smartGuides: true, snapText: false, transformControls: true, bubbleRoom: true, spellcheck: true, taskBar: true, taskBarPlace: null, hiddenChars: false, discord: "page", sizeStep: 2, workspace: "solo", flowDirection: "rtl", flowGap: 80, flowGapDown: 0, flowPerRow: 0, flowPairs: false, flowPairsShift: 0 };
+  const settings = { wheel: "pan", zoomSpeed: "normal", wheelSpeed: "normal", smartGuides: true, snapText: false, transformControls: true, bubbleRoom: true, spellcheck: true, taskBar: true, taskBarPlace: null, hiddenChars: false, discord: "page", sizeStep: 2, workspace: "solo", flowDirection: "rtl", flowGap: 80, flowGapDown: 0, flowPerRow: 0, flowPairs: false, flowPairsShift: 0, harmonizeRoom: 0, newTextStyle: "layer" };
+  // What a text made with the Type tool looks like (see newTextLook): the selected text's style,
+  // the style selected in TypeR, or the Type tool's own settings
+  const NEW_TEXT_STYLES = ["layer", "typer", "tool"];
+  const NEW_TEXT_STYLE_HINTS = {
+    layer: "A text made with the Type tool takes the font, size, colour and alignment of the selected text, as in Photoshop. {key} + click takes the style selected in TypeR instead.",
+    typer: "A text made with the Type tool takes the style selected in TypeR, its stroke too. {key} + click takes the selected text's style instead.",
+    tool: "A text made with the Type tool takes the font, size and colour set in its options bar. {key} + click takes the style selected in TypeR instead.",
+  };
   // Flow's ways of laying the pages out, and the space between two pages, in the pages' pixels:
   // one for the pages side by side, one for the pages one under the other, which a manhwa's
   // strips are read without (flowGapDown)
@@ -4584,6 +4690,7 @@
     if (saved.autoKern === "manual" || saved.autoKern === "opticalKern") app.textDefaults.autoKern = saved.autoKern;
     if (saved.textOnTop === true) app.textDefaults.textOnTop = true;
     if (saved.boxFollowsSize === true) app.textDefaults.boxFollowsSize = true;
+    if (saved.leadingFollowsSize === true) app.textDefaults.leadingFollowsSize = true;
     if (saved.typeUnit === "pixels") app.textDefaults.typeUnit = "pixels";
     if (saved.smartGuides === false) settings.smartGuides = false;
     if (saved.snapText === true) settings.snapText = true;
@@ -4609,6 +4716,9 @@
     if (Number.isInteger(saved.flowPerRow) && saved.flowPerRow > 0 && saved.flowPerRow <= 500) settings.flowPerRow = saved.flowPerRow;
     if (saved.flowPairs === true) settings.flowPairs = true;
     if (saved.flowPairsShift === 1) settings.flowPairsShift = 1;
+    // How much room Harmonize Text Sizes leaves around the texts: -2 (the fullest bubbles) to 2
+    if ([-2, -1, 1, 2].includes(saved.harmonizeRoom)) settings.harmonizeRoom = saved.harmonizeRoom;
+    if (NEW_TEXT_STYLES.includes(saved.newTextStyle)) settings.newTextStyle = saved.newTextStyle;
   } catch (error) {
     console.warn("TypeR web: could not read the settings", error);
   }
@@ -4616,7 +4726,7 @@
     const d = app.textDefaults;
     try {
       // A language nobody chose keeps following the interface
-      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
+      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, harmonizeRoom: settings.harmonizeRoom || undefined, newTextStyle: settings.newTextStyle === "layer" ? undefined : settings.newTextStyle, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, leadingFollowsSize: d.leadingFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
     } catch (error) {
       console.warn("TypeR web: could not keep the settings", error);
     }
@@ -4904,7 +5014,10 @@
     if (!Flow) return false;
     if (flowOn() && composedDoc && composedDoc !== doc) {
       const drawn = docCanvas.width === composedDoc.width && docCanvas.height === composedDoc.height;
-      if (drawn && needCompose && app.docs.includes(composedDoc)) PS.paintDoc(composedDoc, docCanvas.getContext("2d"), {});
+      if (drawn && needCompose && app.docs.includes(composedDoc)) {
+        PS.paintDoc(composedDoc, docCanvas.getContext("2d"), {});
+        pageChanged(null);
+      }
       Flow.left(composedDoc, drawn ? docCanvas : null);
     }
     return Flow.entered(doc);
@@ -4936,6 +5049,10 @@
     // Discord activity: in the desktop app only, a browser can't reach Discord
     const Discord = window.TypeRDesktop && window.TypeRDesktop.discord;
     const discord = Boolean(Discord) && (await Discord.available().catch(() => false));
+    // Automatic updates: in the desktop app only, from the version that can turn them off
+    const Updates = window.TypeRDesktop && window.TypeRDesktop.autoUpdates;
+    const autoUpdates = Updates ? await Updates.get().catch(() => null) : null;
+    const updatesShown = typeof autoUpdates === "boolean";
     const Stats = window.TypeRStats;
     // The default folder picked here, kept with OK: undefined while unchanged, null for none
     let folderChoice;
@@ -5084,8 +5201,20 @@
         };
         const general = document.createElement("div");
         general.className = "settings__pane";
-        general.append(heading(T("General")), card("lang", ...(Shell.touch ? [] : ["wheel", "wheelSpeed", "zoomSpeed"]), ...(discord ? ["discord"] : [])), ...(Flow && !Shell.touch ? [card("workspace", "flowDirection", "flowPairs", "flowGap", "flowPerRow")] : []), card("language", "ligature", "hyphenate", "textOnTop", "typeUnit", ...(Shell.touch ? [] : ["sizeStep"])));
+        general.append(heading(T("General")), card("lang", ...(Shell.touch ? [] : ["wheel", "wheelSpeed", "zoomSpeed"]), ...(discord ? ["discord"] : [])), ...(Flow && !Shell.touch ? [card("workspace", "flowDirection", "flowPairs", "flowGap", "flowPerRow")] : []), card("newTextStyle", "language", "ligature", "hyphenate", "textOnTop", "typeUnit", ...(Shell.touch ? [] : ["sizeStep"])));
         if (canChooseFolder) general.appendChild(folderCard());
+        // With them off, a word in yellow under the switch about what that means
+        if (updatesShown) {
+          const box = card("autoUpdates");
+          const warning = document.createElement("p");
+          warning.className = "modal__hint set__warning";
+          warning.textContent = T("Remember to check for updates now and then: a bug you run into may already be fixed, and a feature you miss may already be there.");
+          const show = () => { warning.hidden = inputs.autoUpdates.checked; };
+          show();
+          inputs.autoUpdates.addEventListener("change", show);
+          box.appendChild(warning);
+          general.appendChild(box);
+        }
         // The statistics last, on their own: a choice made once, not a setting of the work
         if (Stats) general.appendChild(card("stats"));
         middle.textContent = "";
@@ -5169,7 +5298,9 @@
         ] : []),
         { id: "zoomSpeed", label: T("Zoom speed"), value: settings.zoomSpeed, options: [["normal", T("Normal")], ["fast", T("Fast")], ["veryFast", T("Very fast")]], hint: () => T("When dragging sideways with Ctrl + Space or the Zoom tool.").replace(/\bCtrl\b/g, IS_MAC ? "Cmd" : "Ctrl") },
         ...(Stats ? [{ id: "stats", label: T("Anonymous usage statistics"), type: "checkbox", checked: Stats.enabled(), hint: () => (IN_APP ? T("Once a day, TypeR Studio tells its team it was opened, so they know how many people use it and what to improve: a random number, the app and its system, the language, how often each tool and command was used and the errors the app ran into. Nothing about you or your files.") : T("Once a day, TypeR Studio tells its team it was opened, so they know how many people use it and what to improve: a random number, web or desktop app, the system, the language, how often each tool and command was used and the errors the app ran into. Nothing about you or your files.")) }] : []),
+        ...(updatesShown ? [{ id: "autoUpdates", label: T("Automatic updates"), type: "checkbox", checked: autoUpdates, hint: () => fill(T("TypeR Studio downloads its new versions by itself, then offers to restart. When off, it only updates from {menu}."), { menu: `${T("Help")} → ${T("Check for Updates…")}` }).replace(/…[.。]$/, "…") }] : []),
         ...(discord ? [{ id: "discord", label: T("Discord activity"), value: settings.discord, options: [["page", T("With the page's name")], ["app", T("Without the page's name")], ["off", T("Off")]], hint: () => T("What your Discord friends see while you work. Discord must be open on this computer.") }] : []),
+        { id: "newTextStyle", label: T("Style of new text"), value: settings.newTextStyle, options: [["layer", T("The selected text's")], ["typer", T("The style selected in TypeR")], ["tool", T("The Type tool's settings")]], hint: (value) => fill(T(NEW_TEXT_STYLE_HINTS[value] || NEW_TEXT_STYLE_HINTS.layer), { key: SWAP_LOOK_KEY }) },
         { id: "language", label: T("Language of new text"), value: d.language, options: PS.TEXT_LANGUAGES.map(([name, , own]) => [name, own]) },
         { id: "ligature", label: T("Standard ligatures in new text"), type: "checkbox", checked: d.ligature },
         { id: "hyphenate", label: T("Hyphenate new paragraph text"), type: "checkbox", checked: Boolean(d.hyphenate), hint: () => T("Long words are cut at a syllable, with a hyphen, at the end of a line: in paragraph text, and in the text TypeR fits in a bubble.") },
@@ -5182,6 +5313,7 @@
     if (!answer) return;
     settings.wheel = answer.wheel;
     settings.zoomSpeed = answer.zoomSpeed;
+    if (NEW_TEXT_STYLES.includes(answer.newTextStyle)) settings.newTextStyle = answer.newTextStyle;
     if (answer.wheelSpeed) settings.wheelSpeed = answer.wheelSpeed;
     if (answer.workspace) {
       const whole = (value, fallback) => (Number.isFinite(parseFloat(value)) ? parseFloat(value) : fallback);
@@ -5189,6 +5321,7 @@
       setWorkspace(answer.workspace, true);
     }
     if (discord) settings.discord = answer.discord;
+    if (updatesShown && answer.autoUpdates !== autoUpdates) Updates.set(answer.autoUpdates).catch((error) => console.warn("TypeR Studio: automatic updates", error));
     if (folderChoice !== undefined) setDefaultFolder(folderChoice);
     if (Stats && answer.stats !== Stats.enabled()) Stats.setEnabled(answer.stats);
     // Text with no language of its own is drawn again in the new one
@@ -5599,6 +5732,14 @@
     const warped = iconButton("warpText", warpTextItem.keys ? `${T("Warp Text")} (${keyLabel(warpTextItem.keys)})` : T("Warp Text"), Boolean(layer && layer.envelope), () => showWarpText());
     warped.disabled = !warpTargets().length;
     aligns.appendChild(warped);
+    // Split Text: the letters selected in the text being typed, on a layer of their own
+    const splitKeys = keyLabel(splitTextItem.keys || "");
+    const splitTitle = T("Split Text: the selected letters, or all after the cursor, on a new layer where they are");
+    const split = iconButton("splitText", splitKeys ? `${splitTitle} (${splitKeys})` : splitTitle, false, () => splitText());
+    split.disabled = Boolean(splitRefusal());
+    splitShown = split.disabled;
+    split.dataset.splitText = "";
+    aligns.appendChild(split);
     const antiAlias = document.createElement("select");
     antiAlias.title = T("Anti-aliasing method");
     antiAlias.setAttribute("aria-label", T("Anti-aliasing method"));
@@ -6038,7 +6179,11 @@
     // The last gradients used, right after the colour: nothing while there are none
     const gradients = recentGradientSwatches();
     if (gradients) taskBar.append(gradients);
-    taskBar.append(separator(), aligns, separator(), hide);
+    taskBar.append(separator(), aligns);
+    // Harmonize Text Sizes, a click away from any text: the page's texts, or these ones when
+    // several are selected
+    if (window.TypeRHarmonize) taskBar.append(separator(), iconButton("harmonize", harmonizeHint(), false, () => runMenuItem(harmonizeItem(), "toolbar")));
+    taskBar.append(separator(), hide);
   };
   const placeTaskBar = () => {
     const box = taskBarBox;
@@ -7105,7 +7250,7 @@
   // With nothing selected, the bar offers Detect Text only with a tool for cleaning the page:
   // whoever only letters doesn't see it. The marquees have it in their options bar instead, as
   // the Bubble Cleaner also does; and it's always in Select > Text.
-  const TEXT_BAR_TOOLS = new Set(["clean", "heal", "stamp", "brush", "eraser", "magicEraser", "lasso", "polygon", "wand", "quickSelect"]);
+  const TEXT_BAR_TOOLS = new Set(["clean", "heal", "patch", "stamp", "brush", "eraser", "magicEraser", "lasso", "polygon", "wand", "quickSelect"]);
   const placeTextBar = (doc) => {
     const several = app.docs.length > 1;
     const picked = several ? pickedDocs() : [];
@@ -8343,7 +8488,7 @@
     if (tool === "reshape" && window.TypeRReshapeTool) window.TypeRReshapeTool.options(bar);
     if (tool === "perspective" && window.TypeRPerspectiveTool) window.TypeRPerspectiveTool.options(bar);
     if (tool === "pen" && window.TypeRPen) window.TypeRPen.options(bar);
-    if (SELECTION_TOOLS.has(tool)) {
+    if (SELECTION_TOOLS.has(tool) || tool === "patch") {
       const modes = document.createElement("span");
       modes.className = "obar__group";
       [["new", "modeNew", "New selection"], ["add", "modeAdd", "Add to selection"], ["subtract", "modeSub", "Subtract from selection"], ["intersect", "modeInt", "Intersect with selection"]].forEach(([value, icon, title]) => {
@@ -8475,6 +8620,7 @@
       }
     }
     if ((tool === "heal" || tool === "gradient" || RETOUCH_BRUSHES.has(tool)) && window.TypeRRetouch) window.TypeRRetouch.options(bar);
+    if (tool === "patch" && window.TypeRPatchTool) window.TypeRPatchTool.options(bar);
     if (tool === "brush" && window.TypeRLibrary) window.TypeRLibrary.options(bar);
     if (tool === "text") {
       const c = textControls(bar, true);
@@ -8549,7 +8695,7 @@
   // and fingers pan.
   let multi = null;
   let penSeen = false;
-  const DRAWN_TOOLS = new Set(["brush", "eraser", "rectangle", "ellipse", "lasso", "polygon", "quickSelect", "heal", "gradient", "blur", "sharpen", "smudge", "pen"]);
+  const DRAWN_TOOLS = new Set(["brush", "eraser", "rectangle", "ellipse", "lasso", "polygon", "quickSelect", "heal", "patch", "gradient", "blur", "sharpen", "smudge", "pen"]);
   const isFinger = (event) => Shell.touch && event.pointerType !== "mouse";
 
   const selectionMode = (event) => {
@@ -8589,7 +8735,11 @@
   // Cmd on a Mac, Ctrl elsewhere, lends the Move tool while it is held, as in Photoshop: a drag
   // moves the layer, a click on another one picks it. Not to the tools Ctrl already means
   // something to (the Magic Wand, the Bubble Cleaner, the SFX), nor while a polygon is drawn.
-  const LENDS_MOVE = new Set(["rectangle", "ellipse", "lasso", "polygon", "quickSelect", "brush", "eraser", "magicEraser", "stamp", "heal", "blur", "sharpen", "smudge", "gradient", "eyedropper", "text"]);
+  const LENDS_MOVE = new Set(["rectangle", "ellipse", "lasso", "polygon", "quickSelect", "brush", "eraser", "magicEraser", "stamp", "heal", "patch", "blur", "sharpen", "smudge", "gradient", "eyedropper", "text"]);
+  // Ctrl + click with the Type tool (Alt elsewhere than on a Mac, where Ctrl lends the Move
+  // tool) makes a text in the other style than Settings > Style of new text says (see newTextLook)
+  const swapLookHeld = (event) => (IS_MAC ? event.ctrlKey && !event.metaKey : event.altKey && !event.ctrlKey);
+  const SWAP_LOOK_KEY = IS_MAC ? "Ctrl" : "Alt";
   const moveLent = (event) => LENDS_MOVE.has(app.tool) && (IS_MAC ? event.metaKey : event.ctrlKey) && !spacing && !polygon && Boolean(app.doc) && !transformOf();
   let hoverAt = null;
   const showWandSetAside = (event) => {
@@ -8606,7 +8756,7 @@
   const showSelectionMode = (event) => {
     // The options bar has no keys to tell: those last seen still hold
     if (event) selectionKeys = { shiftKey: event.shiftKey, altKey: event.altKey };
-    const mode = SELECTION_TOOLS.has(app.tool) && app.doc ? selectionMode(selectionKeys) : "new";
+    const mode = (SELECTION_TOOLS.has(app.tool) || app.tool === "patch") && app.doc ? selectionMode(selectionKeys) : "new";
     if (mode === "new") delete ui.stage.dataset.sel;
     else {
       ui.stage.dataset.sel = mode;
@@ -9260,6 +9410,7 @@
       if (gesture && gesture.kind === "stroke") ops.endStroke();
       if (gesture && gesture.kind === "move") ops.endLiveMove(false);
       if (gesture && gesture.kind === "retouch") window.TypeRRetouch.cancel(gesture);
+      if (gesture && gesture.kind === "patch") window.TypeRPatchTool.cancel(gesture);
       if (gesture && gesture.kind === "quickSelect") window.TypeRQuickSelect.cancel(gesture);
       gesture = null;
       setDrag("");
@@ -9488,6 +9639,24 @@
       event.preventDefault();
       return;
     }
+    // The Patch Tool: inside the selection, with no key held, a drag is the patch (patch-tool.js);
+    // anywhere else it draws the outline, as the Lasso, Shift adding and Alt taking away
+    if (tool === "patch" && window.TypeRPatchTool) {
+      const mode = selectionMode(event);
+      if (mode === "new" && !event.shiftKey && !event.altKey && doc.state.selection && ops.selectionContains(point[0], point[1])) {
+        const made = window.TypeRPatchTool.down(event, point, base);
+        if (made) {
+          gesture = made;
+          ui.stage.setPointerCapture(event.pointerId);
+        }
+        event.preventDefault();
+        return;
+      }
+      gesture = Object.assign(base, { kind: "lasso", mode, points: [point], leaves: null });
+      ui.stage.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      return;
+    }
     if (tool === "quickSelect" && window.TypeRQuickSelect) {
       const made = window.TypeRQuickSelect.down(event, point, base);
       if (made) {
@@ -9502,7 +9671,7 @@
       if (hit) beginEdit(hit, false, event, true);
       else {
         // A click: point text. A drag: a text box, as in Photoshop.
-        gesture = Object.assign(base, { kind: "textBox" });
+        gesture = Object.assign(base, { kind: "textBox", swapLook: swapLookHeld(event) });
         ui.stage.setPointerCapture(event.pointerId);
       }
       event.preventDefault();
@@ -9681,7 +9850,12 @@
     if (tool === "pen" && !gesture && !pinch && app.doc && ui.editor.hidden && window.TypeRPen) window.TypeRPen.hover(event, toDoc(event));
     if (!gesture || event.pointerId !== gesture.id) {
       const adding = app.selectionMode === "add" || app.selectionMode === "subtract";
-      if (SELECTION_TOOLS.has(tool) && app.doc && !event.shiftKey && !event.altKey && (app.selectionMode === "new" || (adding && LEAVE_TOOLS.has(tool)))) {
+      if (tool === "patch" && app.doc) {
+        // The Patch Tool's drag starts inside the selection
+        const [x, y] = toDoc(event);
+        ui.stage.classList.toggle("is-over-selection", app.selectionMode === "new" && !event.shiftKey && !event.altKey && ops.selectionContains(x, y));
+        hoverTextArea(null);
+      } else if (SELECTION_TOOLS.has(tool) && app.doc && !event.shiftKey && !event.altKey && (app.selectionMode === "new" || (adding && LEAVE_TOOLS.has(tool)))) {
         const [x, y] = toDoc(event);
         // An outline being drawn takes every click: none moves the selection; nor does adding
         ui.stage.classList.toggle("is-over-selection", !adding && !polygon && ops.selectionContains(x, y));
@@ -9712,6 +9886,10 @@
     }
     if (current.kind === "retouch") {
       window.TypeRRetouch.move(current, event, toDoc(event));
+      return;
+    }
+    if (current.kind === "patch") {
+      window.TypeRPatchTool.move(current, event, toDoc(event));
       return;
     }
     if (current.kind === "quickSelect") {
@@ -10056,6 +10234,10 @@
       window.TypeRRetouch.up(current, event, point, cancelled);
       return;
     }
+    if (kind === "patch") {
+      window.TypeRPatchTool.up(current, event, point, cancelled);
+      return;
+    }
     if (kind === "quickSelect") {
       window.TypeRQuickSelect.up(current, cancelled);
       return;
@@ -10110,18 +10292,28 @@
       if (!current.moved) magicEraseAt(point);
     } else if (kind === "textBox") {
       const doc = app.doc;
-      if (current.moved) {
-        const [x0, y0, x1, y1] = marqueeBox(Object.assign({}, current, { last: point }), event);
-        if (x1 - x0 > 8 && y1 - y0 > 8) {
-          // A vertical text starts in the top right of its box
-          if (app.textDefaults.orientation === "vertical") beginEdit(ops.newText(x1, y0, "", { width: x1 - x0, height: y1 - y0, autoHeight: false }, "vertical"), true);
-          else beginEdit(ops.newText(x0, y0, "", { width: x1 - x0, height: y1 - y0, autoHeight: false }), true);
-          return;
+      const drawn = current.moved ? marqueeBox(Object.assign({}, current, { last: point }), event) : null;
+      const look = newTextLook(current.swapLook);
+      const place = () => {
+        if (app.doc !== doc) return;
+        const vertical = app.textDefaults.orientation === "vertical";
+        if (drawn) {
+          const [x0, y0, x1, y1] = drawn;
+          if (x1 - x0 > 8 && y1 - y0 > 8) {
+            // A vertical text starts in the top right of its box
+            beginEdit(ops.newText(vertical ? x1 : x0, y0, "", { width: x1 - x0, height: y1 - y0, autoHeight: false }, vertical ? "vertical" : undefined, look), true);
+            return;
+          }
         }
-      }
-      // The click is in the middle of the first letter: of its line, or of its square
-      if (app.textDefaults.orientation === "vertical") beginEdit(ops.newText(point[0], point[1] - app.textDefaults.size * 0.5 * (doc.resolution / 72), "", null, "vertical"), true);
-      else beginEdit(ops.newText(point[0], point[1] + app.textDefaults.size * 0.35 * (doc.resolution / 72)), true);
+        // The click is in the middle of the first letter: of its line, or of its square
+        const size = (look ? look.style.size : app.textDefaults.size) * (doc.resolution / 72);
+        if (vertical) beginEdit(ops.newText(point[0], point[1] - size * 0.5, "", null, "vertical", look), true);
+        else beginEdit(ops.newText(point[0], point[1] + size * 0.35, "", null, undefined, look), true);
+      };
+      // A style of TypeR's may be in a font not loaded yet: its letters would first show in
+      // another one
+      if (look && look.fromTyper) Fonts.ensure(look.style.fontPostScriptName, look.style.fontName).catch(() => null).then(place);
+      else place();
     } else if (kind === "moveSelection") {
       ui.antsA.removeAttribute("transform");
       ui.antsB.removeAttribute("transform");
@@ -10159,8 +10351,10 @@
   // it up, as in Photoshop: the selection there was stays, and letting go does nothing more
   const DROPPED_BY_ESCAPE = new Set(["rectangle", "ellipse", "lasso", "clean", "textBox"]);
   const dropDrawnShape = (event) => {
-    if (event.key !== "Escape" || !gesture || !DROPPED_BY_ESCAPE.has(gesture.kind)) return false;
+    if (event.key !== "Escape" || !gesture || !(DROPPED_BY_ESCAPE.has(gesture.kind) || gesture.kind === "patch")) return false;
     event.preventDefault();
+    // A patch being dragged: nothing is patched, the selection stays where it was
+    if (gesture.kind === "patch") window.TypeRPatchTool.cancel(gesture);
     gesture = null;
     setDrag("");
     hud(null);
@@ -10188,7 +10382,7 @@
     // On a Mac, Ctrl + click also asks for the menu: with the wand, and on an end of an SFX's
     // path, Ctrl means something else
     const sfxEnd = gesture && gesture.kind === "sfx" && (gesture.mode === "end0" || gesture.mode === "end1");
-    const macWandClick = IS_MAC && event.ctrlKey && (app.tool === "wand" || app.tool === "clean" || sfxEnd);
+    const macWandClick = IS_MAC && event.ctrlKey && (app.tool === "wand" || app.tool === "clean" || sfxEnd || (gesture && gesture.kind === "textBox"));
     // The editor keeps the browser's menu: that's where spelling suggestions are
     if (event.target === ui.editor && !macWandClick) return;
     event.preventDefault();
@@ -10205,6 +10399,7 @@
           { label: "Save", title: pickedTitle("Save", "Save {count} Pages"), enabled: () => (docsPicked() || []).length > 0, action: () => savePicked() },
           { label: "Close", title: pickedTitle("Close", "Close {count} Pages"), enabled: () => (docsPicked() || []).length > 0, action: () => closePicked() },
           null,
+          { label: "Harmonize Text Sizes", title: harmonizeTitle, enabled: () => Boolean(Harmonize) && (docsPicked() || []).length > 0, action: () => harmonizeTexts(docsPicked()) },
           { label: "Select All Pages", action: () => Flow.pickAll() },
           { label: "Separate Pages", enabled: () => !many && maybeSpread(named), action: () => separatePages(named) },
         ]);
@@ -10847,6 +11042,7 @@
     else if (!isNew) ui.editor.select();
     schedule(false);
     renderStatus();
+    showSplit();
     PS.announce("editing");
   };
 
@@ -10869,6 +11065,7 @@
     ui.stage.focus({ preventScroll: true });
     schedule(false);
     renderStatus();
+    showSplit();
     PS.announce("editing");
   };
 
@@ -10884,6 +11081,7 @@
     ui.stage.focus({ preventScroll: true });
     schedule(false);
     renderStatus();
+    showSplit();
     PS.announce("editing");
   };
 
@@ -13100,6 +13298,14 @@
   };
 
   let characterKey = "";
+  // The chain between Size and Leading, also in Layer > Link Leading to Size: kept with the
+  // settings, for every text
+  const toggleLeadingLink = () => {
+    app.textDefaults.leadingFollowsSize = !app.textDefaults.leadingFollowsSize;
+    keepSettings();
+    characterKey = "";
+    renderCharacter();
+  };
   // The Character panel's folded sections that are open: Fine Typography, Effects
   const STORE_CHARACTER_OPEN = "typer.web.characterOpen";
   const characterOpen = (() => {
@@ -13205,11 +13411,29 @@
         use.addEventListener("click", useInstalledFonts);
         host.appendChild(use);
       }
+      // Installed since: no need to start TypeR again
+      const reload = document.createElement("button");
+      reload.type = "button";
+      reload.className = "btn btn--small wide";
+      reload.textContent = T("Reload Fonts");
+      reload.title = T("Looks again for the fonts installed on this computer.");
+      reload.addEventListener("click", reloadFonts);
+      host.appendChild(reload);
     }
-    host.append(scrubbed(T("Size"), c.size, withSteps(c.size, 1, c.sizeBox)));
     const leading = leadingField(layer, style);
+    // Size and Leading side by side, and between them the chain that links them
+    const sizes = document.createElement("div");
+    sizes.className = "character__row wide character__sizes";
+    const linked = Boolean(app.textDefaults.leadingFollowsSize);
+    const linkKeys = keyLabel(setupKeysOf("Link Leading to Size"));
+    const link = iconButton("link", T("Link Leading to Size"), linked, toggleLeadingLink);
+    link.classList.add("character__link");
+    link.title = `${T("Link Leading to Size")}${linkKeys ? ` (${linkKeys})` : ""}: ${T("a leading set by hand grows or shrinks with the size, in the same proportion, as Auto does.")}`;
+    // Pressed, it leaves the focus where it is: in the text being typed, too
+    link.addEventListener("pointerdown", (event) => event.preventDefault());
     // Dragged on its name, as Size, from what Auto gives when it is on
-    host.append(scrubbed(T("Leading"), leading.input, leading.box, { from: leading.from, step: leading.step }));
+    sizes.append(scrubbed(T("Size"), c.size, withSteps(c.size, 1, c.sizeBox)), link, scrubbed(T("Leading"), leading.input, leading.box, { from: leading.from, step: leading.step }));
+    host.append(sizes);
     const formatRow = document.createElement("div");
     formatRow.className = "character__row wide";
     const letters = document.createElement("span");
@@ -13607,6 +13831,8 @@
     const count = docs.length;
     openContextMenu(event.clientX, event.clientY, [
       ...(TextMask ? [{ label: "Remove Text on Several Pages…", title: () => (count > 1 ? fill(T("Remove Text on {count} Pages…"), { count }) : "Remove Text on Several Pages…"), enabled: () => !pixelsOnly(), action: () => startTextBatch(count > 1 ? docs : app.docs.slice()) }, null] : []),
+      { label: "Harmonize Text Sizes", title: () => (count > 1 ? fill(T("Harmonize Text Sizes on {count} Pages"), { count }) : "Harmonize Text Sizes"), enabled: () => Boolean(Harmonize), action: () => harmonizeTexts(docs) },
+      null,
       { label: "Save", title: () => (count > 1 ? fill(T("Save {count} Pages"), { count }) : "Save"), action: () => (count > 1 ? saveMany(docs) : save(doc)) },
       { label: "Close", title: () => (count > 1 ? fill(T("Close {count} Pages"), { count }) : "Close"), action: () => closeDocs(docs) },
       { label: "Close Other Pages", enabled: () => app.docs.length > count, action: () => closeDocs(app.docs.filter((one) => !docs.includes(one))) },
@@ -14763,6 +14989,35 @@
     } catch (error) {
       return null;
     }
+  };
+  // The style a text made with the Type tool takes (Settings > Style of new text), or null for
+  // the Type tool's own settings: the selected text's, or the style selected in TypeR, at
+  // TypeR's text scale. `swapped` (Ctrl + click): the other of these two. With neither there
+  // (no text selected, no style selected in TypeR), the Type tool's settings.
+  const newTextLook = (swapped) => {
+    const chosen = settings.newTextStyle;
+    const from = swapped ? (chosen === "typer" ? "layer" : "typer") : chosen;
+    if (from === "layer") {
+      const texts = activeTexts();
+      const last = app.doc && app.doc.state.activeIds[app.doc.state.activeIds.length - 1];
+      const layer = texts.find((one) => one.id === last) || texts[0];
+      return layer ? ops.newTextLook({ layer }) : null;
+    }
+    if (from !== "typer") return null;
+    const storage = readPanelStorage();
+    const styles = storage && Array.isArray(storage.styles) ? storage.styles : [];
+    const picked = storage && styles.find((one) => one && one.id === storage.currentStyleId);
+    if (!picked || !picked.textProps) return null;
+    const style = JSON.parse(JSON.stringify(picked));
+    // TypeR's text scale (its % field), as its paste applies it
+    const ratio = Number(storage.textScale) > 0 ? Number(storage.textScale) / 100 : 1;
+    const first = style.textProps.layerText && style.textProps.layerText.textStyleRange && style.textProps.layerText.textStyleRange[0];
+    if (first && first.textStyle && ratio !== 1) {
+      if (typeof first.textStyle.size === "number") first.textStyle.size *= ratio;
+      if (typeof first.textStyle.leading === "number" && first.textStyle.leading) first.textStyle.leading *= ratio;
+    }
+    const look = ops.newTextLook({ style, direction: storage.direction });
+    return look && Object.assign(look, { fromTyper: true });
   };
   // The panel writes what it holds as it closes; only then can its file change. It comes back
   // with what was written.
@@ -16454,6 +16709,189 @@
     const docs = docsPicked();
     return docs && docs.length > 1 ? fill(T(several), { count: docs.length }) : one;
   };
+  // Harmonize Text Sizes (harmonize.js): each text at the size its bubble and the other bubbles of the
+  // chapter call for. On the pages picked, or the page in front; on the texts selected when
+  // several are, or on every text; or on the whole chapter. Every page of the same chapter (as
+  // wide, the same resolution) says what size the bubbles call for, changed or not, in a tab or not.
+  const Harmonize = window.TypeRHarmonize;
+  let harmonizing = false;
+  // How much room the texts keep in their bubbles (Layer > Room Around the Text). The middle
+  // one is what typesetters do by hand; each of the others, a size more or a size less.
+  const HARMONIZE_ROOMS = [[-2, "Very Full"], [-1, "Full"], [0, "Balanced"], [1, "Airy"], [2, "Very Airy"]];
+  const harmonizeTitle = () => {
+    const docs = docsPicked();
+    return docs && docs.length > 1 ? fill(T("Harmonize Text Sizes on {count} Pages"), { count: docs.length }) : "Harmonize Text Sizes";
+  };
+  // Its buttons (the contextual task bar's) run the menu's own command, and say its keys
+  const harmonizeItem = () => SHORTCUTS.find((one) => one.id === "Layer:Harmonize Text Sizes").item;
+  const harmonizeHint = () => {
+    const keys = keyLabel(setupKeysOf("Harmonize Text Sizes"));
+    return `${T(harmonizeTitle())}${keys ? ` (${keys})` : ""}\n${T("One size per font, set from the bubbles of the whole chapter; smaller only where a bubble is too small. With several texts selected, only those.")}`;
+  };
+  // What the pages of the chapter that no tab shows say of its bubbles (Harmonize.digest):
+  // each read once without a tab, and again only once its file has changed. A picture has no
+  // text to read. Answers [{ page, digest }], the pages with a text in a bubble.
+  const pageDigests = new Map();
+  const closedDigests = async () => {
+    const keys = new Set(chapter.pages.map(pageKey));
+    Array.from(pageDigests.keys()).forEach((key) => {
+      if (!keys.has(key)) pageDigests.delete(key);
+    });
+    const closed = chapter.pages.filter((page) => /\.ps[db]$/i.test(page.file.name) && !app.docs.some((doc) => doc.path === pageKey(page)));
+    const found = [];
+    for (const [at, page] of closed.entries()) {
+      try {
+        const file = await chapterFile(page);
+        const stamp = ops.fileStamp(file);
+        let kept = pageDigests.get(pageKey(page));
+        if (!kept || kept.stamp !== stamp) {
+          working(fill(T("Reading the chapter's pages: {at} of {count}…"), { at: at + 1, count: closed.length }));
+          await nextPaint();
+          const read = await ops.readDetached(file, page.file.name);
+          try {
+            kept = { stamp, digest: await Harmonize.digest(read) };
+          } finally {
+            ops.dropDetached(read);
+          }
+          pageDigests.set(pageKey(page), kept);
+        }
+        if (kept.digest.items.length || kept.digest.unread) found.push({ page, digest: kept.digest });
+      } catch (error) {
+        console.warn("TypeR web: a page of the chapter couldn't be read", error);
+      }
+    }
+    return found;
+  };
+  // What tells a chapter from another one with the same fonts on pages as wide: the sizes
+  // found for one are not the other's
+  const chapterKeys = new WeakMap();
+  let chaptersKnown = 0;
+  // `only`: these pages, whatever is picked (a tab's menu). `how.whole`: every page of the
+  // chapter, those no tab shows opened behind the page in front when a text of theirs changes,
+  // and left there with their changes to save. `how.refit`: the room around the text has just
+  // been chosen, and the sizes are found again for it.
+  const harmonizeTexts = async (only, how = {}) => {
+    if (!app.doc || !Harmonize || harmonizing || (how.whole && !chapter)) return;
+    if (editing) endEdit();
+    harmonizing = true;
+    let told = null;
+    let chosen = [];
+    let others = 0;
+    let unread = 0;
+    const opened = [];
+    try {
+      const openPage = async (page) => {
+        working(fill(T("Opening {name}…"), { name: page.file.name }));
+        await nextPaint();
+        const doc = await ops.openBehind(await chapterFile(page), page.file.name, page.handle);
+        opened.push(doc);
+        return doc;
+      };
+      const picked = only || docsPicked();
+      let pages = picked && picked.length > 1 ? picked : only && only.length ? only : [app.doc];
+      if (how.whole) {
+        pages = app.docs.filter((doc) => pageOf(doc) >= 0);
+        // None of its pages in a tab: the one last worked on says what its pages are like
+        if (!pages.length) pages = [await openPage(chapter.pages[Math.max(0, Math.min(chapter.at, chapter.pages.length - 1))])];
+      }
+      chosen = !how.whole && pages.length === 1 && pages[0] === app.doc ? activeTexts() : [];
+      const front = pages.includes(app.doc) ? app.doc : pages[0];
+      const alike = (one) => one.resolution === front.resolution && Math.abs(one.width - front.width) <= front.width * 0.15;
+      const inChapter = Boolean(chapter) && pages.some((doc) => pageOf(doc) >= 0);
+      let closed = inChapter ? (await closedDigests()).filter((one) => alike(one.digest)) : [];
+      if (inChapter && !chapterKeys.has(chapter)) chapterKeys.set(chapter, `chapter ${++chaptersKnown}`);
+      const asked = { rules: { room: settings.harmonizeRoom || 0 }, refit: Boolean(how.refit), chapter: inChapter ? chapterKeys.get(chapter) : "" };
+      const read = () => app.docs.filter((doc) => pages.includes(doc) || alike(doc));
+      if (how.whole && closed.length) {
+        const places = await Harmonize.wanted(read(), Object.assign({ pages, context: closed.map((one) => one.digest) }, asked));
+        for (const place of places) {
+          try {
+            pages.push(await openPage(closed[place].page));
+          } catch (error) {
+            console.warn("TypeR web: a page of the chapter couldn't be opened", error);
+          }
+        }
+        closed = closed.filter((one, place) => !places.includes(place));
+        // The texts of the pages left closed: looked at, and found as they should be; and
+        // those of them that couldn't be read
+        others = closed.reduce((sum, one) => sum + one.digest.items.length, 0);
+        unread = closed.reduce((sum, one) => sum + one.digest.unread, 0);
+      }
+      const docs = read();
+      // Many pages take a second or two: said first, and shown before the work starts
+      if (docs.length > 4) {
+        working(T("Harmonizing the text sizes…"));
+        await nextPaint();
+      }
+      told = await Harmonize.run(docs, Object.assign({ pages, only: chosen.length > 1 ? { doc: front, ids: chosen.map((layer) => layer.id) } : null, context: closed.map((one) => one.digest) }, asked));
+      // A page opened for nothing goes back where it was
+      opened.forEach((doc) => {
+        if (!told.docs.includes(doc) && app.docs.includes(doc) && app.doc !== doc && !PS.isDirty(doc)) ops.closeDoc(doc);
+      });
+    } finally {
+      harmonizing = false;
+      working("");
+    }
+    schedule(false);
+    renderTabs();
+    // After what was done: what is left to look at, each shown on its page too (drawHarmonized)
+    const more = [];
+    if (told.cramped) more.push(fill(T("Still close to the bubble's edge: {count}."), { count: told.cramped }));
+    if (told.unread + unread) more.push(fill(T("Texts that couldn't be read: {count}."), { count: told.unread + unread }));
+    const left = opened.filter((doc) => app.docs.includes(doc)).length;
+    if (left) more.push(fill(T("Pages opened, with changes to save: {count}."), { count: left }));
+    const say = (text) => toast([text, ...more].join(" "), more.length > 0 || told.texts > 0);
+    if (!told.read && !others) {
+      say(T(chosen.length > 1 ? "Harmonize Text Sizes: none of these texts is in a bubble." : "Harmonize Text Sizes: no text in a bubble here."));
+      return;
+    }
+    if (!told.texts) {
+      say(T(told.cramped ? "Harmonize Text Sizes: nothing to change." : "Harmonize Text Sizes: nothing to change, the texts fit their bubbles."));
+      return;
+    }
+    // The size of the font with the most texts, and where it came from when it changed
+    const font = told.fonts[0];
+    // In the unit the Character panel shows (on a 72 ppi page a point is a pixel: one number)
+    const unit = typeUnitName();
+    const shown = (size) => String(Math.round(size * 100) / 100);
+    const size = !font ? "" : font.was !== font.size ? `${shown(font.was)} → ${shown(font.size)} ${unit}` : `${shown(font.size)} ${unit}`;
+    const values = { count: told.texts, total: told.read + others, size, smaller: told.smaller };
+    say(fill(T(!font ? "Harmonize Text Sizes: {count} of {total} texts changed." : told.smaller ? "Harmonize Text Sizes: {count} of {total} texts changed ({size}), {smaller} smaller for a small bubble." : "Harmonize Text Sizes: {count} of {total} texts changed ({size})."), values));
+  };
+  // A room chosen is asked for at once, where Harmonize Text Sizes would run: the sizes are found
+  // again for it, where the command alone keeps a size that is near enough
+  const setHarmonizeRoom = (level) => {
+    settings.harmonizeRoom = level;
+    keepSettings();
+    renderMenusState();
+    if (app.doc && Harmonize && app.docs.some((doc) => doc.state.layers.some((layer) => layer.kind === "text"))) harmonizeTexts(null, { refit: true });
+  };
+  const harmonizeRoomItems = HARMONIZE_ROOMS.map(([level, label]) => ({ label, id: `Room Around the Text: ${label}`, check: () => settings.harmonizeRoom === level, enabled: () => Boolean(Harmonize), action: () => setHarmonizeRoom(level) }));
+  // The whole chapter: not where a chapter's pages can't stay open together (a phone, a tablet)
+  const harmonizeChapterItem = { label: "Harmonize Text Sizes on the Whole Chapter", keys: "Alt+Shift+A", enabled: () => Boolean(Harmonize) && Boolean(chapter) && hasDoc() && !Shell.touch, action: () => harmonizeTexts(null, { whole: true }) };
+  // On the page in front, what the last run did to its texts: a frame around each text changed,
+  // with its size before and now (blue, or red and a broken line where it is still close to its
+  // bubble's edge, with a "!"), and a grey dotted one with a "?" around a text it couldn't read.
+  // A text changed since has nothing to show; Escape puts them all away.
+  const drawHarmonized = () => {
+    const doc = app.doc;
+    if (!Harmonize || !doc || doc.live || transformOf() || cropOf() || warpedLayer() || (!ui.editor.hidden && editing)) return;
+    const marks = Harmonize.marksOf(doc);
+    if (!marks.length) return;
+    const shown = (size) => String(Math.round(size * 100) / 100);
+    marks.forEach(({ layer, mark }) => {
+      const box = PS.frameOf(PS.onPage(layer, doc), doc);
+      if (!box || (!box.width && !box.height)) return;
+      const [x0, y0] = toScreen(box.left, box.top).map((value) => Math.round(value) - 3.5);
+      const [x1, y1] = toScreen(box.right, box.bottom).map((value) => Math.round(value) + 3.5);
+      const kind = mark.unread ? "is-unread" : mark.tight ? "is-tight" : "";
+      const group = svgEl("g", { class: `harmonized ${kind}`.trim() }, ui.handles);
+      svgEl("rect", { class: "harmonized__frame", x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0), rx: 3 }, group);
+      const said = mark.unread ? "?" : `${mark.changed && mark.was !== mark.now ? `${shown(mark.was)} → ${shown(mark.now)}` : mark.changed ? "↵" : ""}${mark.tight ? " !" : ""}`.trim();
+      if (said) svgEl("text", { class: "harmonized__size", x: x0, y: y0 - 4 }, group).textContent = said;
+    });
+  };
+
   // Save and Close: the page in front, or the pages picked
   const savePicked = () => {
     const docs = docsPicked();
@@ -17826,6 +18264,19 @@
     }
   };
 
+  // A font installed while TypeR is open, without starting it again. The desktop app also looks
+  // by itself as soon as the font is in a font folder: this is for when it wasn't seen.
+  const reloadFonts = async () => {
+    const { added, found } = await Fonts.refreshInstalled(true);
+    if (found.length === 1) toast(fill(T("{font} was found."), { font: found[0] }));
+    else if (found.length) toast(fill(T("{count} missing fonts were found."), { count: found.length }));
+    else if (added) toast(fill(T("New fonts loaded: {count}"), { count: added }));
+    else if (window.TypeRDesktop && window.TypeRDesktop.newFonts) toast(T("No new font found."), true);
+    else if (DESKTOP) toast(T("No new font found. A font installed while TypeR is open is there once TypeR starts again, or load its file."), true);
+    else toast(T("No new font found. A font installed while the browser is open is there once the browser starts again, or load its file."), true);
+    return found;
+  };
+
   // Most people come with their own fonts, so the workspace asks for them until they're
   // in, refused or waved away. A browser that can't list them gets their files instead.
   const FONTBAR_CLOSED = "typer.web.fontbarClosed";
@@ -18243,6 +18694,75 @@
     if (copied === "empty") toast(T("The selected area is empty."));
     else if (!copied) ops.duplicateLayers();
   };
+  // Layer > Split Text, Photoshop's Layer via Cut for letters: those selected in the text being
+  // typed, or all that follows the cursor, go on a layer of their own just above it, where they
+  // were, to be moved or given effects of their own. What is left stays on its layer, in its place.
+  const SPLIT_REFUSALS = {
+    none: "Select letters, or put the cursor where the text is to be cut, in the text being typed.",
+    locked: "This layer is locked.",
+    sfx: "An SFX's letters can't be split.",
+    warped: "A text with Warp Text, in perspective or reshaped can't be split.",
+    across: "A text across two pages can't be split.",
+    empty: "Only spaces are selected.",
+    whole: "Select part of the text only: the rest stays on this layer.",
+    overflow: "This text overflows its box: make the box bigger first.",
+    bidi: "In right-to-left text, select whole lines to split.",
+    moves: "These letters can't be split without moving the others: select whole lines or whole words.",
+  };
+  // The letters to split: those selected, or from the cursor to the end
+  const splitRange = () => {
+    if (ui.editor.hidden || !editing) return null;
+    const { selectionStart, selectionEnd, value } = ui.editor;
+    return selectionStart < selectionEnd ? [selectionStart, selectionEnd] : [selectionStart, value.length];
+  };
+  // Why they can't be split, or null. What only the layout tells (splitText's other answers)
+  // is said once asked.
+  const splitRefusal = () => {
+    const range = splitRange();
+    const layer = range && app.doc && app.doc.state.layers.find((item) => item.id === editing.id);
+    if (!layer) return "none";
+    const refused = ops.splitTextRefusal(layer);
+    if (refused) return refused;
+    const { value, selectionStart, selectionEnd } = ui.editor;
+    // Only the cursor, at the start or at the end: nothing to cut there
+    const caret = selectionStart === selectionEnd;
+    const solid = /\S/;
+    if (!solid.test(value.slice(range[0], range[1]))) return caret ? "none" : "empty";
+    if (!solid.test(value.slice(0, range[0])) && !solid.test(value.slice(range[1]))) return caret ? "none" : "whole";
+    return null;
+  };
+  const splitText = () => {
+    const refused = splitRefusal();
+    if (refused) {
+      toast(T(SPLIT_REFUSALS[refused]));
+      return;
+    }
+    const [from, to] = splitRange();
+    const layer = app.doc.state.layers.find((item) => item.id === editing.id);
+    const result = ops.splitText(layer.id, from, to);
+    // Refused, the text is still being typed in, its letters still selected
+    if (!Array.isArray(result)) {
+      toast(T(SPLIT_REFUSALS[result] || SPLIT_REFUSALS.none));
+      return;
+    }
+    endEdit();
+    if (layer.raster && Fonts.isMissing(layer.params.layerText.textStyleRange[0].textStyle.fontPostScriptName)) toast(T("This text's font is missing: it will be drawn with another font."), true);
+  };
+  // While a text is typed in. Its keys are set with the menus (see MENUS).
+  const splitTextItem = { label: "Split Text", keys: "Shift+Cmd+J", anywhere: true, enabled: () => Boolean(editing && !ui.editor.hidden), action: splitText };
+  // Its buttons follow the letters selected as they are: touched only when that changes
+  let splitShown = null;
+  const showSplit = () => {
+    const off = Boolean(splitRefusal());
+    if (off === splitShown) return;
+    splitShown = off;
+    document.querySelectorAll("button[data-split-text]").forEach((button) => { button.disabled = off; });
+  };
+  ["select", "keyup", "pointerup", "input"].forEach((type) => ui.editor.addEventListener(type, showSplit));
+  // The cursor put by a click on the page, or by the arrows
+  document.addEventListener("selectionchange", () => {
+    if (editing && document.activeElement === ui.editor) showSplit();
+  });
   const hasLayer = () => Boolean(activeLayer());
   // One SFX chosen: its copy is an SFX of its own, with letters of its own
   const oneSfx = () => Boolean(window.TypeRSFX && app.doc && app.doc.state.activeIds.length === 1 && window.TypeRSFX.activeSfx() && window.TypeRSFX.activeSfx().id === app.doc.state.activeIds[0]);
@@ -21000,6 +21520,7 @@
       ...(!DESKTOP || window.TypeRDesktop.platform === "windows" ? [{ label: "Use Installed Fonts…", action: useInstalledFonts }] : []),
       { label: "Load Font Files…", action: chooseFonts },
       { label: "Loaded Fonts…", action: () => manageFonts() },
+      { label: "Reload Fonts", action: reloadFonts },
       { label: "Replace Missing Fonts…", enabled: () => missingFonts().length > 0, action: replaceMissingFonts },
     ]],
     ["Edit", [
@@ -21062,6 +21583,9 @@
       { label: "New Layer", keys: DESKTOP ? "Shift+Cmd+N" : "Alt+Shift+Cmd+N", alias: DESKTOP ? undefined : "Shift+Cmd+N", enabled: hasDoc, action: () => ops.newLayer(nextLayerName()) },
       { label: "New Group", enabled: hasDoc, action: () => ops.newGroup(T("Group")) },
       { label: "Duplicate Layer", keys: "Cmd+J", enabled: hasLayer, action: duplicateLayer },
+      // Photoshop's Layer via Cut keys, Shift+Cmd+J, open the browser's downloads or its console
+      // from a tab: they only surely arrive in the installed app
+      Object.assign(splitTextItem, DESKTOP ? {} : { keys: "Alt+Shift+Cmd+J", alias: "Shift+Cmd+J" }),
       // Edit > Clear's key deletes the layer when nothing is selected, as in Photoshop: said here
       { label: "Delete Layer", shownKeys: () => (clearKeys() ? keyLabel(clearKeys()) : ""), shownAccelerator: () => clearKeys().replace(/\bCmd\b/g, "CmdOrCtrl") || undefined, enabled: hasLayer, action: () => ops.deleteLayers() },
       { label: "Group Layers", keys: "Cmd+G", enabled: () => activeLayers().some((layer) => !layer.isBackground), action: () => ops.groupLayers(T("Group")) },
@@ -21082,6 +21606,12 @@
       { label: "Convert to Paragraph Text", enabled: () => activeTexts().some((layer) => !isParagraph(layer)), action: () => activeTexts().forEach((layer) => { if (!isParagraph(layer)) ops.convertText(layer.id); }) },
       { label: "Convert to Point Text", enabled: () => activeTexts().some(isParagraph), action: () => activeTexts().forEach((layer) => { if (isParagraph(layer)) ops.convertText(layer.id); }) },
       { label: "Hyphenate", keys: "Alt+Shift+Cmd+H", anywhere: true, check: hyphenateShown, enabled: hasDoc, action: () => setHyphenate(!hyphenateShown()) },
+      { label: "Link Leading to Size", anywhere: true, check: () => Boolean(app.textDefaults.leadingFollowsSize), action: toggleLeadingLink },
+      // Each text at the size its bubble and the chapter's other bubbles call for (harmonize.js)
+      { label: "Harmonize Text Sizes", keys: "Shift+A", title: harmonizeTitle, enabled: () => hasDoc() && Boolean(Harmonize) && app.docs.some((doc) => doc.state.layers.some((layer) => layer.kind === "text")), action: () => harmonizeTexts() },
+      harmonizeChapterItem,
+      // How full of their text it leaves the bubbles: chosen, it is asked for at once
+      { label: "Room Around the Text", submenu: harmonizeRoomItems },
       warpTextItem,
       { label: "Perspective", keys: "Shift+P", enabled: () => activeTexts().length === 1 && !activeTexts()[0].rotated && !activeTexts()[0].envelope, action: () => enterSurface(activeTexts()[0]) },
       // A text over the line where two pages meet goes on, on the page above or under: both
@@ -21278,6 +21808,7 @@
   // its own.
   const quickSelectItem = TOOL_ITEMS.find((item) => item.entry[0] === "quickSelect");
   quickSelectItem.shownKeys = () => keyLabel(shownToolKey("quickSelect"));
+  TOOL_ITEMS.find((item) => item.entry[0] === "patch").shownKeys = () => keyLabel(shownToolKey("patch"));
   const toolForKey = (item) => (item.entry && item.entry[0] === "wand" && app.tool === "wand" && !quickSelectItem.keys ? quickSelectItem : item);
   const MORE_ITEMS = [
     // On a layer mask, white paints and black is behind it, as in Photoshop
@@ -21339,6 +21870,7 @@
     "View:Zoom In", "View:Zoom Out", "View:Fit on Screen", "View:Show Transform Controls",
     "Window:Next Page", "Window:Previous Page",
     "Colours and brush:Default colours", "Colours and brush:Swap colours", "Colours and brush:Decrease brush size", "Colours and brush:Increase brush size",
+    "Layer:Harmonize Text Sizes",
     "Layers and text:Increase text size", "Layers and text:Decrease text size", "Layers and text:One line less", "Layers and text:One line more",
     "Mouse:Left click", "Mouse:Right click",
   ]);
@@ -22538,8 +23070,12 @@
       schedule(false);
       return;
     }
-    if (doc.state.selection && (SELECTION_TOOLS.has(app.tool) || app.tool === "quickSelect") && !layers) ops.nudgeSelection(dx, dy, "nudge-selection");
-    else ops.moveLayers(doc.state.activeIds, dx, dy, "nudge");
+    if (doc.state.selection && (SELECTION_TOOLS.has(app.tool) || app.tool === "quickSelect" || app.tool === "patch") && !layers) ops.nudgeSelection(dx, dy, "nudge-selection");
+    else {
+      ops.moveLayers(doc.state.activeIds, dx, dy, "nudge");
+      roomAfterNudge(doc);
+      schedule(false);
+    }
   };
 
   // By its physical key: on a Mac, Alt+Space types a non-breaking space
@@ -22722,6 +23258,11 @@
       }
     }
     if (event.key === "Escape") {
+      // What Harmonize Text Sizes shows of its last run, put away
+      if (Harmonize && app.doc && Harmonize.marksOf(app.doc).length) {
+        Harmonize.clearMarks(app.doc);
+        schedule(false);
+      }
       closeMenus();
       return;
     }
@@ -23479,6 +24020,13 @@
     const list = document.createElement("ul");
     wrap.append(banner, list);
     const rows = [];
+    // Said once, when every font is there
+    let allSaid = false;
+    const allDone = () => {
+      if (allSaid || !allInstalled || rows.length !== missing.length || !rows.every((other) => other.installed)) return;
+      allSaid = true;
+      allInstalled();
+    };
     missing.slice(0, 30).forEach((name) => {
       const item = document.createElement("li");
       item.className = "ff-row";
@@ -23505,7 +24053,20 @@
         const search = item.querySelector(".ff-search");
         if (search) search.remove();
         updateBanner();
-        if (allInstalled && rows.length === missing.length && rows.every((other) => other.installed)) allInstalled();
+        allDone();
+      };
+      // Installed on the computer since (Reload Fonts, or the desktop app seeing it come)
+      row.ready = () => {
+        row.match = null;
+        row.installed = true;
+        const ok = document.createElement("span");
+        ok.className = "ff-chip ff-chip--done";
+        ok.textContent = `✓ ${T("Found")}`;
+        row.set(ok);
+        const search = item.querySelector(".ff-search");
+        if (search) search.remove();
+        updateBanner();
+        allDone();
       };
       row.notFound = (reason) => {
         const searchButton = ffButton(T("Search on Font FindeR"), "", () => {
@@ -23579,8 +24140,10 @@
       const next = async () => {
         while (queue.length) {
           const row = queue.shift();
+          if (row.installed) continue;
           try {
             const match = await FontFinder.find({ postScriptName: row.name });
+            if (row.installed) continue;
             if (match) row.found(match);
             else row.notFound();
           } catch (error) {
@@ -23592,6 +24155,15 @@
       next();
       next();
     });
+    // A font installed while the dialog is open shows here, Reload Fonts or not
+    const foundNow = () => rows.forEach((row) => { if (!row.installed && !Fonts.isMissing(row.name)) row.ready(); });
+    const reload = document.createElement("p");
+    reload.className = "ff-reload";
+    const reloadText = document.createElement("span");
+    reloadText.textContent = T("Installed a font since TypeR opened?");
+    reload.append(reloadText, ffButton(T("Reload Fonts"), "", () => reloadFonts().then(foundNow)));
+    wrap.appendChild(reload);
+    wrap.stop = Fonts.onChange(foundNow);
     return wrap;
   };
 
@@ -23612,7 +24184,8 @@
       intro.textContent = Shell.touch ? T("These fonts aren't in TypeR yet. Their text keeps Photoshop's pixels until you edit it. Add them to edit it with the right font.") : T("These fonts aren't on this computer. Their text keeps Photoshop's pixels until you edit it. Load the files to edit it with the right font.");
       // Nothing left to load once Font FindeR has installed them all: the ✓ shows, then the dialog goes
       let close = null;
-      body.append(intro, missingFontList(missing, () => setTimeout(() => close && close(null), 900)));
+      const list = missingFontList(missing, () => setTimeout(() => close && close(null), 900));
+      body.append(intro, list);
       parts.forEach((part) => {
         const p = document.createElement("p");
         p.textContent = part;
@@ -23620,6 +24193,7 @@
       });
       const ready = (inputs, middle, done) => { close = done; };
       dialog({ title: T("Missing fonts"), body, ok: Shell.touch ? T("Add Font Files…") : T("Load Font Files…"), also: T("Replace Missing Fonts…"), cancel: T("Later"), ready }).then((answer) => {
+        list.stop();
         if (answer && answer.also) replaceMissingFonts();
         else if (answer) chooseFonts();
       });
@@ -23927,7 +24501,7 @@
   // unless the user would rather not, what is being done on it, where it is in the chapter.
   // Null: nothing shown. Moving around or zooming doesn't change what was being done.
   const TYPESETTING = new Set(["text", "sfx", "wand", "perspective"]);
-  const CLEANING = new Set(["brush", "eraser", "magicEraser", "stamp", "clean", "heal", "reshape", "blur", "sharpen", "smudge", "pen", "quickSelect"]);
+  const CLEANING = new Set(["brush", "eraser", "magicEraser", "stamp", "clean", "heal", "patch", "reshape", "blur", "sharpen", "smudge", "pen", "quickSelect"]);
   let presenceWork = "";
   const presence = () => {
     if (settings.discord === "off") return null;

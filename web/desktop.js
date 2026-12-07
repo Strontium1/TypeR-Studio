@@ -494,6 +494,8 @@
         setTimeout(look, BEHIND_WAIT);
         return;
       }
+      // Settings > Automatic updates off: no news of a new version either, unless asked for
+      if (Desktop.autoUpdates && (await Desktop.autoUpdates.get().catch(() => true)) === false) return;
       const latest = await latestRelease();
       if (!latest || updateSeen || document.getElementById("update-note")) return;
       const later = readStore(LATER_STORE);
@@ -623,19 +625,21 @@
         if (typingNow()) Desktop.textEdit(command);
       });
     }
-    // Local Font Access requires a visible document. Retry when a hidden window reappears.
+    // Refresh when a font folder changes, and retry Local Font Access when the document is visible.
     let fontsAsked = 0;
-    const refreshFonts = (afterShowing = false) => {
+    const lookForFonts = () => window.TypeRFonts.refreshInstalled().catch(() => {});
+    const refreshVisibleFonts = (afterShowing = false) => {
       if (document.visibilityState !== "visible") return;
       if (!afterShowing && Date.now() - fontsAsked < 5000) return;
       fontsAsked = Date.now();
       window.TypeRFonts.useInstalled().catch((error) => {
         fontsAsked = 0;
         console.warn("TypeR Studio: could not refresh installed fonts", error);
-      });
+      }).then(lookForFonts);
     };
-    window.addEventListener("focus", () => refreshFonts());
-    document.addEventListener("visibilitychange", () => refreshFonts(true));
+    window.addEventListener("focus", () => refreshVisibleFonts());
+    document.addEventListener("visibilitychange", () => refreshVisibleFonts(true));
+    if (Desktop.onFontsChanged) Desktop.onFontsChanged(lookForFonts);
     Desktop.onUpdateReady(() => {
       progressPutAway = false;
       showUpdateNote();

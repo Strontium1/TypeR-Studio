@@ -246,6 +246,52 @@ const psdPicture = async (file, parts, longest) => {
   return createImageBitmap(image);
 };
 
+// `from` drawn at half its size on `to` (half its size, rounded up), as PS.halve does in
+// photoshop.js: Chrome makes a picture smaller by reading the four pixels nearest each point,
+// and a screentone shown small beats into a moiré. Each pixel here is the weighted mean of the
+// sixteen around the four it stands for (1 3 3 1 each way, from four reads between pixels);
+// on the outer ring, where those would fall off the picture, the mean of the four.
+const halve = (from, to) => {
+  const W = to.width;
+  const H = to.height;
+  const ctx = to.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "low";
+  if (W > 2 && H > 2) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(1, 1, W - 2, H - 2);
+    ctx.clip();
+    let n = 0;
+    for (const dy of [-0.75, 0.75]) {
+      for (const dx of [-0.75, 0.75]) {
+        ctx.globalAlpha = 1 / ++n;
+        ctx.drawImage(from, -dx / 2, -dy / 2, from.width / 2, from.height / 2);
+      }
+    }
+    ctx.restore();
+  }
+  const pairsX = Math.floor(from.width / 2);
+  const pairsY = Math.floor(from.height / 2);
+  const part = (x0, x1, y0, y1) => {
+    if (x1 <= x0 || y1 <= y0) return;
+    ctx.drawImage(from, x0 * 2, y0 * 2, Math.min(from.width, x1 * 2) - x0 * 2, Math.min(from.height, y1 * 2) - y0 * 2, x0, y0, x1 - x0, y1 - y0);
+  };
+  // Two by two, and the last pixel of an odd side alone
+  const box = (x0, x1, y0, y1) => {
+    const midX = Math.max(x0, Math.min(x1, pairsX));
+    const midY = Math.max(y0, Math.min(y1, pairsY));
+    part(x0, midX, y0, midY);
+    part(midX, x1, y0, midY);
+    part(x0, midX, midY, y1);
+    part(midX, x1, midY, y1);
+  };
+  box(0, 1, 0, H);
+  if (W > 1) box(W - 1, W, 0, H);
+  box(1, W - 1, 0, 1);
+  if (H > 1) box(1, W - 1, H - 1, H);
+};
+
 // A PNG, a JPEG or a WebP, made smaller
 const imagePicture = async (file, longest) => {
   const full = await createImageBitmap(file);
@@ -256,10 +302,20 @@ const imagePicture = async (file, longest) => {
   const outH = Math.max(1, Math.round(height * scale));
   let bitmap;
   if (typeof OffscreenCanvas === "function") {
+    // Halved first while the half stays at least ¾ as large (see halve): drawn small at once,
+    // a screentone beats into a moiré
+    let from = full;
+    while (from.width / 2 >= outW * 0.75 && from.height / 2 >= outH * 0.75) {
+      const half = new OffscreenCanvas(Math.ceil(from.width / 2), Math.ceil(from.height / 2));
+      halve(from, half);
+      if (from !== full) from.width = from.height = 0;
+      from = half;
+    }
     const canvas = new OffscreenCanvas(outW, outH);
     const ctx = canvas.getContext("2d");
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(full, 0, 0, outW, outH);
+    ctx.drawImage(from, 0, 0, outW, outH);
+    if (from !== full) from.width = from.height = 0;
     bitmap = canvas.transferToImageBitmap();
   } else bitmap = await createImageBitmap(full, { resizeWidth: outW, resizeHeight: outH, resizeQuality: "high" });
   full.close();

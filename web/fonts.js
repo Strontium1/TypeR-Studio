@@ -650,6 +650,103 @@
     return installedScan;
   };
 
+  /* ------------------------ fonts installed while TypeR is open ------------------------ */
+
+  // The browser reads the computer's fonts once: one installed afterwards isn't in its list, and
+  // isn't found by its name either, until the browser starts again. The desktop app reads the
+  // files added to the font folders since it started, and they're loaded from their bytes.
+  const diskSeen = new Map(); // file -> "size:date" already read
+  const addDiskFont = async (buffer) => {
+    let names = {};
+    try {
+      names = readNames(buffer);
+    } catch (error) {
+      return false;
+    }
+    const ps = names.ps;
+    const known = ps && fonts.get(ps);
+    if (!ps || (known && known.ready)) return false;
+    const css = cssNameOf(ps);
+    const face = new FontFace(css, buffer);
+    try {
+      await face.load();
+    } catch (error) {
+      return false;
+    }
+    document.fonts.add(face);
+    try {
+      measures.set(ps, readMeasures(buffer));
+    } catch (error) {
+      measures.set(ps, null);
+    }
+    put(ps, Object.assign({}, known, { name: names.full || ps, postScriptName: ps, family: names.family || ps, style: names.style || "Regular", source: "local", css, weight: 400, italic: false, ready: true, guessed: false, url: URL.createObjectURL(new Blob([buffer])) }));
+    missing.delete(ps);
+    return true;
+  };
+  const readDiskFonts = async () => {
+    const desktop = window.TypeRDesktop;
+    if (!desktop || typeof desktop.newFonts !== "function") return 0;
+    const files = await desktop.newFonts().catch(() => []);
+    let added = 0;
+    for (const { file, key } of files || []) {
+      if (diskSeen.get(file) === key) continue;
+      diskSeen.set(file, key);
+      const bytes = await desktop.readFont(file).catch(() => null);
+      if (!bytes || !bytes.byteLength) continue;
+      const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      let pieces = [];
+      try {
+        pieces = splitCollection(buffer);
+      } catch (error) {
+        continue;
+      }
+      for (const piece of pieces) if (await addDiskFont(piece)) added++;
+    }
+    return added;
+  };
+
+  // A font not found before, looked for again by its name, as ensure does
+  const lookAgain = (ps) => {
+    const src = `local(${quote(ps)})`;
+    const face = new FontFace(cssNameOf(ps), src);
+    return face.load().then(() => {
+      document.fonts.add(face);
+      const known = fonts.get(ps);
+      put(ps, Object.assign({ name: ps, postScriptName: ps, family: ps, style: "Regular", guessed: !known, source: "local", weight: 400, italic: false }, known, { css: face.family, src, ready: true }));
+      missing.delete(ps);
+      return true;
+    }, () => false);
+  };
+
+  // Looks again for the fonts installed on the computer: { added, found }, how many fonts are new
+  // to TypeR and which of the fonts not found are there now. `byName` (asked by the user): the
+  // fonts not found are also looked for again by their names, which a browser started since can
+  // find. One look at a time; asked during one, it looks once more after it.
+  let refreshing = null;
+  let refreshAgain = false;
+  const refreshInstalled = (byName) => {
+    if (refreshing) {
+      refreshAgain = true;
+      return refreshing;
+    }
+    refreshing = (async () => {
+      const wanted = Array.from(missing);
+      const added = await readDiskFonts();
+      if (installedListed) await useInstalled().catch(() => 0);
+      // Still missing until found: the text keeps being drawn with another font meanwhile
+      const back = byName ? (await Promise.all(wanted.filter((ps) => missing.has(ps)).map(lookAgain))).filter(Boolean).length : 0;
+      if (added || back) changed();
+      return { added, found: wanted.filter((ps) => !isMissing(ps)) };
+    })().finally(() => {
+      refreshing = null;
+      if (refreshAgain) {
+        refreshAgain = false;
+        refreshInstalled().catch(() => null);
+      }
+    });
+    return refreshing;
+  };
+
   /* ------------------------- font files, kept in the browser ------------------------- */
 
   // The name table of a TrueType or OpenType file
@@ -922,6 +1019,7 @@
     canListInstalled,
     useInstalled,
     installedListed: () => installedListed,
+    refreshInstalled,
     addFiles,
     removeFile,
     loadedFiles: () => Array.from(fonts.values()).filter((font) => font.source === "file").sort((a, b) => a.name.localeCompare(b.name)),

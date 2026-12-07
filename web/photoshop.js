@@ -1540,7 +1540,7 @@
             xs.push(boxes[0].rtl ? boxes[0].right : boxes[0].left);
             for (let k = 1; k <= boxes.length; k++) xs.push(starts && !starts.has(k) ? xs[k - 1] : boxes[k - 1].rtl ? boxes[k - 1].left : boxes[k - 1].right);
           }
-          rel.push(Object.assign({ start, end, xs, baseline: line.baseline, top: line.baseline - ascent, bottom: line.baseline + descent, size }, boxes && boxes.length === xs.length - 1 ? { boxes, rtl } : {}));
+          rel.push(Object.assign({ start, end, xs, baseline: line.baseline, top: line.baseline - ascent, bottom: line.baseline + descent, size, hyphen: Boolean(runs.hyphenated) }, boxes && boxes.length === xs.length - 1 ? { boxes, rtl } : {}));
         } while (at < lineEnd);
         lineStart = lineEnd;
       });
@@ -2578,6 +2578,92 @@
     }
     return Math.max(canvas.width, canvas.height) > gpuSide;
   };
+  // Chrome makes a picture smaller by reading the four pixels nearest each point, whatever
+  // smoothing is asked for: a screentone shown at 30% loses most of its dots and the rest beat
+  // into a moiré. Halved, each pixel can be the weighted mean of the sixteen around the four it
+  // stands for (1 3 3 1 each way, from four reads between pixels); halved again and again, the
+  // small picture's pixels stand for all those they cover, and a screentone reads as a grey.
+  // `halve` draws `from` at half its size on `to` (a canvas half its size, rounded up), all of
+  // it or the part `left`…`bottom` of `to`. On the page's outer ring of pixels, where those
+  // reads would fall off the page, each pixel is the mean of the four it stands for.
+  const halve = (from, to, left = 0, top = 0, right = to.width, bottom = to.height) => {
+    if (right <= left || bottom <= top) return;
+    const W = to.width;
+    const H = to.height;
+    const ctx = to.getContext("2d");
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "low";
+    ctx.clearRect(left, top, right - left, bottom - top);
+    const l = Math.max(left, 1);
+    const t = Math.max(top, 1);
+    const r = Math.min(right, W - 1);
+    const b = Math.min(bottom, H - 1);
+    if (r > l && b > t) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(l, t, r - l, b - t);
+      ctx.clip();
+      // From two pixels further on each side than the reads reach, so that none is cut short
+      const sx = Math.max(0, l * 2 - 2);
+      const sy = Math.max(0, t * 2 - 2);
+      const sw = Math.min(from.width, r * 2 + 2) - sx;
+      const sh = Math.min(from.height, b * 2 + 2) - sy;
+      let n = 0;
+      for (const dy of [-0.75, 0.75]) {
+        for (const dx of [-0.75, 0.75]) {
+          ctx.globalAlpha = 1 / ++n;
+          ctx.drawImage(from, sx, sy, sw, sh, (sx - dx) / 2, (sy - dy) / 2, sw / 2, sh / 2);
+        }
+      }
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+    // Two by two, and the last pixel of an odd side alone, so that a part comes out as the whole
+    const pairsX = Math.floor(from.width / 2);
+    const pairsY = Math.floor(from.height / 2);
+    const part = (x0, x1, y0, y1) => {
+      if (x1 <= x0 || y1 <= y0) return;
+      const sx = x0 * 2;
+      const sy = y0 * 2;
+      ctx.drawImage(from, sx, sy, Math.min(from.width, x1 * 2) - sx, Math.min(from.height, y1 * 2) - sy, x0, y0, x1 - x0, y1 - y0);
+    };
+    const box = (x0, x1, y0, y1) => {
+      const midX = Math.max(x0, Math.min(x1, pairsX));
+      const midY = Math.max(y0, Math.min(y1, pairsY));
+      part(x0, midX, y0, midY);
+      part(midX, x1, y0, midY);
+      part(x0, midX, midY, y1);
+      part(midX, x1, midY, y1);
+    };
+    if (left === 0) box(0, 1, top, bottom);
+    if (right === W && W > 1) box(W - 1, W, top, bottom);
+    if (top === 0) box(Math.max(left, 1), Math.min(right, W - 1), 0, 1);
+    if (bottom === H && H > 1) box(Math.max(left, 1), Math.min(right, W - 1), H - 1, H);
+    ctx.restore();
+  };
+  // `source` made `width` × `height` (smaller): halved while the half stays at least ¾ as
+  // large, then drawn (as the page on screen is, see pageAt in app.js)
+  const smaller = (source, width, height) => {
+    width = Math.max(1, Math.round(width));
+    height = Math.max(1, Math.round(height));
+    let from = source;
+    while (from.width / 2 >= width * 0.75 && from.height / 2 >= height * 0.75) {
+      const to = newCanvas(from.width / 2, from.height / 2);
+      halve(from, to);
+      if (from !== source) from.width = from.height = 0;
+      from = to;
+    }
+    if (from.width === width && from.height === height && from !== source) return from;
+    const canvas = newCanvas(width, height);
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(from, 0, 0, width, height);
+    if (from !== source) from.width = from.height = 0;
+    return canvas;
+  };
   const offCardCopy = (picture) => {
     const canvas = newCanvas(picture.width, picture.height);
     canvas.getContext("2d", { willReadFrequently: true }).putImageData(picture.getContext("2d").getImageData(0, 0, picture.width, picture.height), 0, 0);
@@ -2937,6 +3023,19 @@
         c.translate(-op.source.x, -op.source.y);
         if (op.clip.canvas) c.drawImage(op.clip.canvas, op.clip.x, op.clip.y);
         else c.fillRect(op.clip.x, op.clip.y, op.clip.width, op.clip.height);
+      }
+      // `replace` (the Patch Tool's): in place of what was there, through the selection's edge,
+      // so a patch more transparent than the layer leaves it so: what was there is taken away as
+      // much as the selection covers, and the patch added in
+      if (op.replace && !op.atop && op.clip) {
+        // Only where the patch has pixels: a layer's pixels beyond the page stay
+        ctx.beginPath();
+        ctx.rect(op.source.x, op.source.y, op.source.canvas.width, op.source.canvas.height);
+        ctx.clip();
+        ctx.globalCompositeOperation = "destination-out";
+        if (op.clip.canvas) ctx.drawImage(op.clip.canvas, op.clip.x, op.clip.y);
+        else ctx.fillRect(op.clip.x, op.clip.y, op.clip.width, op.clip.height);
+        ctx.globalCompositeOperation = "lighter";
       }
       ctx.drawImage(shape, op.source.x, op.source.y);
     } else if (op.t === "fill" && !op.clip.canvas) {
@@ -10136,9 +10235,9 @@
 
   // The lines of a text as the Line Breaks window sees them: its characters in a row,
   // with no line break and no added hyphen, and the places it breaks
-  const lineModel = (layer, doc) => {
+  // `rows`: its lines when they aren't TypeR's own (Photoshop's, read from its pixels)
+  const lineModel = (layer, doc, rows = relativeLayout(layer.params.layerText, doc.resolution).wrapped) => {
     const lt = layer.params.layerText;
-    const rows = relativeLayout(lt, doc.resolution).wrapped;
     const base = (lt.textStyleRange && lt.textStyleRange[0] && lt.textStyleRange[0].textStyle) || {};
     const chars = [];
     const breaks = [];
@@ -10458,6 +10557,17 @@
     if (layer.warp) return layer;
     const box = boxOf(layer, doc);
     return shifted(layer, x - box.xMid, y - box.yMid, doc);
+  };
+
+  // A text as Harmonize Text Sizes sets it (harmonize.js): `ratio` times its size, its lines broken at
+  // `breaks` when given (places in its line model, which a size doesn't change), the middle of
+  // its ink at (x, y) when given and where it was otherwise
+  const harmonized = (layer, doc, change) => {
+    const before = boxOf(layer, doc);
+    let next = layer;
+    if (change.ratio && Math.abs(change.ratio - 1) > 1e-6) next = Object.assign({}, next, { params: scaledTextParams(next.params, change.ratio), raster: null });
+    if (change.breaks) next = layerWithBreaks(next, doc, lineModel(next, doc), change.breaks);
+    return centredOn(next, doc, change.x === undefined ? before.xMid : change.x, change.y === undefined ? before.yMid : change.y);
   };
 
   // A layer and everything inside it, if it is a folder
@@ -11934,6 +12044,97 @@
     });
   };
 
+  // The Patch Tool's layer: the pixel layer `layerId`, or TypeR Clean (null if there is none)
+  const patchLayer = (doc, layerId) => (layerId ? doc.state.layers.find((item) => item.id === layerId && item.kind === "raster") : doc.state.layers.find((item) => item.clean)) || null;
+  // How far the patch's source may be from the selection: kept on the page, except on a side
+  // the selection already leaves
+  const patchShift = (doc, selection, dx, dy) => {
+    const b = selection.bounds;
+    const keep = (value, low, high) => Math.max(Math.min(0, low), Math.min(Math.max(0, high), Math.round(value)));
+    return [keep(dx, -b.left, doc.width - b.right), keep(dy, -b.top, doc.height - b.bottom)];
+  };
+  // What the Patch Tool reads, `rect` of the page, drawn on `ctx` from its corner: the page as
+  // it shows without its texts; or, alone, the layer's own pixels, as they are, whatever its
+  // opacity, blending or clipping (they are what the patch goes back into)
+  // `at`: how far right on `ctx` it goes (paintDoc sets its own transform)
+  const patchArea = (doc, layer, sampleAll, rect, ctx, at = 0) => {
+    if (sampleAll || !layer) {
+      paintDoc(doc, ctx, { x: at - rect.left, y: -rect.top, keep: true, skip: (item) => item.kind === "text", rect: { left: rect.left, top: rect.top, right: rect.left + rect.width, bottom: rect.top + rect.height } });
+      return;
+    }
+    const visual = rasterVisual(layer, doc);
+    if (!visual || !visual.canvas) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(at, 0, rect.width, rect.height);
+    ctx.clip();
+    ctx.drawImage(visual.canvas, at + visual.x - rect.left, visual.y - rect.top);
+    ctx.restore();
+  };
+
+  // The Patch Tool's blend (patch-blend.js), in its own worker, started the first time; in the
+  // page itself if the browser refuses workers
+  let blendWorker = null;
+  let blendJobs = 0;
+  const blendWaiting = new Map();
+  const startBlendWorker = () => {
+    if (blendWorker !== null) return blendWorker;
+    blendWorker = new Promise((resolve) => {
+      let candidate = null;
+      let ready = false;
+      // Refused or never ready: the blend is done in the page from then on. Stopped once it
+      // worked (it ran out of memory on a huge selection): the next patch starts a new one.
+      const lost = () => {
+        if (candidate) candidate.terminate();
+        blendWorker = ready ? null : Promise.resolve(false);
+        resolve(false);
+        blendWaiting.forEach((job) => job.reject(new Error("The blend worker stopped.")));
+        blendWaiting.clear();
+      };
+      try {
+        candidate = new Worker("patch-blend.js");
+      } catch (error) {
+        lost();
+        return;
+      }
+      const late = setTimeout(lost, 15000);
+      candidate.onerror = () => {
+        clearTimeout(late);
+        lost();
+      };
+      candidate.onmessage = ({ data }) => {
+        if (data.ready) {
+          clearTimeout(late);
+          ready = true;
+          resolve(candidate);
+          return;
+        }
+        const job = blendWaiting.get(data.id);
+        if (!job) return;
+        if (data.progress !== undefined) {
+          if (job.progress) job.progress(data.progress);
+          return;
+        }
+        blendWaiting.delete(data.id);
+        if (data.error) job.reject(new Error(data.error));
+        else job.resolve(data.result);
+      };
+    });
+    return blendWorker;
+  };
+  const patchBlend = async (payload, progress) => {
+    const worker = await startBlendWorker();
+    if (!worker) {
+      if (!window.TypeRPatchBlend) throw new Error("patch-blend.js isn't loaded.");
+      return window.TypeRPatchBlend.blend(payload, progress);
+    }
+    return new Promise((resolve, reject) => {
+      const id = ++blendJobs;
+      blendWaiting.set(id, { resolve, reject, progress });
+      worker.postMessage({ id, payload }, [payload.target.buffer, payload.source.buffer, payload.mask.buffer]);
+    });
+  };
+
   // Whether what is right around the stroke is a screentone: a pattern that repeats itself,
   // close by, in two directions. A line repeats along itself only; letters, not that closely.
   // If so, the pixels it was read on (those close to the stroke), else null.
@@ -12916,17 +13117,14 @@
       firePanelEvent(EVENT_SELECT);
       return copies.length;
     },
-    // A layer's look (a text's without its words), from one layer to others
+    // A layer's style, as in Photoshop: its stroke, its effects and its blending, from one layer
+    // to others. A text's font, size, colour and paragraph stay its own.
     copyLayerStyle() {
       const doc = app.doc;
       const id = doc && doc.state.activeIds[doc.state.activeIds.length - 1];
       const layer = doc && doc.state.layers.find((item) => item.id === id);
       if (!layer) return false;
-      const lt = layer.kind === "text" ? layer.params.layerText : null;
       app.styleClipboard = {
-        text: lt ? clone(lt.textStyleRange[0].textStyle) : null,
-        paragraph: lt ? clone(lt.paragraphStyleRange[0].paragraphStyle) : null,
-        antiAlias: lt ? lt.antiAlias : null,
         stroke: layer.stroke ? clone(layer.stroke) : null,
         effects: styleable(layer) && layer.effects ? clone(layer.effects) : null,
         blend: layer.blend,
@@ -12964,11 +13162,7 @@
           }
           return styled;
         }
-        const next = Object.assign({}, layer);
-        if (layer.kind !== "text" || held.text) {
-          next.blend = held.blend;
-          next.opacity = held.opacity;
-        }
+        const next = Object.assign({}, layer, { blend: held.blend, opacity: held.opacity });
         // A pixel layer takes the stroke and the effects too, as in Photoshop (not the
         // Background, which has none)
         if (styleable(layer) && layer.kind === "raster" && !layer.isBackground) {
@@ -12977,25 +13171,10 @@
           if (held.fill !== undefined) Object.assign(next, { knockout: false, fill: held.fill < 1 ? held.fill : undefined });
         }
         if (layer.kind !== "text") return next;
-        // From a pixel layer or a folder, a text takes what they have in common: the stroke, the
-        // effects and the blending, its letters as they are (not an SFX's, drawn from its recipe)
-        if (!held.text) {
-          if (inSfx(layer)) return layer;
-          return Object.assign(next, { blend: held.blend, opacity: held.opacity, stroke: held.stroke ? clone(held.stroke) : null, effects: held.effects ? clone(held.effects) : undefined, knockout: held.fill <= 0, fill: held.fill > 0 && held.fill < 1 ? held.fill : undefined, raster: null });
-        }
-        const box = boxOf(layer, doc);
-        next.params = clone(layer.params);
-        const lt = next.params.layerText;
-        lt.textStyleRange.forEach((range) => { range.textStyle = clone(held.text); });
-        lt.paragraphStyleRange.forEach((range) => { range.paragraphStyle = Object.assign(range.paragraphStyle, clone(held.paragraph)); });
-        if (held.antiAlias) lt.antiAlias = held.antiAlias;
-        next.stroke = held.stroke ? clone(held.stroke) : null;
-        if (!inSfx(layer)) {
-          next.effects = held.effects ? clone(held.effects) : undefined;
-          if (held.fill !== undefined) Object.assign(next, { knockout: held.fill <= 0, fill: held.fill > 0 && held.fill < 1 ? held.fill : undefined });
-        }
-        next.raster = null;
-        return boxShape(lt) ? next : centredOn(next, doc, box.xMid, box.yMid);
+        // A text takes the stroke, the effects and the blending, its letters as they are (not an
+        // SFX's, drawn from its recipe, which keeps its stroke and its Fill)
+        if (inSfx(layer)) return layer;
+        return Object.assign(next, { stroke: held.stroke ? clone(held.stroke) : null, effects: held.effects ? clone(held.effects) : undefined, knockout: held.fill <= 0, fill: held.fill > 0 && held.fill < 1 ? held.fill : undefined, raster: null });
       });
       if (layers.every((layer, at) => layer === doc.state.layers[at])) return;
       commitState(doc, "Paste Layer Style", { layers });
@@ -14418,6 +14597,168 @@
       const painted = layers.find((item) => (layer ? item.id === layer.id : item.clean));
       return painted && !chainOf(painted, new Map(layers.map((item) => [item.id, item]))).visible ? "hidden" : "done";
     },
+    /* ---- the Patch Tool ---- */
+    // Where the patch's source would be, `dx`, `dy` from the selection: the drag stops where the
+    // selection would leave the page, as nothing can be read beyond. A selection already partly
+    // off the page isn't pushed back onto it.
+    patchOffset(selection, dx, dy) {
+      const doc = app.doc;
+      return doc && selection ? patchShift(doc, selection, dx, dy) : [0, 0];
+    },
+    // A selection as an alpha picture { canvas, x, y } or a rectangle { x, y, width, height }
+    selectionClip: (selection) => (selection ? clipOf(selection, 0, 0) : null),
+    // The page as the Patch Tool reads it, `rect` of it, on `ctx` from its corner (its preview)
+    patchArea: (doc, layerId, sampleAll, rect, ctx) => patchArea(doc, patchLayer(doc, layerId), sampleAll, rect, ctx),
+    // The Patch Tool: what is under `selection` is replaced with what is `dx`, `dy` from it, its
+    // tones made to meet the page around ("source"), or that is laid there ("destination"), and
+    // the selection goes with it. `mode`: "normal", healed (patch-blend.js: `transparent`,
+    // `diffusion` 1 to 7), or "content", made again from that area by Content-Aware Fill. Onto
+    // the pixel layer `layerId`, or TypeR Clean (made under the texts if there is none).
+    // `sampleAll`: read the page as it shows, without its texts; else only the layer's own
+    // pixels. Long on a large selection: progress goes 0 to 1.
+    async patch({ doc, layerId, selection, dx, dy, mode, direction, transparent, diffusion, sampleAll }, progress) {
+      if (!doc || !app.docs.includes(doc) || !selection) return "none";
+      const layerNow = () => patchLayer(doc, layerId);
+      let layer = layerNow();
+      if (layerId && !layer) return "gone";
+      if (layer && lockOf(layer, "pixels")) {
+        emit("layer-locked");
+        return "locked";
+      }
+      const b = selection.bounds;
+      const [ox, oy] = patchShift(doc, selection, dx, dy);
+      if (!ox && !oy) return "none";
+      const toDestination = direction === "destination";
+      // Where the patch goes and where it is read, as offsets of the selection
+      const goes = toDestination ? [ox, oy] : [0, 0];
+      const reads = toDestination ? [0, 0] : [ox, oy];
+      const shift = [reads[0] - goes[0], reads[1] - goes[1]];
+      // The page within a rectangle, as the patch reads it. What is off the page is its nearest
+      // pixel on the page: the edge the patch meets stays whole when the source is by the edge.
+      const pixelsOf = (left, top, width, height) => {
+        const l = Math.max(0, left);
+        const t = Math.max(0, top);
+        const r = Math.min(doc.width, left + width);
+        const btm = Math.min(doc.height, top + height);
+        const out = new Uint8ClampedArray(width * height * 4);
+        if (r <= l || btm <= t) return out;
+        const canvas = newCanvas(r - l, btm - t);
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        patchArea(doc, layer, sampleAll, { left: l, top: t, width: r - l, height: btm - t }, ctx);
+        const data = ctx.getImageData(0, 0, r - l, btm - t).data;
+        if (l === left && t === top && r - l === width && btm - t === height) return data;
+        const w = r - l;
+        for (let y = 0; y < height; y++) {
+          const sy = Math.max(t, Math.min(btm - 1, top + y)) - t;
+          for (let x = 0; x < width; x++) {
+            const sx = Math.max(l, Math.min(r - 1, left + x)) - l;
+            out.set(data.subarray((sy * w + sx) * 4, (sy * w + sx) * 4 + 4), (y * width + x) * 4);
+          }
+        }
+        return out;
+      };
+      // The selection's alpha within a rectangle, the selection moved by `at`
+      const maskOf = (left, top, width, height, at) => {
+        const canvas = newCanvas(width, height);
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        const clip = clipOf(selection, -at[0], -at[1]);
+        if (clip.canvas) ctx.drawImage(clip.canvas, clip.x - left, clip.y - top);
+        else ctx.fillRect(clip.x - left, clip.y - top, clip.width, clip.height);
+        const data = ctx.getImageData(0, 0, width, height).data;
+        const mask = new Uint8Array(width * height);
+        for (let i = 0; i < mask.length; i++) mask[i] = data[i * 4 + 3];
+        return mask;
+      };
+      // Where the patch goes, on the page, a pixel wider all around for the edge it has to meet
+      const left = Math.max(0, b.left + goes[0] - 1);
+      const top = Math.max(0, b.top + goes[1] - 1);
+      const right = Math.min(doc.width, b.right + goes[0] + 1);
+      const bottom = Math.min(doc.height, b.bottom + goes[1] + 1);
+      const width = right - left;
+      const height = bottom - top;
+      if (width <= 0 || height <= 0) return "none";
+      const mask = maskOf(left, top, width, height, goes);
+      if (!mask.some((value) => value)) return "none";
+      let result = null;
+      if (mode === "content") {
+        // The hole with what is around it, and beside it the area it is made from: Content-Aware
+        // Fill reads only there, however far it is on the page
+        const margin = Math.max(12, Math.min(160, Math.round(Math.max(b.width, b.height) * 0.2)));
+        const hole = { left: Math.max(0, left - margin), top: Math.max(0, top - margin), right: Math.min(doc.width, right + margin), bottom: Math.min(doc.height, bottom + margin) };
+        const from = { left: Math.max(0, left + shift[0] - margin), top: Math.max(0, top + shift[1] - margin), right: Math.min(doc.width, right + shift[0] + margin), bottom: Math.min(doc.height, bottom + shift[1] + margin) };
+        if (from.right <= from.left || from.bottom <= from.top) return "none";
+        const gapBetween = 16;
+        const hw = hole.right - hole.left;
+        const hh = hole.bottom - hole.top;
+        const fw = from.right - from.left;
+        const fh = from.bottom - from.top;
+        const W = hw + gapBetween + fw;
+        const H = Math.max(hh, fh);
+        const whole = newCanvas(W, H);
+        const c = whole.getContext("2d", { willReadFrequently: true });
+        const placed = (rect, x) => patchArea(doc, layer, sampleAll, { left: rect.left, top: rect.top, width: rect.right - rect.left, height: rect.bottom - rect.top }, c, x);
+        placed(hole, 0);
+        placed(from, hw + gapBetween);
+        const data = c.getImageData(0, 0, W, H).data;
+        const holeMask = new Uint8Array(W * H);
+        const source = new Uint8Array(W * H);
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) if (mask[y * width + x]) holeMask[(y + top - hole.top) * W + x + left - hole.left] = 1;
+        }
+        // Not what is being replaced, where the area overlaps it: it would come back
+        const away = maskOf(from.left, from.top, fw, fh, goes);
+        let known = 0;
+        for (let y = 0; y < fh; y++) {
+          for (let x = 0; x < fw; x++) {
+            const i = y * W + hw + gapBetween + x;
+            if (away[y * fw + x]) continue;
+            source[i] = 1;
+            if (data[i * 4 + 3] >= 128) known++;
+          }
+        }
+        // An empty layer, read alone, has nothing to make it from
+        if (!known) return "none";
+        const filled = await inpaint({ data, width: W, height: H, mask: holeMask, source }, { adapt: true }, progress);
+        result = new Uint8ClampedArray(width * height * 4);
+        for (let y = 0; y < height; y++) {
+          const from4 = ((y + top - hole.top) * W + left - hole.left) * 4;
+          result.set(filled.subarray(from4, from4 + width * 4), y * width * 4);
+        }
+      } else {
+        const target = pixelsOf(left, top, width, height);
+        const source = pixelsOf(left + shift[0], top + shift[1], width, height);
+        result = await patchBlend({ width, height, target, source, mask, mode: transparent ? "transparent" : "normal", diffusion }, progress);
+      }
+      // Meanwhile the page may have closed, or the layer gone
+      if (!app.docs.includes(doc)) return "gone";
+      layer = layerNow();
+      if (layerId && !layer) return "gone";
+      if (layer && lockOf(layer, "pixels")) return "locked";
+      const pixels = newCanvas(width, height);
+      pixels.getContext("2d").putImageData(new ImageData(result, width, height), 0, 0);
+      const clip = clipOf(selection, -goes[0], -goes[1]);
+      const opFor = (onto) => {
+        const lx = onto.dx || 0;
+        const ly = onto.dy || 0;
+        const edge = clip.canvas ? { canvas: clip.canvas, x: clip.x - lx, y: clip.y - ly } : { x: clip.x - lx, y: clip.y - ly, width: clip.width, height: clip.height };
+        // In place of what was there: a patch can be more transparent than it
+        const op = { t: "patch", source: { canvas: pixels, x: left - lx, y: top - ly }, clip: edge, replace: true };
+        if (lockOf(onto, "transparency")) op.atop = true;
+        return op;
+      };
+      const layers = layer ? replaceLayer(doc, layer, { paint: (layer.paint || NONE).concat([opFor(layer)]) }) : paintOnCleanLayer(doc.state.layers, opFor);
+      const change = { layers };
+      // Laid at the destination, the selection goes there with it, as in Photoshop
+      if (toDestination && doc.state.selection === selection) {
+        const moved = translateSelection(selection, ox, oy);
+        Object.assign(change, { selection: moved, lastSelection: moved });
+      }
+      commitState(doc, "Patch Tool", change);
+      // Another page may be shown by now: its outline stays its own
+      if (change.selection && doc === app.doc) emit("selection", change.selection);
+      const painted = layers.find((item) => (layer ? item.id === layer.id : item.clean));
+      return painted && !chainOf(painted, new Map(layers.map((item) => [item.id, item]))).visible ? "hidden" : "done";
+    },
     /* ---- the Gradient tool ---- */
     // `spec`: { type, start, end (page pixels), stops: [{ at, r, g, b, a }], method, reverse,
     // opacity, dither }. `where`: { kind: "layer" | "mask" | "quick" | "clip" | "new", id }: a
@@ -14918,18 +15259,48 @@
     // `orientation`: "vertical" for Photoshop's Vertical Type, its lines from top to bottom
     // (x, y is then the top of its first line, or the top right of its box). Its lines start
     // at the top, as a Chinese or Japanese page sets them, where a horizontal text is centred.
-    newText(x, y, value, box, orientation) {
+    // `look` (from newTextLook): the style it takes instead of the Type tool's settings
+    newText(x, y, value, box, orientation, look) {
       const doc = app.doc;
       if (!doc) return null;
       const d = app.textDefaults;
       const text = value || "";
       const way = orientation === "vertical" ? "vertical" : "horizontal";
-      const style = { fontPostScriptName: d.font, fontName: d.family, fontStyleName: d.style, size: d.size, impliedFontSize: d.size, autoLeading: true, tracking: 0, horizontalScale: 100, verticalScale: 100, ligature: d.ligature, textLanguage: d.language, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : "metricsKern", color: { red: app.fg.r, green: app.fg.g, blue: app.fg.b } };
-      const params = { layerText: { textKey: text, antiAlias: d.antiAlias || "antiAliasSmooth", textClickPoint: { horizontal: (x / doc.width) * 100, vertical: (y / doc.height) * 100 }, textStyleRange: [{ from: 0, to: text.length, textStyle: style }], paragraphStyleRange: [{ from: 0, to: text.length, paragraphStyle: Object.assign({ alignment: way === "vertical" ? "left" : "center", autoLeadingPercentage: 1.2 }, d.hyphenate ? { hyphenate: true } : {}) }], textShape: [box ? { textType: "box", orientation: way, box: Object.assign({ verticalAlign: d.verticalAlign }, box) } : { textType: "point", orientation: way }] } };
-      const layer = newTextLayer(doc, params, null, text || "Text");
+      const style = look ? clone(look.style) : { fontPostScriptName: d.font, fontName: d.family, fontStyleName: d.style, size: d.size, impliedFontSize: d.size, autoLeading: true, tracking: 0, horizontalScale: 100, verticalScale: 100, ligature: d.ligature, textLanguage: d.language, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : "metricsKern", color: { red: app.fg.r, green: app.fg.g, blue: app.fg.b } };
+      // A paragraph set the other way round keeps its leading, not its alignment
+      const paragraph = Object.assign({ alignment: way === "vertical" ? "left" : "center", autoLeadingPercentage: 1.2 }, look ? clone(look.paragraph) : d.hyphenate ? { hyphenate: true } : {});
+      if (look && look.vertical !== (way === "vertical")) paragraph.alignment = way === "vertical" ? "left" : "center";
+      const params = { layerText: { textKey: text, antiAlias: (look && look.antiAlias) || d.antiAlias || "antiAliasSmooth", textClickPoint: { horizontal: (x / doc.width) * 100, vertical: (y / doc.height) * 100 }, textStyleRange: [{ from: 0, to: text.length, textStyle: style }], paragraphStyleRange: [{ from: 0, to: text.length, paragraphStyle: paragraph }], textShape: [box ? { textType: "box", orientation: way, box: Object.assign({ verticalAlign: d.verticalAlign }, box) } : { textType: "point", orientation: way }] } };
+      const layer = newTextLayer(doc, params, look && look.stroke, text || "Text");
       commitState(doc, "Type Tool", { layers: addNewTexts(doc.state.layers, [layer], textSpotOf(doc)), activeIds: [layer.id] });
       firePanelEvent(EVENT_SELECT);
       return layer;
+    },
+    // What a new text looks like when it doesn't follow the Type tool's settings (Settings >
+    // Style of new text). `from.layer`, a text layer: the style of its first letters and of its
+    // paragraph, at the size it shows, without its effects, as in Photoshop. `from.style`, a
+    // style of TypeR's panel: all of it, its stroke too, as the panel would paste it, in the
+    // panel's text direction (`from.direction`).
+    newTextLook(from) {
+      const doc = app.doc;
+      if (!doc || !from) return null;
+      if (from.layer && from.layer.kind === "text") {
+        const lt = from.layer.params.layerText;
+        const style = clone(lt.textStyleRange[0].textStyle);
+        style.size = shownSize(style);
+        style.impliedFontSize = style.size;
+        if (style.impliedLeading) style.leading = style.impliedLeading;
+        if (style.leading) style.impliedLeading = style.leading;
+        // What only some letters had: a kerning, a shift off the baseline
+        ["kerning", "baselineShift", "impliedBaselineShift"].forEach((field) => delete style[field]);
+        return { style, paragraph: clone(lt.paragraphStyleRange[0].paragraphStyle || {}), antiAlias: lt.antiAlias, stroke: null, vertical: verticalOf(lt) };
+      }
+      if (from.style && from.style.textProps) {
+        const params = withDirection(followTextDefaults(paramsFromStyle(from.style, "", null, null, doc.resolution)), from.direction);
+        const lt = params.layerText;
+        return { style: lt.textStyleRange[0].textStyle, paragraph: lt.paragraphStyleRange[0].paragraphStyle, antiAlias: lt.antiAlias, stroke: from.style.stroke, vertical: verticalOf(lt) };
+      }
+      return null;
     },
     setText(id, value, coalesce) {
       const doc = app.doc;
@@ -14965,6 +15336,248 @@
       clearTimeout(typingTold);
       if (coalesce === "typing") typingTold = setTimeout(() => firePanelEvent(EVENT_HISTORY), TYPING_PAUSE);
       else firePanelEvent(EVENT_HISTORY);
+    },
+    // Why a text can't be split (see splitText), or null: locked or in a locked folder, an SFX's
+    // letter or a letter given an outline, warped, in perspective or reshaped, or across two pages
+    splitTextRefusal(layer, doc = app.doc) {
+      if (!doc || !layer || layer.kind !== "text") return "layer";
+      const byId = new Map(doc.state.layers.map((item) => [item.id, item]));
+      for (let at = layer; at; at = at.group ? byId.get(at.group) : null) if (at.locked) return "locked";
+      const parent = layer.group && byId.get(layer.group);
+      if (layer.sfx || (parent && parent.sfx)) return "sfx";
+      if (layer.warp || outlineOk(layer.outline) || meshOk(layer.mesh) || (window.TypeRTextWarp && window.TypeRTextWarp.on(layer.envelope))) return "warped";
+      if (layer.across) return "across";
+      return null;
+    },
+    // Photoshop's Layer via Cut, for letters: the letters `from`–`to` of a text on a layer of
+    // their own, just above it, with its look, and nothing moves on the page. Each part (those
+    // letters, and what is left) is moved so that its letters land where they are drawn. Lines
+    // taken from the middle leave empty lines, so what is left stays one text; a part whose lines
+    // can't all go back by the same move (a word cut from a centred line, above whole lines) is
+    // cut again between them. The first part left keeps the layer.
+    // The new layers that hold the letters, or why it can't be done: those of splitTextRefusal,
+    // "empty" (only spaces), "whole" (nothing would be left), "overflow" (letters hidden by a
+    // box too small), "bidi" (part of a line read from right to left), "moves" (no way of
+    // keeping every letter in place: a tab, justified lines).
+    splitText(id, from, to) {
+      const doc = app.doc;
+      const layer = doc && doc.state.layers.find((item) => item.id === id && item.kind === "text");
+      const refused = ops.splitTextRefusal(layer, doc);
+      if (refused) return refused;
+      const lt = layer.params.layerText;
+      const text = String(lt.textKey || "");
+      const blank = (ch) => /\s/.test(ch);
+      // A letter of the text itself, not a break or a hyphen put in
+      const own = (c) => text[c.at] === c.ch && !blank(c.ch);
+      const styles = lt.textStyleRange;
+      const styleAt = (at) => (styles.find((range) => at >= range.from && at < range.to) || styles[styles.length - 1]).textStyle;
+      const paragraphs = lt.paragraphStyleRange;
+      const paragraphAt = (at) => paragraphs.find((range) => at >= range.from && at < range.to) || paragraphs[paragraphs.length - 1];
+      // Typed in, a text from a PSD keeps breaking its lines as Photoshop did (see fitOf)
+      const fit = layer.raster && boxShape(lt) ? fitOf(layer, doc) : 0;
+      // A paragraph that doesn't say which way it reads reads as its first letter does: a part
+      // starting with other letters keeps the way the whole text read
+      const direction = directionOf(lt);
+      const said = paragraphs[0] && paragraphs[0].paragraphStyle && paragraphs[0].paragraphStyle.directionType;
+      // A part as a text of its own, in the same box at the same place
+      const textOf = (chars) => {
+        const params = clone(layer.params);
+        const set = params.layerText;
+        set.textKey = chars.map((c) => c.ch).join("");
+        set.textStyleRange = rangesFromStyles(chars.map((c) => styleAt(c.at)), styles[0].textStyle);
+        const ranges = [];
+        chars.forEach((c, k) => {
+          const range = paragraphAt(c.at);
+          const last = ranges[ranges.length - 1];
+          if (last && last.range === range) last.to = k + 1;
+          else ranges.push({ range, from: k, to: k + 1 });
+        });
+        set.paragraphStyleRange = ranges.map((item) => Object.assign(clone(item.range), { from: item.from, to: item.to }));
+        if (!said && (firstStrongOf(set.textKey) || "ltr") !== direction) set.paragraphStyleRange.forEach((range) => { range.paragraphStyle = Object.assign({}, range.paragraphStyle, { directionType: direction === "rtl" ? "dirRightToLeft" : "dirLeftToRight" }); });
+        if (fit) boxShape(set).box.fit = fit;
+        return Object.assign({}, layer, { params, raster: null, source: null, name: set.textKey.replace(/[\r\n]+/g, " ").substring(0, 60) || layer.name });
+      };
+      // Where each letter is drawn, as TypeR sets the text: Photoshop's own pixels, which a text
+      // opened from a PSD shows, go once it is typed in or split
+      const all = [];
+      for (let at = 0; at < text.length; at++) all.push({ ch: text[at], at });
+      const drawn = caretLines(textOf(all), doc);
+      const lineAt = (at) => drawn.find((line) => at >= line.start && at < line.end);
+      // A letter a box too small hides would show once split
+      if (all.some((c) => !blank(c.ch) && !lineAt(c.at))) return "overflow";
+      // Without the spaces and line breaks at either end; with its hyphen when it ends where
+      // Hyphenate cut a word
+      const trim = (chars) => {
+        let a = 0;
+        let b = chars.length;
+        while (a < b && blank(chars[a].ch)) a++;
+        while (b > a && blank(chars[b - 1].ch)) b--;
+        const out = chars.slice(a, b);
+        const last = out[out.length - 1];
+        const line = last && own(last) && lineAt(last.at);
+        if (line && line.hyphen && last.at === line.end - 1) out.push({ ch: "-", at: last.at });
+        return out;
+      };
+      const lettersOf = (a, b) => trim(all.slice(a, b));
+      from = Math.max(0, Math.min(text.length, from));
+      to = Math.max(from, Math.min(text.length, to));
+      const picked = lettersOf(from, to);
+      if (!picked.length) return "empty";
+      const before = lettersOf(0, from);
+      const after = lettersOf(to, text.length);
+      if (!before.length && !after.length) return "whole";
+      // Characters set side by side in a vertical text (Tate-Chu-Yoko) stay together
+      const together = (at) => pairsOfText(lt).some(([a, b]) => at > a && at < b) || styles.some((range) => range.textStyle.baselineDirection === "cross" && at > range.from && at < range.to);
+      if (verticalOf(lt) && (together(from) || together(to))) return "moves";
+      // A line read from right to left is cut whole only: its letters are measured as the
+      // browser shapes them alone, not in their words
+      const ownOf = (chars) => chars.filter(own);
+      const ends = (chars) => [ownOf(chars)[0], ownOf(chars).slice(-1)[0]];
+      const [first, last] = ends(picked);
+      const lineEnds = (line) => ends(all.slice(line.start, line.end));
+      if ([first, last].some((c, k) => { const line = lineAt(c.at); return line.boxes && lineEnds(line)[k].at !== c.at; })) return "bidi";
+      // The letter's far edge (where the next one starts), which a kerning before it doesn't
+      // change: kerned to the letter before, its near edge is
+      const edgeOf = (line, k) => {
+        const xs = line.xs;
+        for (let j = k + 1; j < xs.length; j++) if (xs[j] !== xs[k]) return xs[j];
+        return xs[k];
+      };
+      // A line read from right to left: where its letters reach on the left
+      const leftOf = (line, ks) => Math.min(...ks.map((k) => line.boxes[k].left));
+      // The lines of a part as it is set: how far along its lines (dx) and across them (dy)
+      // each goes back to where it was. `same`: they break where the text's own did. `lost`: a
+      // letter isn't drawn. `uneven`: a line whose letters can't all go back by one move.
+      const linesOf = (piece, chars) => {
+        let same = true;
+        let uneven = false;
+        let count = 0;
+        const seen = new Set();
+        const rows = caretLines(piece, doc).map((line) => {
+          const ks = [];
+          for (let k = line.start; k < line.end; k++) if (own(chars[k])) ks.push(k);
+          count += ks.length;
+          if (!ks.length) return { start: line.start, shift: null };
+          const was = lineAt(chars[ks[0]].at);
+          if (ks.some((k) => lineAt(chars[k].at) !== was)) {
+            same = false;
+            uneven = true;
+          }
+          if (seen.has(was)) same = false;
+          seen.add(was);
+          const dy = was.baseline - line.baseline;
+          if (line.boxes || was.boxes) {
+            if (!line.boxes || !was.boxes) {
+              uneven = true;
+              return { start: line.start, shift: null };
+            }
+            return { start: line.start, shift: [leftOf(was, ks.map((k) => chars[k].at - was.start)) - leftOf(line, ks.map((k) => k - line.start)), dy] };
+          }
+          const along = (k) => edgeOf(was, chars[k].at - was.start) - edgeOf(line, k - line.start);
+          const dx = along(ks[0]);
+          if (Math.abs(along(ks[ks.length - 1]) - dx) > 0.5) uneven = true;
+          return { start: line.start, shift: [dx, dy] };
+        });
+        return { rows, same, uneven, lost: count < ownOf(chars).length };
+      };
+      // The same letters, a line break wherever the text broke a line by itself (with its
+      // hyphen when Hyphenate cut a word there): so a part's lines are the text's
+      const brokenAsDrawn = (chars) => {
+        const out = [];
+        let prev = null;
+        let since = [];
+        chars.forEach((c) => {
+          if (blank(c.ch)) {
+            since.push(c);
+            return;
+          }
+          const on = own(c) ? lineAt(c.at) : prev && prev.line;
+          if (prev && on !== prev.line && !since.some((s) => s.ch === "\r" || s.ch === "\n")) {
+            if (prev.line.hyphen && out[out.length - 1].ch !== "-") out.push({ ch: "-", at: prev.c.at });
+            out.push({ ch: "\r", at: prev.c.at });
+          } else out.push(...since);
+          since = [];
+          out.push(c);
+          prev = { c, line: on };
+        });
+        return out;
+      };
+      const near = (a, b) => Math.abs(a[0] - b[0]) < 0.5 && Math.abs(a[1] - b[1]) < 0.5;
+      const MOVES = {};
+      // A part, moved where its letters were: one layer, or one for each run of lines that go
+      // back by the same move
+      const place = (chars) => {
+        let piece = textOf(chars);
+        let set = linesOf(piece, chars);
+        if (!set.same || set.lost) {
+          const broken = brokenAsDrawn(chars);
+          const again = textOf(broken);
+          const tried = linesOf(again, broken);
+          if (!tried.lost && (tried.same || set.lost)) {
+            chars = broken;
+            piece = again;
+            set = tried;
+          }
+        }
+        if (set.lost || set.uneven) throw MOVES;
+        const rows = set.rows.filter((row) => row.shift);
+        if (!rows.length) return [piece];
+        const cuts = [];
+        let lead = rows[0];
+        rows.forEach((row) => {
+          if (near(row.shift, lead.shift)) return;
+          cuts.push(row.start);
+          lead = row;
+        });
+        if (cuts.length) return [0].concat(cuts).map((at, k) => trim(chars.slice(at, k < cuts.length ? cuts[k] : chars.length))).filter((part) => part.length).flatMap(place);
+        // Along and across its lines, on the page: a turned or vertical text goes the way it is set
+        const [dx, dy] = rows[0].shift;
+        const turn = layTurnOf(piece);
+        const x = turn ? turn[0] * dx + turn[2] * dy : dx;
+        const y = turn ? turn[1] * dx + turn[3] * dy : dy;
+        const point = piece.params.layerText.textClickPoint;
+        point.horizontal += (x / doc.width) * 100;
+        point.vertical += (y / doc.height) * 100;
+        return [piece];
+      };
+      let left;
+      let cut;
+      try {
+        cut = place(picked);
+        // Lines taken from the middle leave empty lines in their place, as one would type them,
+        // each as high as the line it stands for. A word taken from inside a line leaves two
+        // parts, and so does a gap that can't be kept.
+        const above = before.length ? drawn.indexOf(lineAt(ownOf(before).slice(-1)[0].at)) : -1;
+        const below = after.length ? drawn.indexOf(lineAt(ownOf(after)[0].at)) : -1;
+        left = null;
+        if (above >= 0 && below > above) {
+          const gap = Array.from({ length: below - above }, (_, k) => ({ ch: "\r", at: k ? drawn[above + k].start : before[before.length - 1].at }));
+          try {
+            left = place(before.concat(gap, after));
+          } catch (error) {
+            if (error !== MOVES) throw error;
+          }
+        }
+        if (!left) left = [before, after].filter((part) => part.length).flatMap(place);
+      } catch (error) {
+        if (error === MOVES) return "moves";
+        throw error;
+      }
+      // The first part left keeps the layer, its id and its place; the others are new
+      const kept = Object.assign(left[0], { id: layer.id });
+      const fresh = (piece) => Object.assign(piece, { id: newId(), isBackground: false, clean: false, link: undefined, raw: piece.raw ? Object.assign({}, piece.raw) : undefined });
+      const added = left.slice(1).map(fresh).concat(cut.map(fresh));
+      const layers = doc.state.layers.slice();
+      const at = layers.indexOf(layer);
+      layers[at] = kept;
+      // Above the layers clipped to it, which keep clipping to what is left
+      let slot = at + 1;
+      if (!layer.clipping) while (slot < layers.length && layers[slot].clipping && (layers[slot].group || null) === (layer.group || null)) slot++;
+      layers.splice(slot, 0, ...added);
+      const ids = cut.map((piece) => piece.id);
+      commitState(doc, "Split Text", { layers, activeIds: ids });
+      firePanelEvent(EVENT_SELECT);
+      return ids;
     },
     // Font, size, leading, colour, alignment: on all the selected text layers, or on the
     // letters of `range` when text is selected in the editor. A patch can be a function of
@@ -15131,6 +15744,14 @@
       if (!next && !doc.preview) return;
       doc.preview = next;
       emit("render");
+    },
+    // Texts changed together, on the page in front or another one open: one step of history.
+    // `coalesce`: what several calls made in a row share, to be one step together.
+    setTexts(doc, changed, name, coalesce) {
+      if (!doc || !changed.length) return;
+      const byId = new Map(changed.map((layer) => [layer.id, layer]));
+      commitState(doc, name, { layers: doc.state.layers.map((layer) => byId.get(layer.id) || layer) }, coalesce);
+      if (doc === app.doc) firePanelEvent(EVENT_HISTORY);
     },
     setLineBreaks(id, model, breaks) {
       const doc = app.doc;
@@ -17379,6 +18000,8 @@
     GRAYSCALE,
     RGB,
     offCard,
+    halve,
+    smaller,
     canvasFits,
     visualOf,
     boxOf,
@@ -17462,6 +18085,12 @@
     lockOf,
     groupVisual: (group, doc) => groupVisual(group, doc),
     centredOn,
+    bubbleBodyAt,
+    // The page's pixels without its texts, as bubbleBodyAt reads them: the same object until they change
+    pagePixels: (doc) => sampleData(doc, true),
+    harmonized,
+    // How many pixels of the page one unit of a text's size is, and that unit ("pixelsUnit" or "pointsUnit")
+    typeUnitOf: (doc) => ({ unit: typeUnitAt(doc.resolution), pixels: (pointsPerTypeUnit(typeUnitAt(doc.resolution), doc.resolution) * doc.resolution) / 72 }),
     get fonts() { return Fonts.list(); },
     extensionId: EXTENSION_ID,
     activeTextLayer,

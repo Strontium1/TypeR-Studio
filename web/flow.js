@@ -429,15 +429,10 @@
       }).catch(() => {});
     };
 
+    // Made smaller in halves, its screentones without a moiré (see PS.halve)
     const small = (source, width, height, longest) => {
       const scale = Math.min(1, longest / Math.max(width, height));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(width * scale));
-      canvas.height = Math.max(1, Math.round(height * scale));
-      const ctx = canvas.getContext("2d");
-      ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-      return canvas;
+      return PS.smaller(source, width * scale, height * scale);
     };
     const setPicture = (slot, picture) => {
       drop(slot);
