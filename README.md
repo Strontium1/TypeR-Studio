@@ -52,7 +52,7 @@ All the tools typesetters and cleaners have always dreamed of, in one place.
 ## Contributing
 
 Contributions are welcome. Open a pull request, or an issue if you want to report a problem or
-suggest an idea. You can also reach me on Discord: **sakushi**.
+suggest an idea. You can also reach me on Discord: **sakoushi**.
 
 The web app's code is in [`web/`](web) and the desktop app's in [`desktop/`](desktop), which has
 its own [README](desktop/README.md).

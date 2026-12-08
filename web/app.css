@@ -125,6 +125,8 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .obar label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
 .obar label > * { color: var(--text); }
 .obar input[type="number"] { width: 52px; }
+/* A colour's square keeps its size when the bar has more than fits: squeezed, it was a thin line or nothing */
+.obar input[type="color"] { flex: none; }
 .obar__tool { display: flex; align-items: center; gap: 6px; padding-right: 12px; margin-right: 0; border-right: 1px solid var(--line); height: 22px; color: var(--muted); }
 .obar__tool svg { width: 18px; height: 18px; }
 .obar__group { display: inline-flex; gap: 1px; }
@@ -1305,6 +1307,10 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .bsave__format.is-on { border-color: var(--blue-dark); }
 .bsave__format.is-off { opacity: 0.55; }
 .modal__body .bsave__name { font-weight: 700; letter-spacing: 0.03em; }
+/* The format, and the name of its subfolder on the same line */
+.bsave__top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-height: 24px; }
+.modal__body .bsave__sub { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
+.modal__body .bsave__sub input { width: 130px; height: 24px; color: var(--text); }
 .bsave__options { display: grid; gap: 8px; padding-left: 21px; }
 .bsave__options:empty { display: none; }
 .bsave__format:not(.is-on) .bsave__options { opacity: 0.4; pointer-events: none; }
@@ -1614,6 +1620,14 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .levels__values input { width: 62px; height: 24px; text-align: center; font-variant-numeric: tabular-nums; }
 .levels__foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
 .levels__where { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+/* Image > Brightness/Contrast: its two sliders on one grid, however long their names */
+.bc-props { display: grid; grid-template-columns: max-content minmax(0, 1fr) 64px; align-items: center; gap: 10px 8px; }
+.modal__body .bc-props__row { display: contents; }
+.modal__body .bc-props__row input[type="range"] { width: 100%; height: auto; }
+.bc-props > :not(.bc-props__row) { grid-column: 1 / -1; }
+.bc-props__line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.bc-props__line .btn { min-height: 26px; padding: 0 10px; }
+.bc-props__line .btn:disabled { opacity: 0.4; cursor: default; }
 /* Layer > Blending Options: a rail of the effects, each with its switch, and the chosen one's
    settings beside it. The page shows as it is around the window, which moves by its title. */
 .modal.fxdlg { --fx-label: 100px; --fx-hole: var(--ui-dark); width: min(632px, calc(100vw - 16px)); max-width: none; max-height: calc(100dvh - 16px); overflow: hidden; border-radius: 8px; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px rgb(var(--tint-rgb) / 0.04); }

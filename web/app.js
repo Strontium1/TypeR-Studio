@@ -895,7 +895,8 @@
   // of a picture start, for a page shown small), with a margin for the smoothing to read past
   // the screen's edges. Null when that part is large too: a page shown small, drawn whole.
   let onScreen = null;
-  const partOnScreen = (doc, x, y, zoom) => {
+  let onScreenMeta = null;
+  const partOnScreen = (doc, x, y, zoom, dirty) => {
     const pad = Math.ceil(4 / Math.min(1, zoom));
     const edge = (value, size, up) => Math.max(0, Math.min(size, (up ? Math.ceil(value / 64) : Math.floor(value / 64)) * 64));
     const left = edge((-under.l - x) / zoom - pad, doc.width, false);
@@ -904,15 +905,30 @@
     const height = edge((stageH + under.b - y) / zoom + pad, doc.height, true) - top;
     if (width <= 0 || height <= 0) return { width: 0, height: 0 };
     if (width * height > 8e6) return null;
+    let fresh = false;
     if (!onScreen || onScreen.width < width || onScreen.height < height) {
       onScreen = document.createElement("canvas");
       onScreen.width = width;
       onScreen.height = height;
       onScreen.getContext("2d", { willReadFrequently: true });
+      fresh = true;
     }
     const c = onScreen.getContext("2d");
-    c.globalCompositeOperation = "copy";
-    c.drawImage(docCanvas, left, top, width, height, 0, 0, width, height);
+    if (!fresh && dirty && onScreenMeta && onScreenMeta.doc === doc && onScreenMeta.left === left && onScreenMeta.top === top && onScreenMeta.width === width && onScreenMeta.height === height) {
+      const dl = Math.max(left, Math.floor(dirty.left));
+      const dt = Math.max(top, Math.floor(dirty.top));
+      const dr = Math.min(left + width, Math.ceil(dirty.right));
+      const db = Math.min(top + height, Math.ceil(dirty.bottom));
+      if (dr > dl && db > dt) {
+        c.globalCompositeOperation = "source-over";
+        c.clearRect(dl - left, dt - top, dr - dl, db - dt);
+        c.drawImage(docCanvas, dl, dt, dr - dl, db - dt, dl - left, dt - top, dr - dl, db - dt);
+      }
+    } else {
+      c.globalCompositeOperation = "copy";
+      c.drawImage(docCanvas, left, top, width, height, 0, 0, width, height);
+      onScreenMeta = { doc, left, top, width, height };
+    }
     return { canvas: onScreen, left, top, width, height };
   };
   // The page shown below 75% (in the screen's pixels) comes from a copy of it made smaller in
@@ -1014,25 +1030,31 @@
   // in as they are read.
   let pageStamp = 0;
   let shownAs = "";
+  let shownView = "";
   // The picture on screen is drawn at the size it shows: small pages stay sharp
-  const blit = () => {
+  const blit = (dirty) => {
     const ratio = dpr();
     const w = Math.round((stageW + under.l + under.r) * ratio);
     const h = Math.round((stageH + under.t + under.b) * ratio);
     const quality = pinch || gesture || performance.now() < quickUntil ? "low" : "high";
-    const as = app.doc && settings.workspace !== "flow" ? [app.doc.id, pageStamp, app.doc.width, app.doc.height, w, h, under.l, under.t, Math.round(app.doc.view.x), Math.round(app.doc.view.y), app.doc.view.zoom, quality].join(" ") : "";
-    if (as && as === shownAs && ui.canvas.width === w && ui.canvas.height === h) return;
+    const viewKey = app.doc && settings.workspace !== "flow" ? [app.doc.id, app.doc.width, app.doc.height, w, h, under.l, under.t, Math.round(app.doc.view.x), Math.round(app.doc.view.y), app.doc.view.zoom, quality].join(" ") : "";
+    const as = viewKey ? `${viewKey} ${pageStamp}` : "";
+    const sameSize = ui.canvas.width === w && ui.canvas.height === h;
+    if (as && as === shownAs && sameSize) return;
+    const partial = Boolean(dirty && viewKey && viewKey === shownView && sameSize);
     shownAs = as;
-    if (ui.canvas.width !== w || ui.canvas.height !== h) {
+    shownView = viewKey;
+    if (!sameSize) {
       ui.canvas.width = w;
       ui.canvas.height = h;
     }
     const ctx = ui.canvas.getContext("2d");
     ctx.setTransform(ratio, 0, 0, ratio, under.l * ratio, under.t * ratio);
-    ctx.clearRect(-under.l, -under.t, stageW + under.l + under.r, stageH + under.t + under.b);
     const doc = app.doc;
     if (!doc) {
+      ctx.clearRect(-under.l, -under.t, stageW + under.l + under.r, stageH + under.t + under.b);
       onScreen = null;
+      onScreenMeta = null;
       return;
     }
     const v = doc.view;
@@ -1040,10 +1062,33 @@
     const y = Math.round(v.y);
     const dw = doc.width * v.zoom;
     const dh = doc.height * v.zoom;
+    let visL = -under.l;
+    let visT = -under.t;
+    let visR = stageW + under.r;
+    let visB = stageH + under.b;
+    if (partial) {
+      const margin = Math.ceil(4 * Math.max(1, v.zoom)) + 4;
+      const cl = Math.max(visL, Math.floor((x + dirty.left * v.zoom - margin) * ratio) / ratio);
+      const ct = Math.max(visT, Math.floor((y + dirty.top * v.zoom - margin) * ratio) / ratio);
+      const cr = Math.min(visR, Math.ceil((x + dirty.right * v.zoom + margin) * ratio) / ratio);
+      const cb = Math.min(visB, Math.ceil((y + dirty.bottom * v.zoom + margin) * ratio) / ratio);
+      if (cr <= cl || cb <= ct) return;
+      visL = cl;
+      visT = ct;
+      visR = cr;
+      visB = cb;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(visL, visT, visR - visL, visB - visT);
+      ctx.clip();
+      ctx.clearRect(visL, visT, visR - visL, visB - visT);
+    } else {
+      ctx.clearRect(visL, visT, visR - visL, visB - visT);
+    }
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = pinch || gesture || performance.now() < quickUntil ? "low" : "high";
+    ctx.imageSmoothingQuality = quality;
     // In Flow, the other pages on screen first
-    const flowing = Flow ? Flow.drawUnder(ctx) : false;
+    const flowing = !partial && Flow ? Flow.drawUnder(ctx) : false;
     if (!checker) {
       const tile = document.createElement("canvas");
       tile.width = tile.height = 16;
@@ -1056,32 +1101,55 @@
       checker = ctx.createPattern(tile, "repeat");
     }
     ctx.fillStyle = checker;
-    ctx.fillRect(x, y, dw, dh);
+    const fx0 = Math.max(x, visL);
+    const fy0 = Math.max(y, visT);
+    const fx1 = Math.min(x + dw, visR);
+    const fy1 = Math.min(y + dh, visB);
+    if (fx1 > fx0 && fy1 > fy0) ctx.fillRect(fx0, fy0, fx1 - fx0, fy1 - fy0);
     ctx.imageSmoothingEnabled = v.zoom < 2;
     // While something moves, speed: the sharp picture comes when it stops
     ctx.imageSmoothingQuality = quality;
     const small = v.zoom * ratio * 2 <= 1 / SMALL ? pageAt(v.zoom * ratio) : null;
-    const part = !small && PS.offCard(docCanvas) ? partOnScreen(doc, x, y, v.zoom) : null;
-    if (!part) onScreen = null;
+    const part = !small && PS.offCard(docCanvas) ? partOnScreen(doc, x, y, v.zoom, partial ? dirty : null) : null;
+    if (!part) {
+      onScreen = null;
+      onScreenMeta = null;
+    }
     if (small) ctx.drawImage(small, x, y, dw, dh);
-    else if (!part) ctx.drawImage(docCanvas, x, y, dw, dh);
-    else if (part.width && part.height) ctx.drawImage(part.canvas, 0, 0, part.width, part.height, x + part.left * v.zoom, y + part.top * v.zoom, part.width * v.zoom, part.height * v.zoom);
+    else if (!part) {
+      const pad = Math.ceil(4 / Math.min(1, v.zoom));
+      const sx = Math.max(0, Math.floor((visL - x) / v.zoom) - pad);
+      const sy = Math.max(0, Math.floor((visT - y) / v.zoom) - pad);
+      const sr = Math.min(doc.width, Math.ceil((visR - x) / v.zoom) + pad);
+      const sb = Math.min(doc.height, Math.ceil((visB - y) / v.zoom) + pad);
+      if (sr > sx && sb > sy) ctx.drawImage(docCanvas, sx, sy, sr - sx, sb - sy, x + sx * v.zoom, y + sy * v.zoom, (sr - sx) * v.zoom, (sb - sy) * v.zoom);
+    } else if (part.width && part.height) {
+      const pad = Math.ceil(4 / Math.min(1, v.zoom));
+      const sx = Math.max(0, Math.floor((visL - x) / v.zoom) - part.left - pad);
+      const sy = Math.max(0, Math.floor((visT - y) / v.zoom) - part.top - pad);
+      const sr = Math.min(part.width, Math.ceil((visR - x) / v.zoom) - part.left + pad);
+      const sb = Math.min(part.height, Math.ceil((visB - y) / v.zoom) - part.top + pad);
+      if (sr > sx && sb > sy) ctx.drawImage(part.canvas, sx, sy, sr - sx, sb - sy, x + (part.left + sx) * v.zoom, y + (part.top + sy) * v.zoom, (sr - sx) * v.zoom, (sb - sy) * v.zoom);
+    }
     // In Flow, open on the side of the page it faces, two by two
     if (flowing) Flow.frameFront(ctx, x, y, dw, dh);
-    else {
+    else if (!partial || visL <= x + 1 || visT <= y + 1 || visR >= x + dw - 1 || visB >= y + dh - 1) {
       ctx.strokeStyle = "#111";
       ctx.lineWidth = 1;
       ctx.strokeRect(x - 0.5, y - 0.5, dw + 1, dh + 1);
     }
+    if (partial) ctx.restore();
     if (flowing) Flow.drawOver(ctx);
   };
   // A canvas the browser emptied (its graphics card lost, the window back from sleep) is drawn again
   ["contextlost", "contextrestored"].forEach((type) => ui.canvas.addEventListener(type, () => {
     shownAs = "";
+    shownView = "";
     schedule(false);
   }));
   document.addEventListener("visibilitychange", () => {
     shownAs = "";
+    shownView = "";
     if (!document.hidden) schedule(false);
   });
 
@@ -1096,6 +1164,7 @@
   const paintNow = () => {
     paintRequest = 0;
     const doc = app.doc;
+    let dirty = null;
     if (doc && needCompose) {
       if (docCanvas.width !== doc.width || docCanvas.height !== doc.height) {
         docCanvas.width = doc.width;
@@ -1105,9 +1174,11 @@
       if (composeAll || composedDoc !== doc || !composeRect) {
         PS.paintDoc(doc, docCanvas.getContext("2d"), { screen: true });
         pageChanged(null);
+        onScreenMeta = null;
       } else if (composeRect.right > composeRect.left && composeRect.bottom > composeRect.top) {
         PS.paintDoc(doc, docCanvas.getContext("2d"), { rect: composeRect, screen: true });
         pageChanged(composeRect);
+        dirty = composeRect;
       }
       composedDoc = doc;
       pageStamp++;
@@ -1118,11 +1189,13 @@
     // Nothing on screen: no reason to hold a page's worth of pixels, or the closed page
     if (!doc) {
       composedDoc = null;
+      onScreen = null;
+      onScreenMeta = null;
       docCanvas.width = 1;
       docCanvas.height = 1;
       pageHalves.splice(0).forEach((half) => (half.canvas.width = half.canvas.height = 0));
     }
-    blit();
+    blit(dirty);
     placeScrollbars();
     drawOverlay();
     placeTaskBar();
@@ -2208,6 +2281,8 @@
   // sends. Only the main button's press.
   let ringOnly = false;
   const turnsAnywhere = (event) => !ringOnly && !ui.editor.hidden && Boolean(editing) && !pixelControls && Boolean(turnControls) && (IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey) && !event.altKey && !event.getModifierState("AltGraph") && !(event.button > 0) && !Shell.touch && !isFinger(event);
+  // With the same key, a drag that starts inside the box moves the text, as in Photoshop
+  const movesTyped = (event) => typingOnPage() && (IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey) && !event.altKey && !event.getModifierState("AltGraph") && event.button === 0 && !Shell.touch && !isFinger(event) && Boolean(event.target.closest && event.target.closest(".editor"));
   // In the ring just outside the box, which turns with or without the key
   const inRotateRing = (event) => {
     ringOnly = true;
@@ -2290,6 +2365,7 @@
     const placed = t.place && t.doc === app.doc && t.state === t.doc.state;
     endTransform();
     if (placed) ops.rollbackHistory(t.place.index);
+    if (t.place) placeNextDropped(t);
   };
   const commitTransform = () => {
     const t = transformOf();
@@ -2309,6 +2385,7 @@
     endTransform();
     if (t.place) {
       settlePlace(t, matrix, unchanged);
+      placeNextDropped(t);
       return;
     }
     if (unchanged) return;
@@ -2361,9 +2438,11 @@
       dy: b * place.xMid + d * place.yMid + f - doc.height / 2,
     });
   };
-  const beginPlace = (bitmap, name, source) => {
+  const beginPlace = (bitmap, name, source, at) => {
     const doc = app.doc;
-    const t = placeLayer(bitmap, name, source, pastePoint(doc));
+    // In the middle of the page, as in Photoshop, wherever the view is; of the selection when
+    // there is one. Dropped on the page, where it was let go.
+    const t = placeLayer(bitmap, name, source, at || (doc.state.selection ? pastePoint(doc) : [doc.width / 2, doc.height / 2]));
     if (!t) return false;
     t.sx = t.sy = placeFit(doc, bitmap);
     showTransform();
@@ -3276,6 +3355,8 @@
     }
     ui.stage.style.cursor = "";
     app.tool = tool;
+    // Its own selection mode, unless the review of Remove Text on Several Pages lends one
+    if (!(textBatch && textBatch.review)) app.selectionMode = toolSelectionMode(tool);
     ui.stage.dataset.tool = tool;
     rememberPairTool(tool);
     // A group shows the tool last chosen in it, by its list or by its key
@@ -4085,8 +4166,11 @@
   // The wheel over a number changes it, one per notch. A panel that scrolls keeps the wheel
   // over the name and the rest of the row, unless the field has the focus: scrolling past a
   // number must not change it. Over the field itself, the wheel is meant for the number.
+  // A number changed by whole steps lands on whole numbers, as in Photoshop: 32.55 goes up to
+  // 33 and down to 32, not to 33.55. A field with finer steps of its own keeps them.
+  const wholeFrom = (input, value, by) => (by && !(Number(input.step) % 1 > 0) && !Number.isInteger(value) ? (by > 0 ? Math.floor(value) : Math.ceil(value)) : value);
   const addSteps = (input) => (steps, shift) => {
-    input.value = Math.round(withinLimits(input, (Number(input.value) || 0) + steps * (shift ? 10 : 1)) * 100) / 100;
+    input.value = Math.round(withinLimits(input, wholeFrom(input, Number(input.value) || 0, steps) + steps * (shift ? 10 : 1)) * 100) / 100;
     input.dispatchEvent(new Event("change"));
   };
   // The steps a turn of the wheel makes: one per notch
@@ -4203,8 +4287,9 @@
         if (!scrubbing && Math.abs(moved.clientX - start) < (moved.pointerType === "touch" ? 8 : 3)) return;
         scrubbing = true;
         dragged = true;
-        value = withinLimits(input, value + (moved.clientX - last) * (moved.shiftKey ? 10 : 1));
-        last = moved.clientX;
+        const by = Math.round(moved.clientX - last) * (moved.shiftKey ? 10 : 1);
+        value = withinLimits(input, wholeFrom(input, value, by) + by);
+        last += Math.round(moved.clientX - last);
         input.value = Math.round(value * 100) / 100;
         if (!frame) frame = requestAnimationFrame(commit);
       };
@@ -4450,8 +4535,9 @@
   };
   // Font families the browser has already resolved in this session, so applying them on scroll is cheap
   const seenPreviewFonts = new Set();
-  // `chosen`: what to do with the family picked, when it isn't for the selected texts
-  const openFontMenu = (anchor, current, chosen) => {
+  // `chosen`: what to do with the family picked, when it isn't for the selected texts;
+  // `tryOn`, with it: how to show a font only tried out (its face; null takes it back)
+  const openFontMenu = (anchor, current, chosen, tryOn) => {
     const back = document.activeElement;
     const rowHeight = Shell.touch ? 50 : 30;
     const OVERSCAN = 2;
@@ -4495,16 +4581,20 @@
 
     // The font under the pointer, or reached with the arrows, shows on the selected texts at
     // once, as in Photoshop: only shown, until it is picked. Not for a list with a use of its
-    // own (`chosen`), which has no text to show it on. Debounced lightly so gliding across
-    // dozens of fonts doesn't load every intermediate face.
-    const shownOn = chosen ? null : { doc: app.doc, range: editRange(), ids: (editRange() ? [editing] : activeTexts()).map((layer) => layer.id), family: current, asked: 0 };
+    // own (`chosen`), which has no text to show it on, unless it says how (`tryOn`), and then
+    // off the list it is shown no more. Debounced lightly so gliding across dozens of fonts
+    // doesn't load every intermediate face.
+    const shownOn = chosen ? (tryOn ? { family: current, asked: 0 } : null) : { doc: app.doc, range: editRange(), ids: (editRange() ? [editing] : activeTexts()).map((layer) => layer.id), family: current, asked: 0 };
+    const canTry = () => Boolean(shownOn) && (Boolean(tryOn) || shownOn.ids.length > 0);
     let tryTimer = 0;
     const applyTryFont = (family, face) => {
-      if (!shownOn || !shownOn.ids.length || shownOn.family === family) return;
+      if (!canTry() || shownOn.family === family) return;
       shownOn.family = family;
       const asked = ++shownOn.asked;
       const show = (patch) => {
-        if (asked === shownOn.asked && app.doc === shownOn.doc) ops.previewTextStyle(shownOn.ids, patch, shownOn.range);
+        if (asked !== shownOn.asked) return;
+        if (tryOn) tryOn(patch ? picked : null);
+        else if (app.doc === shownOn.doc) ops.previewTextStyle(shownOn.ids, patch, shownOn.range);
       };
       // Back on the texts' own font: as they were, each with its own face
       const picked = family === current ? null : (face || mainFace(facesOf(family)));
@@ -4512,7 +4602,7 @@
       else Fonts.ensure(picked.postScriptName).then((ready) => show(ready === false ? null : { fontPostScriptName: picked.postScriptName, fontName: picked.family, fontStyleName: picked.style }));
     };
     const tryFont = (family, face) => {
-      if (!shownOn || !shownOn.ids.length) return;
+      if (!canTry()) return;
       if (tryTimer) {
         clearTimeout(tryTimer);
         tryTimer = 0;
@@ -4532,7 +4622,8 @@
       shownOn.asked++;
       shownOn.family = current;
       // On the page it was shown on, should another have come in front meanwhile
-      ops.previewTextStyle(shownOn.ids, null, null, shownOn.doc);
+      if (tryOn) tryOn(null);
+      else ops.previewTextStyle(shownOn.ids, null, null, shownOn.doc);
     };
 
     let found = [];
@@ -4909,7 +5000,10 @@
       const row = event.target.closest(".font-menu__item");
       // A finger on the list scrolls it: nothing to show until a font is tapped
       if (row && row._index !== active) setActive(row._index, false, event.pointerType !== "touch");
+      // Back on the list, on the row still lit: shown again
+      else if (row && tryOn && !tryTimer && event.pointerType !== "touch" && found[active] && shownOn.family !== found[active].family) tryFont(found[active].family, found[active].face);
     });
+    if (tryOn) list.addEventListener("pointerleave", (event) => { if (event.pointerType !== "touch") untryFont(); });
     // The search keeps the focus, and the star doesn't pick the font
     list.addEventListener("mousedown", (event) => {
       if (event.target.closest(".font-menu__star")) event.preventDefault();
@@ -5742,6 +5836,78 @@
       console.warn("TypeR web: could not keep the Magic Wand's settings", error);
     }
   };
+  // The painting tools' Opacity (1 to 100 %) and Smoothing (0 to 100 %), each tool its own, as
+  // in Photoshop. They come back after a reload too.
+  const STORE_PAINT = "typer.web.paint";
+  const OPACITY_TOOLS = new Set(["brush", "eraser", "stamp", "historyBrush"]);
+  const SMOOTHING_TOOLS = new Set(["brush", "eraser"]);
+  const paintPrefs = { opacity: {}, smoothing: {} };
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(STORE_PAINT)) || {};
+    [["opacity", OPACITY_TOOLS, 1], ["smoothing", SMOOTHING_TOOLS, 0]].forEach(([field, tools, min]) => {
+      tools.forEach((tool) => {
+        const value = saved[field] && saved[field][tool];
+        if (typeof value === "number" && value >= min && value <= 100) paintPrefs[field][tool] = Math.round(value);
+      });
+    });
+  } catch (error) {
+    console.warn("TypeR web: could not read the painting tools' settings", error);
+  }
+  const keepPaint = () => {
+    try {
+      window.localStorage.setItem(STORE_PAINT, JSON.stringify(paintPrefs));
+    } catch (error) {
+      console.warn("TypeR web: could not keep the painting tools' settings", error);
+    }
+  };
+  const paintOpacityOf = (tool) => (OPACITY_TOOLS.has(tool) && paintPrefs.opacity[tool] !== undefined ? paintPrefs.opacity[tool] : 100);
+  const smoothingOf = (tool) => (SMOOTHING_TOOLS.has(tool) && paintPrefs.smoothing[tool]) || 0;
+  // One of them in the options bar
+  const paintPercent = (text, field, tool, min) => {
+    const input = numberInput(field === "opacity" ? paintOpacityOf(tool) : smoothingOf(tool), min, 100, (value) => {
+      paintPrefs[field][tool] = Math.max(min, Math.min(100, Math.round(value) || min));
+      input.value = paintPrefs[field][tool];
+      keepPaint();
+    });
+    input.id = `paint-${field}`;
+    if (field === "opacity") input.title = T("Number keys: 1 = 10%, 0 = 100%, 4 then 5 = 45%");
+    return scrubbed(text, input, withUnit(input, "%"));
+  };
+  // The number keys (see opacityByKey): a brush of the library keeps its own
+  const setPaintOpacity = (percent) => {
+    if (app.tool === "brush" && window.TypeRLibrary && window.TypeRLibrary.chosen()) {
+      window.TypeRLibrary.setOpacity(percent);
+      return;
+    }
+    paintPrefs.opacity[app.tool] = Math.max(1, Math.min(100, Math.round(percent)));
+    keepPaint();
+    renderOptions();
+  };
+  // Each selection tool's mode in the options bar (New, Add to, Subtract from, Intersect with
+  // selection) is its own and comes back after a reload, as in Photoshop. Shift and Alt change
+  // it for one selection only, the review of Remove Text on Several Pages for its own time.
+  const STORE_SELECTION_MODES = "typer.web.selectionModes";
+  const SELECTION_MODES = ["new", "add", "subtract", "intersect"];
+  const selectionModes = {};
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(STORE_SELECTION_MODES)) || {};
+    Object.keys(saved).forEach((tool) => {
+      if ((SELECTION_TOOLS.has(tool) || tool === "patch") && SELECTION_MODES.includes(saved[tool])) selectionModes[tool] = saved[tool];
+    });
+  } catch (error) {
+    console.warn("TypeR web: could not read the selection tools' modes", error);
+  }
+  const toolSelectionMode = (tool) => selectionModes[tool] || "new";
+  const keepSelectionMode = (tool, mode) => {
+    selectionModes[tool] = mode;
+    try {
+      window.localStorage.setItem(STORE_SELECTION_MODES, JSON.stringify(selectionModes));
+    } catch (error) {
+      console.warn("TypeR web: could not keep the selection tools' modes", error);
+    }
+  };
+  // A font kept from last time that is no longer on this computer gives way to the first one.
+  // What was kept stays: the font may come back.
   const checkTextToolFont = async () => {
     const d = app.textDefaults;
     const chosen = d.font;
@@ -8167,8 +8333,8 @@
       at: 0,
       controller: new AbortController(),
       // While reviewing, a drawn selection adds to the text found rather than replacing it, and a
-      // click on a text leaves it out: with a selection tool, given back at the end
-      mode: app.selectionMode,
+      // click on a text leaves it out: with a selection tool, given back at the end with the
+      // tool's own mode
       tool: app.tool,
     };
     textBatch = batch;
@@ -8450,7 +8616,7 @@
     // The pages it opened: saved and closed once their art is drawn
     batch.pages.forEach((page) => { if (page.opened) finishBatchPage(page); });
     if (batch.review) {
-      app.selectionMode = batch.mode;
+      app.selectionMode = toolSelectionMode(app.tool);
       if (app.tool !== batch.tool && SELECTION_TOOLS.has(app.tool) && !SELECTION_TOOLS.has(batch.tool)) setTool(batch.tool);
       renderOptions();
     }
@@ -8825,6 +8991,7 @@
       [["new", "modeNew", "New selection"], ["add", "modeAdd", "Add to selection"], ["subtract", "modeSub", "Subtract from selection"], ["intersect", "modeInt", "Intersect with selection"]].forEach(([value, icon, title]) => {
         modes.appendChild(iconButton(icon, T(title), app.selectionMode === value, () => {
           app.selectionMode = value;
+          keepSelectionMode(tool, value);
           renderOptions();
         }));
       });
@@ -8928,6 +9095,8 @@
       // A brush of the library has its own edge: no hardness to set
       if (tool === "heal" || (tool === "brush" && window.TypeRLibrary && window.TypeRLibrary.chosen())) bar.append(labelled(T("Size"), size), number);
       else bar.append(labelled(T("Size"), size), number, labelled(T("Hardness"), hardness), percent);
+      // Opacity, as in Photoshop (a brush of the library has its own: library.js)
+      if (OPACITY_TOOLS.has(tool) && !(tool === "brush" && window.TypeRLibrary && window.TypeRLibrary.chosen())) bar.appendChild(paintPercent(T("Opacity"), "opacity", tool, 1));
       if (tool === "stamp") {
         bar.appendChild(checkbox(T("Aligned"), stamp.aligned, (on) => {
           stamp.aligned = on;
@@ -8953,6 +9122,7 @@
     if ((tool === "heal" || tool === "gradient" || RETOUCH_BRUSHES.has(tool)) && window.TypeRRetouch) window.TypeRRetouch.options(bar);
     if (tool === "patch" && window.TypeRPatchTool) window.TypeRPatchTool.options(bar);
     if (tool === "brush" && window.TypeRLibrary) window.TypeRLibrary.options(bar);
+    if (SMOOTHING_TOOLS.has(tool)) bar.appendChild(paintPercent(T("Smoothing"), "smoothing", tool, 0));
     if (tool === "text") {
       const c = textControls(bar, true);
       bar.append(c.family, c.faces, scrubbed(T("Size"), c.size, c.sizeBox), labelled("aa", c.antiAlias), c.color, c.aligns, ...[recentGradientSwatches()].filter(Boolean), hiddenCharsButton());
@@ -9049,11 +9219,19 @@
       const preset = Object.assign({ color: window.TypeRLibrary.rgbOf(toRgb(app.fg)), sub: window.TypeRLibrary.rgbOf(toRgb(app.bg)) }, chosen);
       return painting ? { size, target: painting.target, gray: PS.grayOf(toRgb(app.fg)), preset } : { size, preset };
     }
+    // Below 100 %, the most a stroke covers
+    const opacity = paintOpacityOf(tool) < 100 ? { opacity: paintOpacityOf(tool) / 100 } : null;
     // The History Brush paints back pixels, never on a mask (see pixelsOnly)
-    if (tool === "historyBrush") return { size, hardness, color: { red: 0, green: 0, blue: 0 }, history: true };
-    if (painting && tool !== "stamp") return { size, hardness, target: painting.target, gray: PS.grayOf(toRgb(tool === "eraser" ? app.bg : app.fg)), erase: tool === "eraser" };
-    if (tool === "stamp") return { size, hardness, color: { red: 0, green: 0, blue: 0 }, clone: { ox: stamp.offset[0], oy: stamp.offset[1], sample: stamp.sample } };
-    return tool === "eraser" ? { size, hardness, erase: true } : { size, hardness, color: toRgb(app.fg) };
+    if (tool === "historyBrush") return Object.assign({ size, hardness, color: { red: 0, green: 0, blue: 0 }, history: true }, opacity);
+    if (painting && tool !== "stamp") return Object.assign({ size, hardness, target: painting.target, gray: PS.grayOf(toRgb(tool === "eraser" ? app.bg : app.fg)), erase: tool === "eraser" }, opacity);
+    if (tool === "stamp") return Object.assign({ size, hardness, color: { red: 0, green: 0, blue: 0 }, clone: { ox: stamp.offset[0], oy: stamp.offset[1], sample: stamp.sample } }, opacity);
+    return Object.assign(tool === "eraser" ? { size, hardness, erase: true } : { size, hardness, color: toRgb(app.fg) }, opacity);
+  };
+  // A stroke drawn by hand: with its tool's Smoothing too (a path stroked keeps its shape)
+  const handStroke = (tool, alt) => {
+    const fields = strokeFields(tool, alt);
+    if (smoothingOf(tool) > 0) fields.smoothing = smoothingOf(tool);
+    return fields;
   };
 
   // Alt and the right button, or Ctrl, Option and a click on a Mac, as in Photoshop: the brush
@@ -9540,7 +9718,7 @@
     if (app.tool === "historyBrush" && pixelsOnly()) return false;
     const layer = RETOUCH_BRUSHES.has(app.tool) ? retouchTarget() : paintTarget();
     if (!layer) return false;
-    const ok = ops.beginStroke(layer.id, strokeFields(app.tool, current.altAtStart));
+    const ok = ops.beginStroke(layer.id, handStroke(app.tool, current.altAtStart));
     if (!ok) return false;
     // Its first dab redraws the part of the page it touched, not the whole page
     strokeTo(current, current.start);
@@ -9552,9 +9730,10 @@
   // in the same document. Shift held while painting: straight across or straight down from
   // where Shift was pressed, whichever way the pointer goes first.
   let lastStrokeEnd = null;
-  // `event`: the pointer's, for what a pen says of itself (a mouse presses fully)
+  // `event`: the pointer's, for what a pen says of itself (a mouse presses fully), and when
   const penOf = (event) => {
-    if (!event || event.pointerType !== "pen") return undefined;
+    if (!event) return undefined;
+    if (event.pointerType !== "pen") return { time: event.timeStamp };
     const tilt = Math.min(1, Math.hypot(event.tiltX || 0, event.tiltY || 0) / 90);
     return { pressure: event.pressure > 0 ? event.pressure : 0.01, tilt, time: event.timeStamp };
   };
@@ -9702,12 +9881,13 @@
   ui.stage.addEventListener("pointerdown", (event) => {
     if (spring) spring.used = true;
     if (shapeHold) shapeHold.used = true;
-    if (event.target.closest(".start, .editor")) return;
+    if (event.target.closest(".start, .editor") && !movesTyped(event)) return;
     // While typing, the handles still work: only a click elsewhere ends the edit. A finger
     // can also move the page, to see where the text goes: only its tap ends the edit.
     const turnWhileTyping = !ui.editor.hidden && Boolean(editing) && !hitHandle(event) && turnControls && !isFinger(event) && inRotateZone(event);
     const handleWhileTyping = !ui.editor.hidden && (hitHandle(event) || turnWhileTyping);
-    const moveWhileTyping = !handleWhileTyping && event.button === 0 && !moveLent(event) && inTypingMoveZone(event);
+    const moveInTyped = !handleWhileTyping && movesTyped(event);
+    const moveWhileTyping = moveInTyped || (!handleWhileTyping && event.button === 0 && !moveLent(event) && inTypingMoveZone(event));
     const fingerWhileTyping = !ui.editor.hidden && !handleWhileTyping && isFinger(event);
     if (!ui.editor.hidden && !handleWhileTyping && !fingerWhileTyping && !moveWhileTyping) {
       endEdit();
@@ -9761,7 +9941,7 @@
     const base = { id: event.pointerId, start: point, last: point, x: event.clientX, y: event.clientY, moved: false, slop: event.pointerType === "touch" ? 8 : 3, shiftAtStart: event.shiftKey, altAtStart: event.altKey, lent };
     if (moveWhileTyping) {
       if (ops.beginLiveMove([editing.id]).length) {
-        gesture = Object.assign(base, { kind: "move", endsEdit: true });
+        gesture = Object.assign(base, { kind: "move", endsEdit: true, staysTyped: moveInTyped });
         ui.stage.setPointerCapture(event.pointerId);
         event.preventDefault();
       } else {
@@ -10060,7 +10240,7 @@
     if (tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "historyBrush" || RETOUCH_BRUSHES.has(tool)) {
       const layer = RETOUCH_BRUSHES.has(tool) ? retouchTarget() : paintTarget();
       if (!layer) return;
-      const ok = ops.beginStroke(layer.id, strokeFields(tool, event.altKey));
+      const ok = ops.beginStroke(layer.id, handStroke(tool, event.altKey));
       if (!ok) return;
       gesture = Object.assign(base, { kind: "stroke" });
       // Its first dab redraws the part of the page it touched, not the whole page
@@ -10600,7 +10780,7 @@
       if (!cancelled && !current.moved && current.tapEdit) beginEdit(current.tapEdit, false, event);
       // Moved while typed in: the caret goes along. Only clicked: the edit ends, as anywhere outside.
       if (current.endsEdit) {
-        if (current.moved || cancelled) placeEditor();
+        if (current.moved || cancelled || current.staysTyped) placeEditor();
         else endEdit();
       }
     } else if (kind === "stroke") endStrokeOf(current);
@@ -11265,7 +11445,7 @@
   ui.editor.addEventListener("pointerdown", (event) => {
     caretGoal = null;
     // Ctrl + click on a Mac asks for the menu, spelling suggestions included
-    if (!typingOnPage() || event.button !== 0 || (IS_MAC && event.ctrlKey)) return;
+    if (!typingOnPage() || event.button !== 0 || (IS_MAC && event.ctrlKey) || movesTyped(event)) return;
     event.preventDefault();
     pressTyped(event, true);
   });
@@ -11360,7 +11540,8 @@
       toast(T("This layer is locked."));
       return;
     }
-    if (!app.doc.state.activeIds.includes(layer.id)) ops.selectLayer(layer.id);
+    // The text typed in is the only layer selected, as in Photoshop, whatever was selected with it
+    if (app.doc.state.activeIds.length !== 1 || app.doc.state.activeIds[0] !== layer.id) ops.selectLayer(layer.id);
     // Escape comes back to this step: for a new text, to the one before it was made
     ops.sealHistory();
     const { history, historyIndex } = app.doc;
@@ -12254,6 +12435,17 @@
   };
   // One per layer: a layer's past versions, kept by the history, don't keep a thumbnail each
   const thumbs = new Map();
+  const pruneThumbs = () => {
+    if (!thumbs.size) return;
+    const alive = new Set(app.docs.flatMap((item) => item.state.layers.map((each) => each.id)));
+    thumbs.forEach((item, id) => {
+      if (!alive.has(id)) {
+        item.canvas.width = 0;
+        item.canvas.height = 0;
+        thumbs.delete(id);
+      }
+    });
+  };
   const thumbOf = (layer, doc) => {
     const pixels = thumbPixels();
     const kept = thumbs.get(layer.id);
@@ -12263,20 +12455,43 @@
     const vVersion = visual ? (visual.version || 0) : 0;
     const vx = visual ? visual.x : 0;
     const vy = visual ? visual.y : 0;
-    if (kept && kept.pixels === pixels && kept.vCanvas === vCanvas && kept.vVersion === vVersion && kept.vx === vx && kept.vy === vy && kept.dw === doc.width && kept.dh === doc.height) {
-      kept.layer = layer;
-      return kept.canvas;
-    }
-    if (thumbs.size > 400) {
-      const alive = new Set(app.docs.flatMap((item) => item.state.layers.map((each) => each.id)));
-      thumbs.forEach((item, id) => {
-        if (!alive.has(id)) {
-          item.canvas.width = 0;
-          item.canvas.height = 0;
-          thumbs.delete(id);
+    if (kept && kept.pixels === pixels && kept.vCanvas === vCanvas && kept.vx === vx && kept.vy === vy && kept.dw === doc.width && kept.dh === doc.height) {
+      if (kept.vVersion === vVersion) {
+        kept.layer = layer;
+        return kept.canvas;
+      }
+      const dirty = vCanvas && PS.touchedSince ? PS.touchedSince(vCanvas, kept.vVersion, vVersion) : null;
+      if (dirty) {
+        if (dirty.right > dirty.left && dirty.bottom > dirty.top) {
+          const scale = pixels / Math.max(doc.width, doc.height);
+          const tx0 = Math.max(0, Math.floor((vx + dirty.left) * scale) - 1);
+          const ty0 = Math.max(0, Math.floor((vy + dirty.top) * scale) - 1);
+          const tx1 = Math.min(kept.canvas.width, Math.ceil((vx + dirty.right) * scale) + 1);
+          const ty1 = Math.min(kept.canvas.height, Math.ceil((vy + dirty.bottom) * scale) + 1);
+          if (tx1 > tx0 && ty1 > ty0) {
+            const sx0 = Math.max(0, Math.floor(tx0 / scale - vx));
+            const sy0 = Math.max(0, Math.floor(ty0 / scale - vy));
+            const sx1 = Math.min(vCanvas.width, Math.ceil(tx1 / scale - vx));
+            const sy1 = Math.min(vCanvas.height, Math.ceil(ty1 / scale - vy));
+            const ctx = kept.canvas.getContext("2d");
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(tx0, ty0, tx1 - tx0, ty1 - ty0);
+            ctx.clip();
+            ctx.clearRect(tx0, ty0, tx1 - tx0, ty1 - ty0);
+            if (sx1 > sx0 && sy1 > sy0) {
+              ctx.imageSmoothingQuality = (sx1 - sx0) * (sy1 - sy0) > 4e6 ? "medium" : "high";
+              ctx.drawImage(vCanvas, sx0, sy0, sx1 - sx0, sy1 - sy0, (vx + sx0) * scale, (vy + sy0) * scale, (sx1 - sx0) * scale, (sy1 - sy0) * scale);
+            }
+            ctx.restore();
+          }
         }
-      });
+        kept.layer = layer;
+        kept.vVersion = vVersion;
+        return kept.canvas;
+      }
     }
+    if (thumbs.size > 400) pruneThumbs();
     const canvas = document.createElement("canvas");
     const scale = pixels / Math.max(doc.width, doc.height);
     canvas.width = Math.max(1, Math.round(doc.width * scale));
@@ -12285,8 +12500,18 @@
       // A layer past the graphics card's largest texture (a webtoon strip's) is made small by
       // the processor, where it is: sent whole to the card, it holds up the end of each stroke
       const ctx = canvas.getContext("2d", PS.offCard(visual.canvas) ? { willReadFrequently: true } : undefined);
-      ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(visual.canvas, visual.x * scale, visual.y * scale, visual.canvas.width * scale, visual.canvas.height * scale);
+      const only = !layer.bitmap && vVersion > 0 && PS.touchedSince ? PS.touchedSince(visual.canvas, 0, vVersion) : null;
+      if (only && only.right > only.left && only.bottom > only.top) {
+        const sx = only.left;
+        const sy = only.top;
+        const sw = only.right - sx;
+        const sh = only.bottom - sy;
+        ctx.imageSmoothingQuality = sw * sh > 4e6 ? "medium" : "high";
+        ctx.drawImage(visual.canvas, sx, sy, sw, sh, (visual.x + sx) * scale, (visual.y + sy) * scale, sw * scale, sh * scale);
+      } else {
+        ctx.imageSmoothingQuality = visual.canvas.width * visual.canvas.height > 4e6 ? "medium" : "high";
+        ctx.drawImage(visual.canvas, visual.x * scale, visual.y * scale, visual.canvas.width * scale, visual.canvas.height * scale);
+      }
     }
     if (kept && kept.canvas) {
       kept.canvas.width = 0;
@@ -12523,6 +12748,8 @@
     clearDrops();
     ui.layers.querySelectorAll(".is-dragged").forEach((row) => row.classList.remove("is-dragged"));
   };
+  let layersScroll = 0;
+  ui.layers.addEventListener("scroll", () => { layersScroll = ui.layers.scrollTop; }, { passive: true });
   let shownActive = "";
 
   const renderLayers = () => {
@@ -12584,8 +12811,8 @@
     const bases = new Set(Array.from(clipping.baseOf.values()).map((base) => base.id));
     const single = doc.state.activeIds.length === 1 ? doc.state.activeIds[0] : null;
     const filtered = finding();
-    const scroll = ui.layers.scrollTop;
-    ui.layers.textContent = "";
+    const scroll = layersScroll;
+    const frag = document.createDocumentFragment();
     doc.state.layers.slice().reverse().forEach((layer) => {
       if (filtered ? !foundLayer(layer) : hiddenByFolder(layer, byId)) return;
       const depth = filtered ? 0 : depthOf(layer, byId);
@@ -13014,26 +13241,38 @@
         maskDrag = null;
         fxDrag = null;
       });
-      ui.layers.appendChild(row);
-      if (hasFx(layer) && fxOpen.has(layer.id) && !filtered) fxRows(layer, doc, depth).forEach((sub) => ui.layers.appendChild(sub));
+      frag.appendChild(row);
+      if (hasFx(layer) && fxOpen.has(layer.id) && !filtered) fxRows(layer, doc, depth).forEach((sub) => frag.appendChild(sub));
     });
-    if (filtered && !ui.layers.firstChild) {
+    if (filtered && !frag.firstChild) {
       const none = document.createElement("li");
       none.className = "layers__none";
       none.setAttribute("role", "presentation");
       none.textContent = T("No layer matches.");
-      ui.layers.appendChild(none);
+      frag.appendChild(none);
     }
-    ui.layers.scrollTop = scroll;
+    ui.layers.textContent = "";
+    ui.layers.appendChild(frag);
+    if (scroll) ui.layers.scrollTop = scroll;
     // The active layer, chosen from anywhere, comes into view: just enough, as in Photoshop
-    const lead = activeChanged && $(`layer-row-${doc.state.activeIds[doc.state.activeIds.length - 1]}`);
-    if (lead) {
-      const box = ui.layers.getBoundingClientRect();
-      const rect = lead.getBoundingClientRect();
-      if (rect.top < box.top) ui.layers.scrollTop -= box.top - rect.top;
-      else if (rect.bottom > box.bottom) ui.layers.scrollTop += rect.bottom - box.bottom;
+    if (activeChanged) {
+      const leadId = doc.state.activeIds[doc.state.activeIds.length - 1];
+      if (!layersScrollFrame) {
+        layersScrollFrame = requestAnimationFrame(() => {
+          layersScrollFrame = 0;
+          const lead = layersScrollId != null && $(`layer-row-${layersScrollId}`);
+          if (!lead || ui.layers.closest("[hidden]")) return;
+          const box = ui.layers.getBoundingClientRect();
+          const rect = lead.getBoundingClientRect();
+          if (rect.top < box.top) ui.layers.scrollTop -= box.top - rect.top;
+          else if (rect.bottom > box.bottom) ui.layers.scrollTop += rect.bottom - box.bottom;
+        });
+      }
+      layersScrollId = leadId;
     }
   };
+  let layersScrollFrame = 0;
+  let layersScrollId = null;
 
   // A layer's effects, each on its own line under it: its eye turns it off and on, a double-click
   // opens Layer Style on it, a drag takes it to another layer (Alt: a copy), and onto the bin it
@@ -13389,9 +13628,17 @@
       const cls = (index === doc.historyIndex ? "is-on" : index > doc.historyIndex ? "is-after" : "") + (index === source ? " is-source" : "");
       if (row.className !== cls.trim()) row.className = cls.trim();
     }
-    const on = rows[doc.historyIndex];
-    if (on) on.scrollIntoView({ block: "nearest" });
+    if (!historyScrollFrame && !ui.history.closest("[hidden]")) {
+      historyScrollFrame = requestAnimationFrame(() => {
+        historyScrollFrame = 0;
+        const d = app.doc;
+        if (!d || ui.history.closest("[hidden]")) return;
+        const on = ui.history.children[d.historyIndex];
+        if (on) on.scrollIntoView({ block: "nearest" });
+      });
+    }
   };
+  let historyScrollFrame = 0;
 
   /* ------------------------------- character ------------------------------ */
 
@@ -14314,6 +14561,23 @@
     tab.addEventListener("pointerup", done);
     tab.addEventListener("pointercancel", done);
   };
+  let renderedTabIds = "";
+  let tabsLayoutFrame = 0;
+  let tabsSavedScroll = null;
+  const scheduleTabsLayout = (scroll) => {
+    if (scroll !== undefined && tabsSavedScroll === null) tabsSavedScroll = scroll;
+    if (!tabsLayoutFrame) {
+      tabsLayoutFrame = requestAnimationFrame(() => {
+        tabsLayoutFrame = 0;
+        const kept = tabsSavedScroll;
+        tabsSavedScroll = null;
+        fitTabs();
+        if (kept !== null) ui.tabs.scrollLeft = kept;
+        syncTabBar();
+        revealTab();
+      });
+    }
+  };
   const renderTabs = () => {
     // A touch screen has its pages elsewhere (touch.js)
     if (Shell.touch || tabDrag) return;
@@ -14321,14 +14585,40 @@
     const key = JSON.stringify([app.docs.map((doc) => [doc.id, doc.name, PS.isDirty(doc)]), app.doc ? app.doc.id : 0, picked.map((doc) => doc.id)]);
     if (ui.tabs.dataset.key === key) return;
     ui.tabs.dataset.key = key;
+    const ids = app.docs.map((doc) => doc.id).join(",");
+    const pickedSet = picked.length ? new Set(picked) : null;
+    if (ids === renderedTabIds && ui.tabs.children.length === app.docs.length) {
+      let labelChanged = false;
+      for (let i = 0; i < app.docs.length; i++) {
+        const doc = app.docs[i];
+        const tab = ui.tabs.children[i];
+        const isOn = doc === app.doc;
+        const isPicked = Boolean(pickedSet && pickedSet.has(doc));
+        const cls = "tab" + (isOn ? " is-on" : "") + (isPicked ? " is-picked" : "");
+        if (tab.className !== cls) tab.className = cls;
+        const sel = String(isOn || isPicked);
+        if (tab.getAttribute("aria-selected") !== sel) tab.setAttribute("aria-selected", sel);
+        if (tab.title !== doc.name) tab.title = doc.name;
+        const label = tab.firstChild;
+        const nextText = tabLabel(doc);
+        if (label && label.textContent !== nextText) {
+          label.textContent = nextText;
+          labelChanged = true;
+        }
+      }
+      scheduleTabsLayout(labelChanged ? ui.tabs.scrollLeft : undefined);
+      return;
+    }
+    renderedTabIds = ids;
     const scroll = ui.tabs.scrollLeft;
-    ui.tabs.textContent = "";
+    const frag = document.createDocumentFragment();
     app.docs.forEach((doc) => {
       const tab = document.createElement("div");
-      tab.className = "tab" + (doc === app.doc ? " is-on" : "") + (picked.includes(doc) ? " is-picked" : "");
+      const isPicked = Boolean(pickedSet && pickedSet.has(doc));
+      tab.className = "tab" + (doc === app.doc ? " is-on" : "") + (isPicked ? " is-picked" : "");
       tab.dataset.id = String(doc.id);
       tab.setAttribute("role", "tab");
-      tab.setAttribute("aria-selected", String(doc === app.doc || picked.includes(doc)));
+      tab.setAttribute("aria-selected", String(doc === app.doc || isPicked));
       tab.title = doc.name;
       const label = document.createElement("span");
       label.textContent = tabLabel(doc);
@@ -14348,7 +14638,7 @@
           pickTab(doc, event.shiftKey);
           return;
         }
-        if (picked.length) setTabPicks([]);
+        if (pickedDocs().length) setTabPicks([]);
         if (doc !== app.doc) switchDoc(doc);
       });
       tab.addEventListener("contextmenu", (event) => tabMenu(event, doc));
@@ -14362,12 +14652,11 @@
         event.preventDefault();
         closeDoc(doc);
       });
-      ui.tabs.appendChild(tab);
+      frag.appendChild(tab);
     });
-    fitTabs();
-    ui.tabs.scrollLeft = scroll;
-    syncTabBar();
-    revealTab();
+    ui.tabs.textContent = "";
+    ui.tabs.appendChild(frag);
+    scheduleTabsLayout(scroll);
   };
   ui.tabs.addEventListener("wheel", (event) => {
     if (ui.tabs.scrollWidth <= ui.tabs.clientWidth) return;
@@ -17419,8 +17708,9 @@
   };
 
   // Batch Save: Photoshop's Image Processor, made simpler. The open pages or a folder of them,
-  // in JPEG, PNG, WebP and PSD at once. Each format gets its own folder, as in Photoshop, next to the
-  // images or in another folder; a browser that can't write to a folder downloads them.
+  // in JPEG, PNG, WebP and PSD at once. Each format gets its own folder, as in Photoshop, named as
+  // the user likes, or every file goes in the folder itself; next to the images or in another
+  // folder. A browser that can't write to a folder downloads them.
   const BATCH_STORE = "typer.web.batchSave";
   const BATCH_CLRD = "clrd";
   const BATCH_FORMATS = [
@@ -17432,6 +17722,16 @@
   // Each lossy format keeps its own quality
   const QUALITY_KEYS = { jpeg: "quality", webp: "webpQuality" };
   const FORMAT_FOLDERS = new Set(BATCH_FORMATS.map((format) => format.folder.toUpperCase()));
+  // A folder name both Windows and macOS take: the characters they refuse are left out, as are
+  // the spaces and dots at its ends that Windows drops. Left empty, or a name Windows keeps for
+  // itself (CON, NUL, COM1…), it is the format's own name.
+  const REFUSED_IN_NAMES = /[<>:"/\\|?*\u0000-\u001f]/g;
+  const batchFolderName = (value, fallback) => {
+    const name = String(value || "").replace(REFUSED_IN_NAMES, "").slice(0, 64).trim().replace(/[\s.]+$/, "");
+    return !name || /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(name) ? fallback : name;
+  };
+  // The format folders a batch made before, by their own names or the ones given
+  const outputFolders = (settings) => new Set([...FORMAT_FOLDERS, ...BATCH_FORMATS.map((format) => batchFolderName(settings.folderNames[format.id], format.folder).toUpperCase())]);
   const canPickFolder = () => typeof window.showDirectoryPicker === "function";
 
   const batchSettings = () => {
@@ -17454,6 +17754,9 @@
       subfolders: Boolean(saved.subfolders),
       target: saved.target === "other" ? "other" : "same",
       keepTree: saved.keepTree !== false,
+      // Each format in a subfolder of its own, as in Photoshop: the folder's name for each
+      formatFolders: saved.formatFolders !== false,
+      folderNames: Object.fromEntries(BATCH_FORMATS.map((format) => [format.id, batchFolderName(saved.folderNames && saved.folderNames[format.id], format.folder)])),
       formats: { jpeg: Boolean(formats.jpeg), png: Boolean(formats.png), webp: Boolean(formats.webp) && canWriteWebp, psd: Boolean(formats.psd) },
       quality: quality(saved.quality),
       webpQuality: quality(saved.webpQuality),
@@ -17470,11 +17773,11 @@
 
   // The images of a folder, in the subfolders too when asked. The format folders a batch made
   // there before are left out.
-  const imagesOfFolder = async (folder, deep, path = []) => {
+  const imagesOfFolder = async (folder, deep, path = [], skip = FORMAT_FOLDERS) => {
     const found = [];
     for await (const handle of folder.values()) {
       if (handle.kind === "file" && PAGE_FILES.test(handle.name)) found.push({ handle, name: handle.name, path });
-      else if (handle.kind === "directory" && deep && !(path.length === 0 && FORMAT_FOLDERS.has(handle.name.toUpperCase()))) found.push(...(await imagesOfFolder(handle, deep, [...path, handle.name])));
+      else if (handle.kind === "directory" && deep && !(path.length === 0 && skip.has(handle.name.toUpperCase()))) found.push(...(await imagesOfFolder(handle, deep, [...path, handle.name], skip)));
     }
     return found;
   };
@@ -17571,7 +17874,7 @@
       state.scanning = true;
       render();
       try {
-        state.items = inReadingOrder(await imagesOfFolder(state.sourceFolder, settings.subfolders));
+        state.items = inReadingOrder(await imagesOfFolder(state.sourceFolder, settings.subfolders, [], outputFolders(settings)));
       } catch (error) {
         state.items = [];
         toast(fill(T("{name} can't be read: {error}"), { name: state.sourceName, error: error.message || error }), true);
@@ -17637,14 +17940,16 @@
       }
     }) : null;
     if (!toFolder) make("p", "bsave__note", two, T("The files will go to your downloads."));
+    // Off: every file goes in the folder itself, 01.psd next to 01.jpg
+    const formatFolders = check(two, T("Put each format in a subfolder"), () => settings.formatFolders, (on) => { settings.formatFolders = on; });
     const keepTree = check(two, T("Keep the subfolders"), () => settings.keepTree, (on) => { settings.keepTree = on; });
-    const where = make("p", "bsave__note", two);
 
     // 3. The formats
     const three = step("3", T("Formats"));
     const formatRows = BATCH_FORMATS.map((format) => {
       const card = make("div", "bsave__format", three);
-      const main = check(card, format.label, () => settings.formats[format.id], (on) => { settings.formats[format.id] = on; });
+      const top = make("div", "bsave__top", card);
+      const main = check(top, format.label, () => settings.formats[format.id], (on) => { settings.formats[format.id] = on; });
       main.row.classList.add("bsave__name");
       if (format.id === "webp" && !canWriteWebp) {
         main.input.disabled = true;
@@ -17652,6 +17957,34 @@
         make("p", "bsave__note", card, noWebpText());
         return { format, card, sync: main.sync };
       }
+      // The name of its subfolder. What Windows or macOS refuse in a name isn't typed, and the
+      // field says why, as their own windows do.
+      const subfolder = make("label", "bsave__sub", top);
+      make("span", "", subfolder, T("Subfolder"));
+      const folderInput = make("input", "", subfolder);
+      folderInput.type = "text";
+      folderInput.maxLength = 64;
+      folderInput.spellcheck = false;
+      folderInput.autocomplete = "off";
+      folderInput.placeholder = format.folder;
+      folderInput.value = settings.folderNames[format.id];
+      folderInput.addEventListener("input", () => {
+        const kept = folderInput.value.replace(REFUSED_IN_NAMES, "");
+        folderInput.setCustomValidity("");
+        if (kept !== folderInput.value) {
+          const at = Math.max(0, (folderInput.selectionStart || 0) - (folderInput.value.length - kept.length));
+          folderInput.value = kept;
+          folderInput.setSelectionRange(at, at);
+          folderInput.setCustomValidity(fill(T("A folder name can't contain any of the following characters: {characters}"), { characters: '\\ / : * ? " < > |' }));
+          folderInput.reportValidity();
+        }
+        settings.folderNames[format.id] = folderInput.value;
+      });
+      // Left empty, it is the format's own name again
+      folderInput.addEventListener("change", () => {
+        folderInput.setCustomValidity("");
+        folderInput.value = settings.folderNames[format.id] = batchFolderName(folderInput.value, format.folder);
+      });
       const options = make("div", "bsave__options", card);
       const qualityKey = QUALITY_KEYS[format.id];
       if (qualityKey) {
@@ -17693,9 +18026,9 @@
         make("span", "", sides, "×");
         side("height", T("Height"));
         make("span", "", sides, T("px"));
-        return { format, card, sync: () => { main.sync(); resize.sync(); } };
+        return { format, card, subfolder, sync: () => { main.sync(); resize.sync(); } };
       }
-      return { format, card, sync: main.sync };
+      return { format, card, subfolder, sync: main.sync };
     });
 
     // 4. An action played on each image before it is saved
@@ -17757,15 +18090,16 @@
         target.said.classList.toggle("is-empty", !state.targetFolder);
         target.said.textContent = state.targetFolder ? state.targetFolder.name : T("No folder chosen yet.");
       }
+      // Downloads have no folders
+      formatFolders.row.hidden = !toFolder;
+      formatFolders.sync();
       keepTree.row.hidden = !(fromFolder && settings.subfolders && toFolder);
       keepTree.sync();
       syncAction();
-      const chosen = BATCH_FORMATS.filter((format) => settings.formats[format.id]);
-      where.hidden = !toFolder || !chosen.length;
-      where.textContent = fill(T("Each format goes in its own folder: {folders}"), { folders: chosen.map((format) => `${format.folder}/`).join(", ") });
-      formatRows.forEach(({ format, card, sync }) => {
+      formatRows.forEach(({ format, card, subfolder, sync }) => {
         sync();
         card.classList.toggle("is-on", settings.formats[format.id]);
+        if (subfolder) subfolder.hidden = !(toFolder && settings.formatFolders && settings.formats[format.id]);
       });
       if (okButton) okButton.disabled = !ready();
     }
@@ -17782,6 +18116,7 @@
         resolve(null);
         return;
       }
+      BATCH_FORMATS.forEach((format) => { settings.folderNames[format.id] = batchFolderName(settings.folderNames[format.id], format.folder); });
       try {
         window.localStorage.setItem(BATCH_STORE, JSON.stringify(settings));
       } catch (error) {
@@ -17877,6 +18212,15 @@
     // A dropped folder can be read, not yet written to
     if (root && root.queryPermission && (await root.queryPermission({ mode: "readwrite" })) !== "granted" && (await root.requestPermission({ mode: "readwrite" })) !== "granted") return;
     const formats = BATCH_FORMATS.filter((format) => settings.formats[format.id]);
+    // Each format's subfolder, or none. Two formats given one name share its folder, written
+    // as the first one has it: Windows and macOS see "Export" and "export" as one folder.
+    const spelt = new Map();
+    const formatDir = new Map(formats.map((format) => {
+      if (!settings.formatFolders) return [format, []];
+      const name = batchFolderName(settings.folderNames[format.id], format.folder);
+      if (!spelt.has(name.toLowerCase())) spelt.set(name.toLowerCase(), name);
+      return [format, [spelt.get(name.toLowerCase())]];
+    }));
     // Two images can end up with one file name: two 01.psd from two folders, put together
     const taken = new Set();
     const unique = (dir, base, extension) => {
@@ -17893,7 +18237,7 @@
         item,
         outputs: formats.map((format) => {
           const extension = format.id !== "psd" ? format.extension : item.doc ? photoshopExtension(item.doc) : /\.psb$/i.test(item.name) ? ".psb" : ".psd";
-          const dir = root ? [format.folder, ...tree] : [];
+          const dir = root ? [...formatDir.get(format), ...tree] : [];
           return { format, dir, name: unique(dir, base, extension) };
         }),
       };
@@ -19579,6 +19923,264 @@
     if (preset === "auto") Object.assign(channels.rgb, autoLevels(begun.histograms.rgb) || {});
     else Object.keys(channels).forEach((key) => { if (preset[key]) channels[key] = Object.assign(plainLevels(), preset[key]); });
     ops.levelsEnd(Object.values(channels).every(isPlainLevels) ? null : levelsTables(channels));
+  };
+
+  /* ---- Image > Brightness/Contrast: Photoshop's, as one table of the 256 values ---- */
+  // Photoshop's ranges; with Use Legacy, those of its first Brightness/Contrast
+  const BC_RANGES = { brightness: [-150, 150], contrast: [-50, 100] };
+  const BC_LEGACY_RANGES = { brightness: [-100, 100], contrast: [-100, 100] };
+  const bcRanges = (legacy) => (legacy ? BC_LEGACY_RANGES : BC_RANGES);
+  // Whole values within the ranges of their mode
+  const bcValues = ({ brightness, contrast, legacy }) => {
+    const ranges = bcRanges(Boolean(legacy));
+    const within = (value, [low, high]) => Math.min(high, Math.max(low, Math.round(Number(value) || 0)));
+    return { brightness: within(brightness, ranges.brightness), contrast: within(contrast, ranges.contrast), legacy: Boolean(legacy) };
+  };
+  // From (x0, y0) at slope m0 to (x1, y1) at slope m1: a cubic, read at x
+  const bcHermite = (x0, y0, m0, x1, y1, m1, x) => {
+    const h = x1 - x0;
+    const t = (x - x0) / h;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    return (2 * t3 - 3 * t2 + 1) * y0 + (t3 - 2 * t2 + t) * h * m0 + (3 * t2 - 2 * t3) * y1 + (t3 - t2) * h * m1;
+  };
+  // Photoshop's Brightness at +150, from 0 to 1: a line of slope 2.585 up to 52, a curve up to
+  // 168, then into white, still rising there (250 at 168, 254 at 220)
+  const bcBrightness150 = (x) => {
+    const tail = (u) => 1 - (0.4 / 255) * (Math.exp((1 - u) / 0.131) - 1);
+    const x1 = 52 / 255;
+    const x2 = 168 / 255;
+    if (x <= x1) return 2.585 * x;
+    if (x >= x2) return Math.min(1, tail(x));
+    return bcHermite(x1, 2.585 * x1, 2.585, x2, tail(x2), ((0.4 / 255) / 0.131) * Math.exp((1 - x2) / 0.131), x);
+  };
+  // Brightness raised by b (0 to 150), as Photoshop does it without Use Legacy: a line from
+  // black, of slope 1.375^(b/50), up to 126, then a curve into white of last slope
+  // 1 / (1 + 0.084 b). Past about +110 no such curve stays under white: a rounder one, flat at
+  // white, which from +109.5 to +150 becomes Photoshop's +150 little by little. Black and white
+  // stay where they are. Within about a level of what Photoshop gives.
+  const BC_KNEE = 126 / 255;
+  const bcRaise = (b) => {
+    const s = 1.375 ** (b / 50);
+    const e = 1 / (1 + 0.084 * b);
+    const x0 = Math.min(1, BC_KNEE / s);
+    const h = Math.max(1e-6, 1 - x0);
+    const a = (s * h) / (1 - BC_KNEE);
+    const z = (e * h) / (1 - BC_KNEE);
+    const round = a * a + z * z > 9;
+    const toward = Math.min(1, Math.max(0, (b - 109.5) / 40.5));
+    return (x) => {
+      let y;
+      if (x <= x0) y = Math.min(BC_KNEE, s * x);
+      else if (round) y = 1 - (1 - BC_KNEE) * Math.max(0, 1 - (x - x0) / h) ** a;
+      else y = bcHermite(x0, BC_KNEE, s, 1, 1, e, x);
+      if (toward > 0) {
+        const top = bcBrightness150(x);
+        const held = Math.min(y, top);
+        y = held + toward * (top - held);
+      }
+      return Math.min(1, Math.max(0, y));
+    };
+  };
+  // Lowered, the same curve read the other way: what was raised to y comes back to it
+  const bcBrightness = (b) => {
+    if (!b) return (x) => x;
+    const raise = bcRaise(Math.abs(b));
+    if (b > 0) return raise;
+    return (y) => {
+      if (y <= 0 || y >= 1) return y;
+      let low = 0;
+      let high = 1;
+      for (let i = 0; i < 32; i++) {
+        const mid = (low + high) / 2;
+        if (raise(mid) < y) low = mid;
+        else high = mid;
+      }
+      return (low + high) / 2;
+    };
+  };
+  // Contrast without Use Legacy, as Photoshop's: an S around the middle grey, of slope 1 - c/128
+  // at black and white and 1 + c/128 in the middle. Black, the middle grey and white stay.
+  const bcContrast = (c) => {
+    if (!c) return (v) => v;
+    const half = (v) => bcHermite(0, 0, 1 - c / 128, 0.5, 0.5, 1 + c / 128, v);
+    return (v) => (v <= 0.5 ? half(v) : 1 - half(1 - v));
+  };
+  // What each of the 256 values becomes, on each channel alike. Brightness first, then Contrast.
+  // Legacy: Brightness adds to each value and Contrast spreads them from 128 in a straight line
+  // (all black or white at +100, all 128 at -100), Brightness before Contrast when it is raised
+  // and after it when lowered; what goes past black or white is lost.
+  const brightnessContrastTable = ({ brightness = 0, contrast = 0, legacy = false }) => {
+    const table = new Uint8Array(256);
+    if (legacy) {
+      const before = contrast >= 0 ? brightness : 0;
+      const after = contrast >= 0 ? 0 : brightness;
+      const k = contrast >= 0 ? 100 / (100 - Math.min(contrast, 100)) : 1 + Math.max(contrast, -100) / 100;
+      for (let v = 0; v < 256; v++) {
+        const out = k === Infinity ? (v + before >= 128 ? 255 : 0) : (v + before - 128) * k + 128 + after;
+        table[v] = Math.round(Math.min(255, Math.max(0, out)));
+      }
+      return table;
+    }
+    const bright = bcBrightness(brightness);
+    const contrasted = bcContrast(contrast);
+    for (let v = 0; v < 256; v++) table[v] = Math.round(255 * Math.min(1, Math.max(0, contrasted(bright(v / 255)))));
+    return table;
+  };
+  // Use Legacy stays as it was last applied, as in Photoshop
+  let bcLegacy = false;
+
+  // `preset`: an action's { brightness, contrast, legacy } to start from. Resolves with the
+  // values applied, or null when cancelled or not possible.
+  const showBrightnessContrast = async (preset) => {
+    if (pixelsOnly()) return null;
+    settleForResize();
+    const begun = ops.levelsBegin({ histogram: false });
+    if (begun.error) {
+      toast(levelsWhy(begun.error));
+      return null;
+    }
+    let values = bcValues(preset || { legacy: bcLegacy });
+    let previewOn = true;
+    const make = (tag, className, parent, text) => {
+      const el = document.createElement(tag);
+      if (className) el.className = className;
+      if (text !== undefined) el.textContent = text;
+      if (parent) parent.appendChild(el);
+      return el;
+    };
+    const plain = () => !values.brightness && !values.contrast;
+
+    const body = make("div", "bc-props");
+    const sliders = [["brightness", T("Brightness")], ["contrast", T("Contrast")]].map(([key, label]) => {
+      const row = make("label", "bc-props__row", body);
+      make("span", "", row, label);
+      const range = make("input", "", row);
+      range.type = "range";
+      range.step = "1";
+      range.setAttribute("aria-label", label);
+      const number = make("input", "", row);
+      number.type = "number";
+      number.step = "1";
+      number.setAttribute("aria-label", label);
+      range.addEventListener("input", () => set(key, range.value, range));
+      number.addEventListener("input", () => { if (number.value !== "" && !Number.isNaN(Number(number.value))) set(key, number.value, number); });
+      number.addEventListener("change", () => show());
+      // Back to 0, as Levels' points go back to their place
+      range.addEventListener("dblclick", () => set(key, 0));
+      return { key, range, number };
+    });
+    const line = make("div", "bc-props__line", body);
+    const legacyRow = make("label", "levels__preview", line);
+    legacyRow.title = T("Moves the values in a straight line: what goes past white or black is lost.");
+    const legacyBox = make("input", "", legacyRow);
+    legacyBox.type = "checkbox";
+    make("span", "", legacyRow, T("Use Legacy"));
+    const reset = make("button", "btn", line, T("Reset"));
+    reset.type = "button";
+
+    const foot = make("div", "levels__foot", body);
+    make("span", "levels__where", foot, begun.selection ? fill(T("Selection on {layer}"), { layer: begun.name }) : fill(T("Layer: {layer}"), { layer: begun.name }));
+    const previewRow = make("label", "levels__preview", foot);
+    const previewBox = make("input", "", previewRow);
+    previewBox.type = "checkbox";
+    previewBox.checked = true;
+    make("span", "", previewRow, T("Preview"));
+
+    // The page shows the values once a frame at most, and not again while they stay the same
+    let shown = "";
+    let shownTable = null;
+    let frame = 0;
+    const keyOf = () => `${values.brightness} ${values.contrast} ${values.legacy}`;
+    const queue = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const changed = previewOn && !plain();
+        const key = changed ? keyOf() : "";
+        if (key === shown) return;
+        shown = key;
+        shownTable = changed ? brightnessContrastTable(values) : null;
+        ops.levelsPreview(shownTable && [shownTable, shownTable, shownTable]);
+      });
+    };
+    function show(from) {
+      const ranges = bcRanges(values.legacy);
+      sliders.forEach(({ key, range, number }) => {
+        const [low, high] = ranges[key];
+        range.min = number.min = String(low);
+        range.max = number.max = String(high);
+        if (from !== range) range.value = String(values[key]);
+        if (from !== number) number.value = String(values[key]);
+        showSliderFill(range);
+      });
+      legacyBox.checked = values.legacy;
+      reset.disabled = plain();
+      queue();
+    }
+    function set(key, value, from) {
+      values = bcValues(Object.assign({}, values, { [key]: value }));
+      show(from);
+    }
+    legacyBox.addEventListener("change", () => {
+      values = bcValues(Object.assign({}, values, { legacy: legacyBox.checked }));
+      show();
+    });
+    reset.addEventListener("click", () => {
+      values = bcValues({ legacy: values.legacy });
+      show();
+    });
+    previewBox.addEventListener("change", () => {
+      previewOn = previewBox.checked;
+      queue();
+    });
+
+    show();
+    const pending = dialog({
+      title: T("Brightness/Contrast"),
+      body,
+      ready: () => ui.modal.classList.add("modal--levels"),
+    });
+    // The page has to be seen: the window moves by its title, as Levels'
+    const modal = ui.modal;
+    const head = modal.querySelector(".modal__head");
+    head.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      const [x0, y0] = (modal.style.translate || "0px 0px").split(" ").map((value) => parseFloat(value) || 0);
+      const { clientX, clientY } = event;
+      head.setPointerCapture(event.pointerId);
+      const move = (e) => { modal.style.translate = `${x0 + e.clientX - clientX}px ${y0 + e.clientY - clientY}px`; };
+      const stop = () => {
+        head.removeEventListener("pointermove", move);
+        head.removeEventListener("pointerup", stop);
+        head.removeEventListener("pointercancel", stop);
+      };
+      head.addEventListener("pointermove", move);
+      head.addEventListener("pointerup", stop);
+      head.addEventListener("pointercancel", stop);
+    });
+    sliders[0].number.focus();
+    sliders[0].number.select();
+    const answer = await pending;
+    modal.style.translate = "";
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    if (answer) bcLegacy = values.legacy;
+    const changed = Boolean(answer) && !plain();
+    const table = changed ? (shownTable && shown === keyOf() ? shownTable : brightnessContrastTable(values)) : null;
+    ops.levelsEnd(table && [table, table, table], "Brightness/Contrast");
+    if (changed) recordStep("brightnessContrast", values);
+    return answer ? values : null;
+  };
+  // Brightness/Contrast without its dialog, as an action plays it
+  const applyBrightnessContrast = (preset) => {
+    if (pixelsOnly()) throw new Error(T("This tool works on the layer's pixels: click its thumbnail, left of the mask's."));
+    settleForResize();
+    const begun = ops.levelsBegin({ histogram: false });
+    if (begun.error) throw new Error(levelsWhy(begun.error));
+    const values = bcValues(preset);
+    const table = values.brightness || values.contrast ? brightnessContrastTable(values) : null;
+    ops.levelsEnd(table && [table, table, table], "Brightness/Contrast");
   };
 
   /* ---- Filter > Gaussian Blur: Photoshop's, on pixels, a mask, or a text that stays one ---- */
@@ -21935,6 +22537,8 @@
       { label: "Settings…", keys: "Cmd+K", action: () => showSettings() },
     ]],
     ["Image", [
+      // Photoshop has no key for it
+      { label: "Brightness/Contrast…", enabled: hasDoc, action: showBrightnessContrast },
       { label: "Levels…", keys: "Cmd+L", enabled: hasDoc, action: showLevels },
       // On a mask or the Quick Mask: black and white change places
       { label: "Invert", keys: "Cmd+I", enabled: () => Boolean(maskedTarget() || (app.doc && app.doc.state.quickMask)), action: invertTarget },
@@ -23379,7 +23983,8 @@
   };
 
   // 1 gives 10 %, 5 gives 50 %, 0 gives 100 %; two keys within a moment give their number,
-  // 4 then 5 for 45 %, 0 then 0 for 0 %. The painting tools keep the keys, as in Photoshop.
+  // 4 then 5 for 45 %, 0 then 0 for 0 %. The painting tools keep the keys, as in Photoshop: the
+  // Brush, the Eraser, the Clone Stamp and the History Brush for their Opacity.
   const PAINTING_TOOLS = new Set(["brush", "eraser", "magicEraser", "stamp", "historyBrush", "clean", "heal", "gradient", "blur", "sharpen", "smudge"]);
   let opacityKey = null;
   let opacityKeys = 0;
@@ -23392,6 +23997,14 @@
       const second = opacityKey && opacityKey.strength && now - opacityKey.time < 800;
       window.TypeRRetouch.setStrength(second ? opacityKey.digit * 10 + digit : digit === 0 ? 100 : digit * 10);
       opacityKey = second ? null : { time: now, digit, strength: true };
+      return true;
+    }
+    if (OPACITY_TOOLS.has(app.tool) && !toFill) {
+      const now = performance.now();
+      // The first key of two was for this tool, not one chosen since
+      const second = opacityKey && opacityKey.paint === app.tool && now - opacityKey.time < 800;
+      setPaintOpacity(second ? opacityKey.digit * 10 + digit : digit === 0 ? 100 : digit * 10);
+      opacityKey = second ? null : { time: now, digit, paint: app.tool };
       return true;
     }
     if (!doc || PAINTING_TOOLS.has(app.tool) || maskPainting()) return false;
@@ -23546,6 +24159,8 @@
     const panelBusy = fromPanel && (event.defaultPrevented || event.target.ownerDocument.querySelector(".app-modal:not(.app-modal--walkthrough):not(.app-modal--coached)"));
     for (const item of allShortcuts()) {
       if (item.virtual && panelBusy) continue;
+      // Ctrl+F that TypeR's panel took for its script's own find bar
+      if (item === searchItem && fromPanel && event.defaultPrevented) continue;
       if (matches(event, item.keys) || (item.alias && matches(event, item.alias))) {
         // Tab still goes from one control to the next when the keyboard brought the focus there,
         // not on a button just clicked, nor in TypeR's panel
@@ -23722,6 +24337,8 @@
   // counts. The sides stay off the page, unless it fills the screen: then they are a strip on it.
   const MIN_SIDE_ZONE = 48;
   const IS_PICTURE = /^image\/(png|jpeg|webp)$/;
+  // What a PSD is called while it's dragged, when the system knows; once dropped, its name says
+  const IS_PSD = /^(image\/(vnd\.adobe\.photoshop|x-photoshop|psd)|application\/(x-)?photoshop)$/;
   ui.spreads.left.lastElementChild.textContent = T("Add as a page on the left");
   ui.spreads.right.lastElementChild.textContent = T("Add as a page on the right");
   ui.tabs.dataset.drop = T("Open in a new tab");
@@ -23751,7 +24368,21 @@
     const x = event.clientX - rect.left;
     return x <= areas.left.x1 ? "left" : x >= areas.right.x0 ? "right" : "layer";
   };
+  let dropMode = "";
+  let dropTabsRect = null;
+  let dropTab = null;
+  let dropText = "";
+  const hasDropFiles = (event) => {
+    const types = event.dataTransfer && event.dataTransfer.types;
+    if (!types) return false;
+    for (let i = 0; i < types.length; i++) if (types[i] === "Files") return true;
+    return false;
+  };
   const hideDropZones = () => {
+    dropMode = "";
+    dropTabsRect = null;
+    dropTab = null;
+    dropText = "";
     ui.spreads.left.hidden = true;
     ui.spreads.right.hidden = true;
     ui.drop.hidden = true;
@@ -23761,13 +24392,52 @@
     ui.tabs.classList.remove("is-drop", "is-drop-on");
   };
   const showDropZones = (event) => {
-    const pictures = Array.from(event.dataTransfer.items || []).some((item) => item.kind === "file" && IS_PICTURE.test(item.type));
+    const items = event.dataTransfer && event.dataTransfer.items;
+    let pictures = false;
+    let psds = false;
+    if (items) {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.kind !== "file") continue;
+        if (IS_PICTURE.test(item.type)) {
+          pictures = true;
+          break;
+        }
+        if (!psds && IS_PSD.test(item.type)) psds = true;
+      }
+    }
     const areas = pictures ? dropAreas() : null;
+    // PSDs alone over a page are placed in it; on the tabs, or with Alt held, they open
+    if (!areas && app.doc && psds) {
+      if (dropMode !== "psd") {
+        if (dropMode) hideDropZones();
+        dropMode = "psd";
+        dropTabsRect = ui.tabs.getBoundingClientRect();
+        ui.drop.hidden = false;
+        ui.tabs.classList.add("is-drop");
+      }
+      const tab = within(event, dropTabsRect);
+      const text = T(event.altKey ? "Open in a new tab" : "Place Embedded");
+      if (dropText !== text) {
+        dropText = text;
+        ui.drop.firstElementChild.textContent = text;
+      }
+      if (dropTab !== tab) {
+        dropTab = tab;
+        ui.drop.classList.toggle("is-on", !tab);
+        ui.tabs.classList.toggle("is-drop-on", tab);
+      }
+      return tab ? "tab" : null;
+    }
     if (!areas) {
-      hideDropZones();
-      ui.drop.hidden = false;
+      if (dropMode !== "plain") {
+        hideDropZones();
+        dropMode = "plain";
+        ui.drop.hidden = false;
+      }
       return null;
     }
+    dropMode = "areas";
     const spot = dropSpot(event, areas);
     [["left", ui.spreads.left], ["layer", ui.drop], ["right", ui.spreads.right]].forEach(([name, el]) => {
       const area = areas[name];
@@ -23871,20 +24541,38 @@
   // The files placed or picked for an action since the app opened, by the path a Place step
   // names: an action that places one again finds it without asking
   const placedFiles = new Map();
-  const placeEmbedded = async () => {
-    const doc = app.doc;
-    const entry = await pickPlaceFile();
-    if (!entry) return;
+  // A file placed on `doc`, at `at` when given: the transform it waits in, or null
+  const placeFile = async (entry, doc, at) => {
     const bitmap = await pictureOfFile(entry.file);
     // The page was left while the file was read
-    if (!bitmap || app.doc !== doc) return;
+    if (!bitmap || app.doc !== doc) return null;
     // The file's place on the disk, which the desktop app knows: what an action records, and
     // Photoshop finds the file there too. The browser only knows its name.
     let source = entry.file.name;
     if (Studio && entry.handle) source = (await whereIs(entry.handle).catch(() => null)) || source;
-    if (app.doc !== doc) return;
+    if (app.doc !== doc) return null;
     placedFiles.set(source, entry.file);
-    if (!beginPlace(bitmap, layerNameOfFile(entry.file.name), source)) toast(fill(T("{name} is empty: there is nothing to place."), { name: entry.file.name }), true);
+    if (beginPlace(bitmap, layerNameOfFile(entry.file.name), source, at)) return transform;
+    toast(fill(T("{name} is empty: there is nothing to place."), { name: entry.file.name }), true);
+    return null;
+  };
+  const placeEmbedded = async () => {
+    const doc = app.doc;
+    const entry = await pickPlaceFile();
+    if (entry) await placeFile(entry, doc);
+  };
+  // PSDs dropped on the page are placed one after another, as in Photoshop: the next comes once
+  // the one before is committed (Enter) or taken back (Esc), on the same page
+  let droppedPlaces = null;
+  const placeDropped = async (queue) => {
+    while (queue === droppedPlaces && queue.entries.length && app.doc === queue.doc) {
+      queue.current = await placeFile(queue.entries.shift(), queue.doc, queue.at);
+      if (queue.current) return;
+    }
+    if (queue === droppedPlaces) droppedPlaces = null;
+  };
+  const placeNextDropped = (t) => {
+    if (droppedPlaces && droppedPlaces.current === t) placeDropped(droppedPlaces);
   };
   // An action's Place step: the file it names. The desktop app reads it where it is; else,
   // and in the browser, which can't, the user shows it once.
@@ -23924,7 +24612,7 @@
   };
   window.addEventListener("dragover", (event) => {
     if (dragIds) return;
-    if (!Array.from(event.dataTransfer.types || []).includes("Files")) return;
+    if (!hasDropFiles(event)) return;
     event.preventDefault();
     showDropZones(event);
   });
@@ -23933,11 +24621,17 @@
   });
   window.addEventListener("drop", async (event) => {
     if (dragIds) return;
-    if (!Array.from(event.dataTransfer.types || []).includes("Files")) return;
+    if (!hasDropFiles(event)) return;
     event.preventDefault();
     const spot = showDropZones(event);
     hideDropZones();
     const at = spot === "layer" ? toDoc(event) : null;
+    // PSDs let go over the page are placed in it, as with File > Place Embedded: centred where
+    // they were let go, or in its middle beside it. On the tabs, with Alt held, or with files
+    // that open as pages, they open too.
+    const doc = app.doc;
+    const onPage = Boolean(doc) && !event.altKey && !within(event, ui.tabs.getBoundingClientRect()) && within(event, ui.stage.getBoundingClientRect());
+    const placeAt = onPage && spot !== "left" && spot !== "right" ? toDoc(event).map((value, axis) => Math.min(axis ? doc.height : doc.width, Math.max(0, value))) : null;
     let entries = await entriesFromDrop(event);
     const folder = entries.folder;
     if (spot === "left" || spot === "right" || spot === "layer") {
@@ -23953,7 +24647,10 @@
     const toolbar = entries.find((entry) => /\.tbr$/i.test(entry.file.name));
     if (toolbar) importToolbar(toolbar.file);
     const pages = entries.filter((entry) => !/\.(ttf|otf|ttc|otc|woff2?|zip|json|tbr)$/i.test(entry.file.name));
-    if (pages.length) (folder ? openChapter(pages) : openFiles(pages));
+    if (onPage && !folder && pages.length && app.doc === doc && pages.every((entry) => /\.ps[db]$/i.test(entry.file.name))) {
+      droppedPlaces = { doc, entries: pages, at: placeAt, current: null };
+      placeDropped(droppedPlaces);
+    } else if (pages.length) (folder ? openChapter(pages) : openFiles(pages));
   });
 
   const measureStage = () => {
@@ -24181,6 +24878,7 @@
         chapter.at = at;
         if (!workFolderOpen && window.TypeRSession) window.TypeRSession.chapterPage(chapter.pages[at].file.name);
       }
+      pruneThumbs();
       layersKey = "";
       historyKey = "";
       characterKey = "";
@@ -25070,6 +25768,8 @@
       activeLayers,
       showLevels,
       applyLevels,
+      showBrightnessContrast,
+      applyBrightnessContrast,
       showGaussianBlur,
       applyGaussianBlur,
       showMotionBlur,

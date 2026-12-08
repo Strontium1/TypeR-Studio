@@ -659,14 +659,26 @@
   };
 
   // The folder and its letters as the settings say: a new list of the document's layers
-  const laidLayers = (doc, group, recipe, layers = doc.state.layers) => {
-    const layout = layoutOf(recipe, doc);
+  const laidLayers = (doc, group, recipe, layers = doc.state.layers, layout = layoutOf(recipe, doc)) => {
     const fusion = recipe.mode === "fusion";
     const stroke = strokeFor(recipe.stroke);
     const old = new Map();
     layers.forEach((layer) => {
       if (layer.group === group.id && layer.sfxPart) old.set(partKey(layer.sfxPart), layer);
     });
+    // An SFX read back from a file has lost its letters' marks: they are found again by what
+    // they say, so that they are replaced here and not left under the new ones
+    const stale = new Set();
+    if (!old.size && group.sfx) {
+      const kids = layers.filter((layer) => layer.group === group.id && layer.kind === "text");
+      if (kids.length && kids.every((layer) => doc.state.layers.includes(layer))) {
+        lettersOf(doc, group, normal(group.sfx)).forEach((layer, key) => {
+          old.set(partKey({ role: "letter", key }), layer);
+          stale.add(layer.id);
+        });
+        if (stale.size) kids.forEach((layer) => { if (roleByName(layer).role !== "letter") stale.add(layer.id); });
+      }
+    }
     const order = stacked(recipe, layout.letters);
     const parts = [];
     const add = (pose, part, look) => parts.push(partLayer(doc, group, pose, part, old.get(partKey(part)), look));
@@ -707,7 +719,7 @@
         at = rest.length;
         return;
       }
-      if (layer.group === group.id && layer.sfxPart) return;
+      if (layer.group === group.id && (layer.sfxPart || stale.has(layer.id))) return;
       rest.push(layer);
     });
     if (at < 0) at = rest.length;
@@ -912,6 +924,8 @@
   // so the same state, group and fonts mean the same reading. Its recipe and layout are read,
   // never changed: what edits them reads its own with `settled`.
   let reading = null;
+  // The SFX in a font only tried out, as the overlay shows it (see tryFontsOn)
+  let tried = null;
   const settledNow = (doc, group) => {
     const gen = Fonts.generation;
     if (reading && reading.doc === doc && reading.state === doc.state && reading.group === group && reading.gen === gen && reading.resolution === doc.resolution && reading.width === doc.width && reading.height === doc.height) return reading;
@@ -1430,12 +1444,33 @@
     Object.keys(next).forEach((key) => { recipe[key] = next[key]; });
   }, null, label || "SFX Preset");
 
+  // A name no other holds: "BOOM", then "BOOM 2", "BOOM 3"… so that keeping one never replaces another
+  const freeName = (list, wanted) => {
+    let name = wanted;
+    for (let n = 2; list.some((item) => item.name === name); n++) name = `${wanted} ${n}`;
+    return name;
+  };
+  // Removed only once confirmed: a click on the × is easily made by mistake
+  const confirmRemove = async (title, name) => Boolean(await App().dialog({ title, body: `“${name}”`, ok: T("Delete") }));
+  // An SFX kept on a page of one resolution, as it is on a page of another: its lengths are
+  // in pixels and its sizes in points, so that it covers the same part of the page
+  const forResolution = (recipe, from, to) => {
+    const k = Number(from) > 0 && Number(to) > 0 ? to / from : 1;
+    if (Math.abs(k - 1) < 1e-6) return recipe;
+    recipe.size /= k;
+    recipe.letters.forEach((letter) => { if (letter.lock && typeof letter.lock.size === "number") letter.lock = Object.assign({}, letter.lock, { size: letter.lock.size / k }); });
+    recipe.scale *= k;
+    recipe.stroke.size *= k;
+    if (recipe.stroke.outer) recipe.stroke.outer.size *= k;
+    return recipe;
+  };
+
   const savePreset = async () => {
     const values = await App().dialog({ title: T("Save as a preset"), ok: T("Save"), fields: [{ id: "name", label: T("Name"), value: T("My SFX") }] });
     if (!values || !String(values.name || "").trim()) return;
     const group = activeSfx();
     const recipe = group ? settled(app.doc, group).recipe : defaults;
-    presets = presets.filter((item) => item.name !== values.name.trim()).concat([{ name: values.name.trim(), look: lookOf(recipe, true) }]);
+    presets = presets.concat([{ name: freeName(presets, values.name.trim()), look: lookOf(recipe, true) }]);
     writeStore(STORE_PRESETS, presets);
     renderPanel(true);
     renderOptions();
@@ -1451,9 +1486,10 @@
     kept.origin = [0, 0];
     kept.angle = recipe.angle;
     if (kept.source) kept.source.at = toLocal(recipe, recipe.source.at[0], recipe.source.at[1]);
-    bank = bank.filter((item) => item.name !== values.name.trim()).concat([{ name: values.name.trim(), recipe: kept, sourceLocal: Boolean(kept.source) }]);
+    const name = freeName(bank, values.name.trim());
+    bank = bank.concat([{ name, recipe: kept, sourceLocal: Boolean(kept.source), resolution: app.doc.resolution }]);
     writeStore(STORE_BANK, bank);
-    App().toast(fill(T("{name} is in the SFX bank."), { name: values.name.trim() }));
+    App().toast(fill(T("{name} is in the SFX bank."), { name }));
     renderPanel(true);
   };
 
@@ -1468,7 +1504,7 @@
   const placeFromBank = async (item) => {
     const doc = app.doc;
     if (!doc) return;
-    const recipe = normal(clone(item.recipe));
+    const recipe = forResolution(normal(clone(item.recipe)), item.resolution, doc.resolution);
     recipe.origin = viewMiddle(doc);
     if (recipe.source && item.sourceLocal) recipe.source.at = toPage(recipe, recipe.source.at[0], recipe.source.at[1]);
     await ensureFont(recipe);
@@ -2112,7 +2148,7 @@
     }
     const group = activeSfx();
     if (!group) return;
-    const read = settledNow(doc, group);
+    const read = tried && tried.doc === doc && tried.state === doc.state && tried.id === group.id ? tried.read : settledNow(doc, group);
     if (read.failed) return;
     const { recipe, layout } = read;
     // The letters' boxes on the page, kept with the reading: a zoom or a pan only projects them
@@ -2787,6 +2823,69 @@
   };
 
   const setFont = (face) => Fonts.ensure(face.postScriptName).then(() => edit((r) => { r.font = { ps: face.postScriptName, family: face.family, style: face.style }; }, null, "SFX"));
+  // A font tried out in the font list, as in Photoshop: the SFX shows in it at once, only
+  // shown (no step of history, nothing kept), laid out once a frame at most, for the last
+  // font asked. Its letters' boxes follow (see drawOverlay). null: as it is.
+  const tryFontsOn = (doc, id) => {
+    let face = null;
+    let frame = 0;
+    let cacheState = null;
+    let cacheGen = -1;
+    const cache = new Map();
+    const takeBack = () => {
+      if (!tried) return;
+      tried = null;
+      ops.previewLayers(null, doc);
+    };
+    const show = () => {
+      frame = 0;
+      const group = app.doc === doc && face ? layerById(doc, id) : null;
+      const read = group && settledNow(doc, group);
+      if (!read || read.failed) return;
+      const own = Fonts.get(face.postScriptName) || face;
+      const gen = Fonts.generation;
+      if (tried && tried.doc === doc && tried.state === doc.state && tried.id === id && tried.ps === own.postScriptName && tried.gen === gen) return;
+      if (cacheState !== doc.state || cacheGen !== gen) {
+        cache.clear();
+        cacheState = doc.state;
+        cacheGen = gen;
+      }
+      let entry = cache.get(own.postScriptName);
+      if (entry === undefined) {
+        const recipe = normal(Object.assign({}, read.recipe, { font: { ps: own.postScriptName, family: own.family, style: own.style } }));
+        const layout = layoutOf(recipe, doc);
+        const now = doc.state.layers;
+        const laid = laidLayers(doc, group, recipe, now, layout);
+        // In the letters' place, one for one. An SFX whose letters lost their marks (see
+        // laidLayers) and are laid out anew shows its new font once it is picked.
+        if (laid.length !== now.length || laid.some((layer, i) => layer.id !== now[i].id)) {
+          cache.set(own.postScriptName, null);
+          takeBack();
+          return;
+        }
+        const layers = new Map();
+        laid.forEach((layer, i) => { if (layer !== now[i] && layer.kind !== "group") layers.set(layer.id, layer); });
+        entry = { layers, read: { recipe, layout, boxes: null } };
+        cache.set(own.postScriptName, entry);
+      }
+      if (!entry) {
+        takeBack();
+        return;
+      }
+      tried = { doc, state: doc.state, id, ps: own.postScriptName, gen, read: entry.read };
+      ops.previewLayers(entry.layers, doc);
+    };
+    return (next) => {
+      face = next;
+      if (next) {
+        if (!frame) frame = requestAnimationFrame(show);
+        return;
+      }
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      takeBack();
+    };
+  };
   const fontControls = (recipe) => {
     const family = el("button", "font-field obar__wide sfx__family");
     family.type = "button";
@@ -2795,10 +2894,11 @@
     el("span", "", family, recipe.font.family || recipe.font.ps);
     family.addEventListener("pointerdown", (event) => event.preventDefault());
     family.addEventListener("click", () => {
+      const group = activeSfx();
       App().openFontMenu(family, recipe.font.family, (familyName) => {
         const face = App().mainFace(App().facesOf(familyName));
         if (face) setFont(face);
-      });
+      }, group ? tryFontsOn(app.doc, group.id) : undefined);
     });
     const faces = el("select", "");
     faces.title = T("Font style");
@@ -3248,7 +3348,7 @@
     const middle = [doc.width / 2, doc.height / 2];
     let r;
     if (spec.recipe) {
-      r = normal(clone(spec.recipe));
+      r = forResolution(normal(clone(spec.recipe)), spec.resolution, doc.resolution);
       r.origin = middle;
       r.source = r.source && spec.sourceLocal ? Object.assign({}, r.source, { at: toPage(r, r.source.at[0], r.source.at[1]) }) : null;
       if (r.source) {
@@ -3418,7 +3518,8 @@
     const word = thumbWord(recipe);
     if (galleryTab === "styles") {
       BUILTIN.forEach((item) => tile(grid, T(item.name), () => usePreset(`b:${item.id}`), { look: builtinLook(item), word, from: recipe }));
-      presets.forEach((item, i) => tile(grid, item.name, () => usePreset(`u:${i}`), { look: item.look, word, from: recipe }, () => {
+      presets.forEach((item, i) => tile(grid, item.name, () => usePreset(`u:${i}`), { look: item.look, word, from: recipe }, async () => {
+        if (!(await confirmRemove(T("Delete this preset"), item.name)) || presets[i] !== item) return;
         presets.splice(i, 1);
         writeStore(STORE_PRESETS, presets);
         renderPanel(true);
@@ -3428,7 +3529,8 @@
       addTile(grid, T("Save…"), T("Save as a preset"), savePreset);
       return;
     }
-    bank.forEach((item, i) => tile(grid, item.name, () => placeFromBank(item), { recipe: item.recipe, sourceLocal: item.sourceLocal }, () => {
+    bank.forEach((item, i) => tile(grid, item.name, () => placeFromBank(item), { recipe: item.recipe, sourceLocal: item.sourceLocal, resolution: item.resolution }, async () => {
+      if (!(await confirmRemove(T("Remove from the bank"), item.name)) || bank[i] !== item) return;
       bank.splice(i, 1);
       writeStore(STORE_BANK, bank);
       renderPanel(true);

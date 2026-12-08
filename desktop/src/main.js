@@ -1090,15 +1090,16 @@ const findPhotoshops = async () => {
 };
 
 // Starts a program, and says whether it did: a Photoshop already open takes the files from the
-// one started here, which then leaves at once with 0. One that leaves within a moment with any
-// other code, or can't start at all, failed, and the error says how.
+// one started here, which then leaves at once, with 0 or with a code of its own (`running`:
+// Photoshop was open before, so that leaving is not a failure). Otherwise one that leaves within
+// a moment with any other code, or can't start at all, failed, and the error says how.
 const LAUNCH_WATCH = 2500;
 const exitText = (code, signal) => {
   if (signal) return signal;
   // Windows's own errors (0xC0000135: a DLL missing) read as their hexadecimal code
   return code > 255 || code < 0 ? `0x${(code >>> 0).toString(16).toUpperCase()}` : String(code);
 };
-const watchLaunch = (file, args, env) => new Promise((resolve, reject) => {
+const watchLaunch = (file, args, env, running) => new Promise((resolve, reject) => {
   const { spawn } = require("child_process");
   let child;
   let timer = null;
@@ -1118,8 +1119,15 @@ const watchLaunch = (file, args, env) => new Promise((resolve, reject) => {
     return;
   }
   child.once("error", (error) => settle(new Error(`Photoshop could not start (${error.code || error.message}).`)));
-  child.once("exit", (code, signal) => settle(code === 0 ? null : new Error(`Photoshop closed right after starting (exit code ${exitText(code, signal)}).`)));
+  child.once("exit", (code, signal) => settle(code === 0 || running ? null : new Error(`Photoshop closed right after starting (exit code ${exitText(code, signal)}).`)));
   child.once("spawn", () => { timer = setTimeout(() => settle(null), LAUNCH_WATCH); });
+});
+
+// Whether the Photoshop at this place has a process already (Windows)
+const photoshopRunning = (file) => new Promise((resolve) => {
+  const { execFile } = require("child_process");
+  const name = path.basename(file);
+  execFile("tasklist.exe", ["/FI", `IMAGENAME eq ${name}`, "/FO", "CSV", "/NH"], { timeout: 5000, windowsHide: true }, (error, stdout) => resolve(!error && String(stdout).toLowerCase().includes(`"${name.toLowerCase()}"`)));
 });
 
 const openInPhotoshop = async (target, files) => {
@@ -1128,7 +1136,7 @@ const openInPhotoshop = async (target, files) => {
     const ending = process.env.TYPER_TEST_PHOTOSHOP_EXIT;
     if (ending) {
       const code = ending === "stay" ? "setTimeout(() => {}, 4000)" : `process.exit(${Number(ending) || 0})`;
-      await watchLaunch(process.execPath, ["-e", code], { ELECTRON_RUN_AS_NODE: "1" });
+      await watchLaunch(process.execPath, ["-e", code], { ELECTRON_RUN_AS_NODE: "1" }, process.env.TYPER_TEST_PHOTOSHOP_RUNNING === "1");
     }
     global.typerPhotoshopOpened = (global.typerPhotoshopOpened || []).concat([{ app: target.id, files }]);
     return;
@@ -1141,7 +1149,7 @@ const openInPhotoshop = async (target, files) => {
     return;
   }
   if (process.platform !== "win32") throw new Error("Photoshop can't be opened from here on this system.");
-  await watchLaunch(target.id, files);
+  await watchLaunch(target.id, files, undefined, await photoshopRunning(target.id));
 };
 
 // A document Photoshop already has open only comes to the front when its file is opened again,

@@ -337,11 +337,13 @@
   const knowsLongRatios = (model) => /3\.1-flash|nano-banana-2/.test(model);
   // Models that draw at 1K, 2K or 4K; the others at about one megapixel
   const knowsSizes = (model) => /gemini-3|nano-banana-2|nano-banana-pro/.test(model) && !/lite/.test(model);
-  const ratiosFor = (model) => (model === "lama-manga" ? ["1:1"] : isFlux(model) ? RATIOS.concat(LONG_RATIOS) : /kontext/.test(model) ? RATIOS.filter((r) => r !== "4:5" && r !== "5:4") : knowsLongRatios(model) ? RATIOS.concat(LONG_RATIOS) : RATIOS)
+  // Local FLUX takes any multiple of 16: keeping its own shape avoids growing the crop to a preset
+  // ratio and forcing extra downscaling against longestFor
+  const ratiosFor = (model) => (isFlux(model) ? null : (model === "lama-manga" ? ["1:1"] : /kontext/.test(model) ? RATIOS.filter((r) => r !== "4:5" && r !== "5:4") : knowsLongRatios(model) ? RATIOS.concat(LONG_RATIOS) : RATIOS)
     .map((label) => {
       const [w, h] = label.split(":").map(Number);
       return { label, value: w / h };
-    });
+    }));
 
   // `rate`: only too many requests at once, which passes on its own (`retry`: the seconds the
   // service asked to wait, 0 when it didn't say), not a quota or a balance used up
@@ -803,27 +805,30 @@
   const localRemove = (model) => (desktopAI ? desktopAI.remove(model) : Promise.resolve(null));
   const viaFlux = async ({ model, canvas, mask, prompt, signal, onProgress }) => {
     if (!desktopAI) throw new GenerativeError("local", "FLUX runs only in the desktop app.");
-    // At the model's sizes, in steps of 16 pixels; the mask white where it draws
-    const width = Math.max(64, Math.round(canvas.width / 16) * 16);
-    const height = Math.max(64, Math.round(canvas.height / 16) * 16);
+    // At the model's sizes, in steps of 16 pixels: pad with edge pixels instead of stretching so
+    // fine screentones aren't resampled twice, and crop the extra strip back off after generation
+    const srcW = canvas.width;
+    const srcH = canvas.height;
+    const width = Math.max(64, Math.ceil(srcW / 16) * 16);
+    const height = Math.max(64, Math.ceil(srcH / 16) * 16);
     const picture = document.createElement("canvas");
     picture.width = width;
     picture.height = height;
     const pctx = picture.getContext("2d");
-    pctx.imageSmoothingQuality = "high";
-    pctx.fillStyle = "#fff";
-    pctx.fillRect(0, 0, width, height);
-    pctx.drawImage(canvas, 0, 0, width, height);
+    pctx.drawImage(canvas, 0, 0);
+    if (width > srcW) pctx.drawImage(canvas, srcW - 1, 0, 1, srcH, srcW, 0, width - srcW, srcH);
+    if (height > srcH) pctx.drawImage(picture, 0, srcH - 1, width, 1, 0, srcH, width, height - srcH);
     const holes = document.createElement("canvas");
     holes.width = width;
     holes.height = height;
     const hctx = holes.getContext("2d", { willReadFrequently: true });
+    // Padded strip stays white here -> turned to 0 (black = keep) below
     hctx.fillStyle = "#fff";
     hctx.fillRect(0, 0, width, height);
-    if (mask) hctx.drawImage(mask, 0, 0, width, height);
+    if (mask) hctx.drawImage(mask, 0, 0, srcW, srcH);
     else {
       hctx.fillStyle = "#000";
-      hctx.fillRect(0, 0, width, height);
+      hctx.fillRect(0, 0, srcW, srcH);
     }
     const shades = hctx.getImageData(0, 0, width, height);
     for (let i = 0; i < shades.data.length; i += 4) {
@@ -840,7 +845,14 @@
       await askApp((id) => desktopAI.install(id, model), signal, tell);
     }
     const bytes = await askApp((id) => desktopAI.generate(id, { model, image, mask: holeBytes, prompt, width, height }), signal, tell);
-    return toBitmap(new Blob([bytes], { type: "image/png" }));
+    const full = await toBitmap(new Blob([bytes], { type: "image/png" }));
+    if (full.width === srcW && full.height === srcH) return full;
+    const cropped = document.createElement("canvas");
+    cropped.width = srcW;
+    cropped.height = srcH;
+    cropped.getContext("2d").drawImage(full, 0, 0, srcW, srcH, 0, 0, srcW, srcH);
+    if (full.close) full.close();
+    return createImageBitmap(cropped);
   };
 
   let adobeJob = 0;

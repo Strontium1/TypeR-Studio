@@ -954,6 +954,10 @@
     itemsOf().forEach((one) => { one.tabIndex = one === item ? 0 : -1; });
     if (style) choose(style);
     apply(style, { add: event.shiftKey, quiet: !doc() });
+    // Given with the mouse, the style leaves the keys to the page: the arrows move the layer,
+    // as in Photoshop. Given with the keyboard, they stay in the grid.
+    const stage = document.getElementById("stage");
+    if (event.detail > 0 && stage && doc() && host.activeLayers().length && !host.modalOpen()) stage.focus({ preventScroll: true });
   });
   // Twice: its name, as Photoshop's Style Name (a group's, Group Name)
   list.addEventListener("dblclick", (event) => {

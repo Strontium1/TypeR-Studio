@@ -324,6 +324,42 @@
       "lang": {
         "fr": "Dans un SFX, les lettres arabes se lient comme dans un mot, et les SFX en arabe et en hébreu se lisent de droite à gauche"
       }
+    },
+    {
+      "id": "x-panel-rtl-preview",
+      "at": "2026-12-08T11:15:00+01:00",
+      "kind": "fix",
+      "text": "With Text direction set to Right to Left, the TypeR panel's preview and TextShapeR's suggestions read from the right",
+      "lang": {
+        "fr": "Avec la Direction du texte réglée sur Droite à Gauche, l’aperçu du panneau TypeR et les suggestions de TextShapeR se lisent de droite à gauche"
+      }
+    },
+    {
+      "id": "x-panel-script-undo",
+      "at": "2026-12-08T11:15:00+01:00",
+      "kind": "fix",
+      "text": "In the TypeR panel's script, Cmd+Z (Ctrl+Z) undoes a formatted paste, Bold or Italic instead of erasing the script",
+      "lang": {
+        "fr": "Dans le script du panneau TypeR, Cmd+Z (Ctrl+Z) annule un collage mis en forme, le gras ou l’italique au lieu d’effacer le script"
+      }
+    },
+    {
+      "id": "x-panel-long-scripts",
+      "at": "2026-12-08T11:15:00+01:00",
+      "kind": "fix",
+      "text": "Scripts of hundreds of lines stay smooth in the TypeR panel",
+      "lang": {
+        "fr": "Les scripts de plusieurs centaines de lignes restent fluides dans le panneau TypeR"
+      }
+    },
+    {
+      "id": "x-panel-script-find",
+      "at": "2026-12-08T11:15:00+01:00",
+      "kind": "feat",
+      "text": "Find text in the TypeR panel's script with Cmd+F (Ctrl+F) or its search button",
+      "lang": {
+        "fr": "Rechercher du texte dans le script du panneau TypeR avec Cmd+F (Ctrl+F) ou son bouton de recherche"
+      }
     }
   ]
 }

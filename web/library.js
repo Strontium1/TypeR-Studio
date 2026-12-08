@@ -691,6 +691,13 @@
     show,
     chosen: () => (chosen ? chosen.record : null),
     choose,
+    // The number keys (app.js): the chosen brush's Opacity, 1 to 100
+    setOpacity(percent) {
+      if (!chosen) return;
+      chosen.record.myOpacity = Math.max(1, Math.min(100, Math.round(percent)));
+      keepBrush(chosen.record);
+      A.renderOptions();
+    },
   };
 
   let loadingLib = null;
