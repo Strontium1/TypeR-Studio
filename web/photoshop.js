@@ -17491,10 +17491,10 @@
       if (!app.docs.includes(doc)) return { outcome: "gone" };
       // A page cropped or resized meanwhile has moved its places: the picture would land wrong
       if (doc.width !== sizeAtStart[0] || doc.height !== sizeAtStart[1]) return { outcome: "resized" };
-      // Narrow inward feather (2 px) strictly inside the selection so the join never shows a hard
-      // 1-pixel cut, while keeping document borders opaque and never painting outside the selection
+      // In corrected mode, feather 2 px inward to soften the join without fading document borders.
+      // With both corrections off, keep the original selection clip and the generated pixels.
       let patchClip = clipOf(selection, 0, 0);
-      if (b.width >= 12 && b.height >= 12) {
+      if (!preserveResult && b.width >= 12 && b.height >= 12) {
         const fCanvas = newCanvas(b.width, b.height);
         const fctx = fCanvas.getContext("2d", { willReadFrequently: true });
         fctx.drawImage(clip, 0, 0);
