@@ -286,6 +286,7 @@ async function piRegression() {
   async function setFocus() {
     for (const label of ["Stiff", "Confusing", "Voice feels off", "Too wordy"]) assert.equal(await concern(label).isChecked(), false);
     assert.equal(await note().inputValue(), "");
+    await concern("Stiff").and(host.locator("input:enabled")).waitFor();
     await concern("Stiff").focus();
     await concern("Stiff").press("Space");
     await concern("Confusing").check();
@@ -334,7 +335,7 @@ async function piRegression() {
   assert.equal(activePiState().id, first.id);
   const proposed = () => pageReview().locator(".pi-refine__marker[data-state=proposed]").count();
   const startingProposals = await proposed();
-  assert(chatgptPi ? startingProposals > 0 : startingProposals === 2);
+  if (!chatgptPi) assert.equal(startingProposals, 2); // The live reviewer can keep every original entry.
   assert.equal(await pageReview().locator(".pi-refine__row").count(), 2);
   if (!chatgptPi) assert.match(await pageReview().innerText(), /Let's go\.\n\/\/ It's late\./);
   assert.equal(await button("Apply", pageReview()).isVisible(), true);
