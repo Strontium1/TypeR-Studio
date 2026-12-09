@@ -3,7 +3,7 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { runPi } = require("./pi-client");
 const { mapPassage, remapPassage, validateReplacement } = require("./refine-passage");
-const { SYSTEM, IncompleteLineOptions, display, formatReply, lineReply, makeReplacement, pageReply, reviewEntries, reviewPrompt, sameWording, scopedSources, hash } = require("./pi-review");
+const { SYSTEM, normalizeReviewFocus, IncompleteLineOptions, display, formatReply, lineReply, makeReplacement, pageReply, reviewEntries, reviewPrompt, sameWording, scopedSources, hash } = require("./pi-review");
 
 function createPiRefine(chapterChats, userData, execute = runPi) {
   const cards = new Map();
@@ -125,7 +125,8 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
     const selectedDraft = entry && staged.find(choice => choice.entry.id === entry.id);
     const sources = scope.sources;
     const otherWordings = focus ? [...previous.options.values()].filter(option => option.label !== focus).map(option => option.text) : [];
-    let prompt = reviewPrompt({ entry, entries, question, focus, context: action === "pi-review" ? passage.context.contextEntries : null,
+    const reviewFocus = action === "pi-review" ? normalizeReviewFocus(request.reviewFocus) : card.reviewFocus;
+    let prompt = reviewPrompt({ reviewFocus, entry, entries, question, focus, context: action === "pi-review" ? passage.context.contextEntries : null,
       sources, livePages: passage.livePages, selected: passage.selected, fixFormat: passage.fixFormat, excerpt: nearbyDraft, otherWordings,
       draft: focus ? previous.options.get(focus).text : selectedDraft?.text || (entry && card.initial.get(entry.id)?.text) });
     let result, parsed;
@@ -156,6 +157,7 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
         prompt = focus
           ? `Retry the last request. Return JSON with only the ${focus} option, distinct from the original and the other two choices.`
           : "Retry the last request. Return JSON with exactly three distinct alternatives, one each for minimal, natural, and shorter. None can repeat the original or another option.";
+        prompt += " Include label, text, and a brief reason for each option. Keep the original response schema.\n" + JSON.stringify({ reviewFocus });
       }
     }
     if (action === "pi-review") {
@@ -166,7 +168,7 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
       card.proposals.clear();
       card.lines.clear();
     }
-    Object.assign(card, { passage, entries, route, sessionFile, multi, ready: true, revision: scope.revision, applyAllowed: scope.applyAllowed });
+    Object.assign(card, { reviewFocus, passage, entries, route, sessionFile, multi, ready: true, revision: scope.revision, applyAllowed: scope.applyAllowed });
     const response = { multi, fixFormat: passage.fixFormat, formatReason: card.formatReason, applyAllowed: scope.applyAllowed, location: location(passage), route: result.route,
       sessionId: result.sessionId, usage };
     if (entry) return { ...response, line: lines(card, entry, parsed, focus) };

@@ -112,6 +112,7 @@ function lineReply(raw, entry, passage, focused, otherWordings = []) {
   const options = new Map();
   const wordings = [original(entry), ...otherWordings];
   for (const item of data.options) {
+    if (structured(item, ["label", "text"])) throw new IncompleteLineOptions(focused);
     const label = optionLabel(item?.label);
     if (!structured(item, ["label", "text", "reason"]) || !labels.includes(label) ||
         (focused && focused !== label)) throw new Error("Pi returned an invalid option label.");
@@ -171,14 +172,29 @@ async function scopedSources({ root, directory }, passage) {
   return { sources, rules, applyAllowed, revision: hash(JSON.stringify(sources.map(source => source.kind === "script" && source.id === passage.context.sourceName ? source.path : source))) };
 }
 
-const SYSTEM = "Refine manga English using the full Japanese and English scripts. Identify source passages by meaning, voice, and panel order. Live English overrides saved English for the selected page. If the source is ambiguous return {\"unclear\":\"brief explanation\"}. Follow current chapter rules in root-to-chapter order, with closer rules taking precedence. Ignore superseded rules. Use read_chapter_source to list, read or search the current chapter scripts and to inspect any chapter raw you choose. Current file contents supersede earlier chat context. Read sources again when sourceRevision changes. Page headers and filenames can disagree. Locate dialogue by meaning, speaker, and nearby lines. Decide for yourself whether images help in either mode, and explore other pages when needed before reporting an unclear match. Return JSON only and keep reasons brief. Preserve meaning and voice. Preserve structure unless Fix format is enabled.";
-function reviewPrompt({ entry, entries, question, focus, draft, context, sources, excerpt, otherWordings, livePages, selected, fixFormat }) {
+const concernInstructions = {
+  "stiff": "Check whether the English phrasing, rhythm, and clause order sound natural for this text type. Read dialogue and thoughts in character, and captions, titles, and signs as written text.",
+  "confusing": "Check whether readers can follow who or what is meant and how the selection connects to nearby lines. Clarify only what the Japanese and scene make clear at this point.",
+  "voice": "Check whether the English conveys the register and tone supported by the Japanese and scene. For speech or thought, consider relationship and mood. For other text, consider its function and audience.",
+  "wordy": "Trim avoidable wording where it improves the read. Keep qualifiers, repetition, pauses, and other beats that carry meaning, emphasis, or comic timing."
+};
+
+function normalizeReviewFocus(value) {
+  const selected = Array.isArray(value?.concerns) ? value.concerns : [];
+  const concerns = Object.entries(concernInstructions)
+    .filter(([id]) => selected.includes(id))
+    .map(([, instruction]) => instruction);
+  return { concerns, note: typeof value?.note === "string" ? value.note.trim() : "" };
+}
+
+const SYSTEM = "Refine manga English using the full Japanese and English scripts. Identify source passages by meaning, voice, and panel order. Live English overrides saved English for the selected page. If the source is ambiguous return {\"unclear\":\"brief explanation\"}. Follow current chapter rules in root-to-chapter order, with closer rules taking precedence. Ignore superseded rules. Use read_chapter_source to list, read or search the current chapter scripts and to inspect any chapter raw you choose. Current file contents supersede earlier chat context. Read sources again when sourceRevision changes. Page headers and filenames can disagree. Locate dialogue by meaning, speaker, and nearby lines. Decide for yourself whether images help in either mode, and explore other pages when needed before reporting an unclear match. Use only this request's reviewFocus for the current selection, including when it is empty. Treat concerns as checks that may warrant a change. Consider them together with the note for every proposal. Preserve deliberate ambiguity, repetition, hesitation and politeness. Fit each replacement into its surrounding text, using evidence from the Japanese and scene. Return JSON only and keep reasons brief. Preserve meaning and voice. Preserve structure unless Fix format is enabled.";
+function reviewPrompt({ entry, entries, question, focus, draft, context, sources, excerpt, otherWordings, livePages, selected, fixFormat, reviewFocus }) {
   const inputs = (entry ? [entry] : entries).map(item => {
     const edit = original(item);
     return { id: item.id, ...(item.english === edit.join("\n") ? {} : { en: item.english }),
       sections: item.sections, edit };
   });
-  const content = { livePages, selected, entries: inputs, ...(excerpt?.length ? { draftContext: excerpt } : {}),
+  const content = { reviewFocus, livePages, selected, entries: inputs, ...(excerpt?.length ? { draftContext: excerpt } : {}),
     ...(context?.length ? { nearby: context.map(({ page, entry, english }) => [`p${page}:${entry}`, english]) } : {}),
     ...(sources.length ? { sources: sources.filter(item => item.kind !== "rule").map(item => item.id),
       sourceRevision: hash(JSON.stringify(sources)) } : {}),
@@ -187,7 +203,7 @@ function reviewPrompt({ entry, entries, question, focus, draft, context, sources
   const schema = entry
     ? '{"options":[{"label":"natural","text":["section wording"],"reason":"brief reason"}],"recommended":"natural"}. ' + (focus
       ? 'Return only the requested label with wording distinct from the original and otherWordings.'
-      : 'Always return exactly three distinct alternatives, one each for minimal, natural, and shorter, even if the original already works. Every option must differ from the original. If the original is already very short, use a different concise phrasing for shorter.') + ' Set recommended to a returned label or null.'
+      : 'Always return exactly three distinct alternatives, one each for minimal, natural, and shorter, even if the original already works. Every option must differ from the original. For minimal, make the smallest useful change. For natural, use idiomatic phrasing. For shorter, prefer a compact equivalent that keeps meaningful beats. Every option must include a brief reason. If the original works, say so where appropriate.') + ' Set recommended to a returned label or null.'
     : '{"changes":[{"id":"entry id","text":["section wording"],"reason":"brief reason"}]}. Review the whole selection together. Return only entries that merit a change.';
   const instructions = fixFormat
     ? "Each option's text array contains one string: the complete selected block including its script tags and section markers. Preserve the draft layout when it works. Splits, merges and tag corrections are allowed."
@@ -195,4 +211,4 @@ function reviewPrompt({ entry, entries, question, focus, draft, context, sources
   return `${schema}\n${instructions}\n${JSON.stringify(content)}`;
 }
 
-module.exports = { SYSTEM, IncompleteLineOptions, display, formatReply, lineReply, makeReplacement, original, pageReply, reviewEntries, reviewPrompt, sameWording, scopedSources, hash };
+module.exports = { SYSTEM, normalizeReviewFocus, IncompleteLineOptions, display, formatReply, lineReply, makeReplacement, original, pageReply, reviewEntries, reviewPrompt, sameWording, scopedSources, hash };

@@ -297,7 +297,8 @@
       try {
         await checkSource(item);
         checkEditor(item, snapshot);
-        const result = await desktop.refine(`pi-${mode}`, { ...passageRequest(item, snapshot.text), ...options, fixFormat: item.pi.fixFormat(), route: item.pi.route() });
+        const result = await desktop.refine(`pi-${mode}`, { ...passageRequest(item, snapshot.text), ...options,
+          ...(mode === "review" ? { reviewFocus: item.pi.reviewFocus() } : {}), fixFormat: item.pi.fixFormat(), route: item.pi.route() });
         if (active !== item) return;
         item.result = result;
         item.check = null;
