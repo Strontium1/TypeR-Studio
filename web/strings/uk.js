@@ -1878,5 +1878,11 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "This text overflows its box: make the box bigger first.": "Текст не вміщується в рамку: спершу збільште рамку.",
     "In right-to-left text, select whole lines to split.": "У тексті справа наліво виділіть цілі рядки, щоб розділити його.",
     "These letters can't be split without moving the others: select whole lines or whole words.": "Ці літери не можна відокремити, не зсунувши інші: виділіть цілі рядки або цілі слова.",
+    "In the middle of the page": "У центр сторінки",
+    "In the middle of the view": "У центр видимої області",
+    "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "Поміщене зображення стає в центр видимої на екрані частини сторінки, зручно на довгій сторінці вебтуна, або в центр виділення, якщо воно є.",
+    "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "Поміщене зображення стає в центр сторінки, як у Photoshop, або в центр виділення, якщо воно є.",
+    "New from Clipboard": "Створити з буфера обміну",
+    "There is no picture on the clipboard.": "У буфері обміну немає зображення.",
   },
 });

@@ -2492,9 +2492,10 @@
   };
   const beginPlace = (bitmap, name, source, at) => {
     const doc = app.doc;
-    // In the middle of the page, as in Photoshop, wherever the view is; of the selection when
-    // there is one. Dropped on the page, where it was let go.
-    const t = placeLayer(bitmap, name, source, at || (doc.state.selection ? pastePoint(doc) : [doc.width / 2, doc.height / 2]));
+    // In the middle of the page, as in Photoshop, wherever the view is, or of the part of it in
+    // view (settings.placeAt), which a long webtoon strip wants; of the selection when there is
+    // one. Dropped on the page, where it was let go.
+    const t = placeLayer(bitmap, name, source, at || (doc.state.selection || settings.placeAt === "view" ? pastePoint(doc) : [doc.width / 2, doc.height / 2]));
     if (!t) return false;
     t.sx = t.sy = placeFit(doc, bitmap);
     showTransform();
@@ -5138,7 +5139,7 @@
   // How far a notch of a mouse's wheel scrolls or zooms, against the usual: some mice turn in
   // many small notches, and the page then runs away
   const WHEEL_SPEEDS = { verySlow: 0.25, slow: 0.5, normal: 1, fast: 2 };
-  const settings = { wheel: "pan", zoomSpeed: "normal", wheelSpeed: "normal", smartGuides: true, snapText: false, transformControls: true, bubbleRoom: true, spellcheck: true, taskBar: true, taskBarPlace: null, hiddenChars: false, discord: "page", sizeStep: 2, workspace: "solo", flowDirection: "rtl", flowGap: 80, flowGapDown: 0, flowPerRow: 0, flowPairs: false, flowPairsShift: 0, harmonizeRoom: 0, newTextStyle: "layer" };
+  const settings = { wheel: "pan", zoomSpeed: "normal", wheelSpeed: "normal", smartGuides: true, snapText: false, transformControls: true, bubbleRoom: true, spellcheck: true, taskBar: true, taskBarPlace: null, hiddenChars: false, discord: "page", sizeStep: 2, workspace: "solo", flowDirection: "rtl", flowGap: 80, flowGapDown: 0, flowPerRow: 0, flowPairs: false, flowPairsShift: 0, harmonizeRoom: 0, newTextStyle: "layer", placeAt: "page" };
   // What a text made with the Type tool looks like (see newTextLook): the selected text's style,
   // the style selected in TypeR, or the Type tool's own settings
   const NEW_TEXT_STYLES = ["layer", "typer", "tool"];
@@ -5196,6 +5197,7 @@
     // How much room Harmonize Text Sizes leaves around the texts: -2 (the fullest bubbles) to 2
     if ([-2, -1, 1, 2].includes(saved.harmonizeRoom)) settings.harmonizeRoom = saved.harmonizeRoom;
     if (NEW_TEXT_STYLES.includes(saved.newTextStyle)) settings.newTextStyle = saved.newTextStyle;
+    if (saved.placeAt === "view") settings.placeAt = "view";
   } catch (error) {
     console.warn("TypeR web: could not read the settings", error);
   }
@@ -5203,7 +5205,7 @@
     const d = app.textDefaults;
     try {
       // A language nobody chose keeps following the interface
-      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, harmonizeRoom: settings.harmonizeRoom || undefined, newTextStyle: settings.newTextStyle === "layer" ? undefined : settings.newTextStyle, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, leadingFollowsSize: d.leadingFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
+      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, harmonizeRoom: settings.harmonizeRoom || undefined, newTextStyle: settings.newTextStyle === "layer" ? undefined : settings.newTextStyle, placeAt: settings.placeAt === "view" ? "view" : undefined, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, leadingFollowsSize: d.leadingFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
     } catch (error) {
       console.warn("TypeR web: could not keep the settings", error);
     }
@@ -5679,7 +5681,7 @@
         };
         const general = document.createElement("div");
         general.className = "settings__pane";
-        general.append(heading(T("General")), card("lang", ...(Shell.touch ? [] : ["wheel", "wheelSpeed", "zoomSpeed"]), ...(discord ? ["discord"] : [])), ...(Flow && !Shell.touch ? [card("workspace", "flowDirection", "flowPairs", "flowGap", "flowPerRow")] : []), card("newTextStyle", "language", "ligature", "hyphenate", "textOnTop", "typeUnit", ...(Shell.touch ? [] : ["sizeStep"])));
+        general.append(heading(T("General")), card("lang", ...(Shell.touch ? [] : ["wheel", "wheelSpeed", "zoomSpeed"]), ...(discord ? ["discord"] : [])), ...(Flow && !Shell.touch ? [card("workspace", "flowDirection", "flowPairs", "flowGap", "flowPerRow")] : []), card("newTextStyle", "language", "ligature", "hyphenate", "textOnTop", "typeUnit", ...(Shell.touch ? [] : ["sizeStep"])), card("placeAt"));
         if (canChooseFolder) general.appendChild(folderCard());
         // With them off, a word in yellow under the switch about what that means
         if (updatesShown) {
@@ -5779,6 +5781,7 @@
         ...(updatesShown ? [{ id: "autoUpdates", label: T("Automatic updates"), type: "checkbox", checked: autoUpdates, hint: () => fill(T("TypeR Studio downloads its new versions by itself, then offers to restart. When off, it only updates from {menu}."), { menu: `${T("Help")} → ${T("Check for Updates…")}` }).replace(/…[.。]$/, "…") }] : []),
         ...(discord ? [{ id: "discord", label: T("Discord activity"), value: settings.discord, options: [["page", T("With the page's name")], ["app", T("Without the page's name")], ["off", T("Off")]], hint: () => T("What your Discord friends see while you work. Discord must be open on this computer.") }] : []),
         { id: "newTextStyle", label: T("Style of new text"), value: settings.newTextStyle, options: [["layer", T("The selected text's")], ["typer", T("The style selected in TypeR")], ["tool", T("The Type tool's settings")]], hint: (value) => fill(T(NEW_TEXT_STYLE_HINTS[value] || NEW_TEXT_STYLE_HINTS.layer), { key: SWAP_LOOK_KEY }) },
+        { id: "placeAt", label: T("Place Embedded"), value: settings.placeAt, options: [["page", T("In the middle of the page")], ["view", T("In the middle of the view")]], hint: (value) => T(value === "view" ? "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one." : "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.") },
         { id: "language", label: T("Language of new text"), value: d.language, options: PS.TEXT_LANGUAGES.map(([name, , own]) => [name, own]) },
         { id: "ligature", label: T("Standard ligatures in new text"), type: "checkbox", checked: d.ligature },
         { id: "hyphenate", label: T("Hyphenate new paragraph text"), type: "checkbox", checked: Boolean(d.hyphenate), hint: () => T("Long words are cut at a syllable, with a hyphen, at the end of a line: in paragraph text, and in the text TypeR fits in a bubble.") },
@@ -5792,6 +5795,7 @@
     settings.wheel = answer.wheel;
     settings.zoomSpeed = answer.zoomSpeed;
     if (NEW_TEXT_STYLES.includes(answer.newTextStyle)) settings.newTextStyle = answer.newTextStyle;
+    settings.placeAt = answer.placeAt === "view" ? "view" : "page";
     if (answer.wheelSpeed) settings.wheelSpeed = answer.wheelSpeed;
     if (answer.workspace) {
       const whole = (value, fallback) => (Number.isFinite(parseFloat(value)) ? parseFloat(value) : fallback);
@@ -18921,6 +18925,34 @@
     ops.newDocument({ name: `${values.name || T("Untitled")}.psd`, width, height, resolution: Number(values.resolution) || 72, background: values.background });
   };
 
+  // A picture becomes a page of its own, of its size: the one on the clipboard (New from
+  // Clipboard), or the one pasted when no page is open
+  const newFromPicture = (picture) => {
+    if (!pageFits(picture.naturalWidth || picture.width, picture.naturalHeight || picture.height)) return;
+    ops.imageDocument(picture, `${T("Untitled")}.psd`, "new://" + PS.newId(), null, 72);
+  };
+  const newFromClipboard = async () => {
+    let blob = null;
+    try {
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find((name) => name.indexOf("image/") === 0);
+        if (type) {
+          blob = await item.getType(type);
+          break;
+        }
+      }
+    } catch {
+      // Refused, or nothing readable: said as no picture
+    }
+    const bitmap = blob && (await createImageBitmap(blob).catch(() => null));
+    if (!bitmap) {
+      toast(T("There is no picture on the clipboard."), true);
+      return;
+    }
+    newFromPicture(bitmap);
+    bitmap.close();
+  };
+
   const sayFonts = ({ added, failed, notKept }) => {
     if (failed.length) toast(fill(T("Could not load this font: {error}"), { error: failed.join(", ") }), true);
     else if (notKept.length) toast(fill(IN_APP ? T("{count} font(s) added, but the app couldn't keep them: add them again next time.") : T("{count} font(s) loaded, but this browser couldn't keep them: load them again next time."), { count: added.length }), true);
@@ -19452,9 +19484,10 @@
 
   // Pasting: a picture becomes a layer, a line of text a text layer
   document.addEventListener("paste", (event) => {
-    if (isText(document.activeElement) || !app.doc) return;
+    if (isText(document.activeElement)) return;
     const items = Array.from(event.clipboardData ? event.clipboardData.items : []);
     const image = items.find((item) => item.type.indexOf("image/") === 0);
+    if (!app.doc && (!image || ui.modal.open)) return;
     if (image) {
       event.preventDefault();
       const file = image.getAsFile();
@@ -19463,18 +19496,25 @@
       picture.onload = () => {
         const doc = app.doc;
         URL.revokeObjectURL(url);
-        if (!doc) return;
+        // With no page open, the picture makes one
+        if (!doc) {
+          newFromPicture(picture);
+          return;
+        }
         const bitmap = PS.newCanvas(picture.naturalWidth, picture.naturalHeight);
         bitmap.getContext("2d").drawImage(picture, 0, 0);
         const back = copiedFrom && copiedFrom.doc === doc && copiedFrom.width === bitmap.width && copiedFrom.height === bitmap.height;
-        const [x, y] = pastePoint(doc);
+        // A picture the size of the page covers it exactly, wherever the view is and whatever is
+        // selected: there is nothing to place, so no handles either
+        const whole = !back && bitmap.width === doc.width && bitmap.height === doc.height;
+        const [x, y] = whole ? [doc.width / 2, doc.height / 2] : pastePoint(doc);
         const left = back ? copiedFrom.left : Math.round(x - bitmap.width / 2);
         const top = back ? copiedFrom.top : Math.round(y - bitmap.height / 2);
         if (!ui.editor.hidden) endEdit();
         cancelTransform();
         ops.newLayer(T("Pasted layer"), undefined, { bitmap, left, top }, true);
         // The pasted layer comes with its handles, ready to be placed
-        if (!Shell.touch) beginTransform();
+        if (!Shell.touch && !whole) beginTransform();
       };
       picture.src = url;
       return;
@@ -22562,6 +22602,7 @@
   const MENUS = [
     ["File", [
       { label: "New…", keys: DESKTOP ? "Cmd+N" : "Alt+Cmd+N", action: newDocument },
+      { label: "New from Clipboard", keys: "Shift+Cmd+V", action: newFromClipboard },
       { label: "Open…", keys: "Cmd+O", action: openDialog },
       { label: "Open a Chapter…", id: "Open Folder…", keys: "Shift+Cmd+O", action: openPages },
       { label: "Open Recent…", enabled: () => Recent.available, action: showRecentFiles },

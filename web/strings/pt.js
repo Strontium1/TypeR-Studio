@@ -1878,5 +1878,11 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "This text overflows its box: make the box bigger first.": "Este texto sai da sua caixa: aumente primeiro a caixa.",
     "In right-to-left text, select whole lines to split.": "Num texto da direita para a esquerda, selecione linhas inteiras para o separar.",
     "These letters can't be split without moving the others: select whole lines or whole words.": "Estas letras não podem ser separadas sem mover as outras: selecione linhas ou palavras inteiras.",
+    "In the middle of the page": "No centro da página",
+    "In the middle of the view": "No centro da vista",
+    "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "A imagem colocada vai para o centro da parte da página visível no ecrã, prático numa página longa de webtoon, ou da seleção, se houver uma.",
+    "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "A imagem colocada vai para o centro da página, como no Photoshop, ou da seleção, se houver uma.",
+    "New from Clipboard": "Novo da área de transferência",
+    "There is no picture on the clipboard.": "Não há nenhuma imagem na área de transferência.",
   },
 });

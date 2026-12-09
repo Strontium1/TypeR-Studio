@@ -1878,5 +1878,11 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "This text overflows its box: make the box bigger first.": "此文字超出了文本框：请先放大文本框。",
     "In right-to-left text, select whole lines to split.": "从右到左的文字请选中整行再拆分。",
     "These letters can't be split without moving the others: select whole lines or whole words.": "无法在不移动其他文字的情况下拆分这些文字：请选中整行或整个单词。",
+    "In the middle of the page": "页面中央",
+    "In the middle of the view": "视图中央",
+    "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "置入的图像放在屏幕上可见的页面部分的中央，方便处理很长的条漫页面；有选区时放在选区中央。",
+    "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "置入的图像像在 Photoshop 中一样放在页面中央；有选区时放在选区中央。",
+    "New from Clipboard": "从剪贴板新建",
+    "There is no picture on the clipboard.": "剪贴板中没有图片。",
   },
 });

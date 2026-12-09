@@ -1878,5 +1878,11 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "This text overflows its box: make the box bigger first.": "このテキストはボックスからあふれています。先にボックスを大きくしてください。",
     "In right-to-left text, select whole lines to split.": "右から左に書くテキストは、行全体を選択して分割してください。",
     "These letters can't be split without moving the others: select whole lines or whole words.": "ほかの文字を動かさずにはこの文字を分割できません。行全体か単語全体を選択してください。",
+    "In the middle of the page": "ページの中央",
+    "In the middle of the view": "表示範囲の中央",
+    "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "配置した画像は、画面に表示されているページ部分の中央に置かれます。縦長のウェブトゥーンのページに便利です。選択範囲があればその中央に置かれます。",
+    "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "配置した画像は、Photoshop と同じくページの中央に置かれます。選択範囲があればその中央に置かれます。",
+    "New from Clipboard": "クリップボードから新規",
+    "There is no picture on the clipboard.": "クリップボードに画像がありません。",
   },
 });

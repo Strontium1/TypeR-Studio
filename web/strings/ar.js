@@ -1878,5 +1878,11 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "This text overflows its box: make the box bigger first.": "هذا النص يتجاوز إطاره: كبّر الإطار أولًا.",
     "In right-to-left text, select whole lines to split.": "في النص من اليمين إلى اليسار، حدد أسطرًا كاملة لفصله.",
     "These letters can't be split without moving the others: select whole lines or whole words.": "لا يمكن فصل هذه الأحرف دون تحريك غيرها: حدد أسطرًا أو كلمات كاملة.",
+    "In the middle of the page": "في وسط الصفحة",
+    "In the middle of the view": "في وسط العرض",
+    "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "توضع الصورة في وسط الجزء الظاهر من الصفحة على الشاشة، وهذا مفيد في صفحة ويبتون طويلة، أو في وسط التحديد إن وُجد.",
+    "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "توضع الصورة في وسط الصفحة، كما في Photoshop، أو في وسط التحديد إن وُجد.",
+    "New from Clipboard": "جديد من الحافظة",
+    "There is no picture on the clipboard.": "لا توجد صورة في الحافظة.",
   },
 });

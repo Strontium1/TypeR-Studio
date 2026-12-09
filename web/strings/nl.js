@@ -1878,5 +1878,11 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "This text overflows its box: make the box bigger first.": "Deze tekst past niet in zijn kader: maak het kader eerst groter.",
     "In right-to-left text, select whole lines to split.": "Selecteer in tekst van rechts naar links hele regels om hem te splitsen.",
     "These letters can't be split without moving the others: select whole lines or whole words.": "Deze letters kunnen niet worden gesplitst zonder de andere te verplaatsen: selecteer hele regels of hele woorden.",
+    "In the middle of the page": "In het midden van de pagina",
+    "In the middle of the view": "In het midden van de weergave",
+    "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "De geplaatste afbeelding komt in het midden van het deel van de pagina dat op het scherm staat, handig bij een lange webtoonpagina, of van de selectie als die er is.",
+    "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "De geplaatste afbeelding komt in het midden van de pagina, zoals in Photoshop, of van de selectie als die er is.",
+    "New from Clipboard": "Nieuw van klembord",
+    "There is no picture on the clipboard.": "Er staat geen afbeelding op het klembord.",
   },
 });

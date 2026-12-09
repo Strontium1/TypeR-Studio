@@ -1878,5 +1878,11 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "This text overflows its box: make the box bigger first.": "ข้อความนี้ล้นกรอบ ขยายกรอบก่อน",
     "In right-to-left text, select whole lines to split.": "ในข้อความจากขวาไปซ้าย ให้เลือกทั้งบรรทัดเพื่อแยก",
     "These letters can't be split without moving the others: select whole lines or whole words.": "แยกตัวอักษรเหล่านี้ไม่ได้โดยไม่ขยับตัวอื่น เลือกทั้งบรรทัดหรือทั้งคำ",
+    "In the middle of the page": "กลางหน้า",
+    "In the middle of the view": "กลางมุมมอง",
+    "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "ภาพที่วางจะอยู่กลางส่วนของหน้าที่เห็นบนจอ สะดวกกับหน้าเว็บตูนยาว ๆ หรืออยู่กลางส่วนที่เลือกถ้ามี",
+    "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "ภาพที่วางจะอยู่กลางหน้า เหมือนใน Photoshop หรืออยู่กลางส่วนที่เลือกถ้ามี",
+    "New from Clipboard": "สร้างใหม่จากคลิปบอร์ด",
+    "There is no picture on the clipboard.": "ไม่มีรูปภาพในคลิปบอร์ด",
   },
 });

@@ -1879,5 +1879,11 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "This text overflows its box: make the box bigger first.": "Ce texte dépasse de son cadre : agrandissez d’abord le cadre.",
     "In right-to-left text, select whole lines to split.": "Dans un texte de droite à gauche, sélectionnez des lignes entières pour le séparer.",
     "These letters can't be split without moving the others: select whole lines or whole words.": "Ces lettres ne peuvent pas être séparées sans déplacer les autres : sélectionnez des lignes ou des mots entiers.",
+    "In the middle of the page": "Au centre de la page",
+    "In the middle of the view": "Au centre de la vue",
+    "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "L’image importée se place au centre de la partie de la page affichée à l’écran, pratique sur une longue page de webtoon, ou de la sélection s’il y en a une.",
+    "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "L’image importée se place au centre de la page, comme dans Photoshop, ou de la sélection s’il y en a une.",
+    "New from Clipboard": "Nouveau depuis le presse-papiers",
+    "There is no picture on the clipboard.": "Il n’y a pas d’image dans le presse-papiers.",
   },
 });

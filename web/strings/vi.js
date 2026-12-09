@@ -1878,5 +1878,11 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "This text overflows its box: make the box bigger first.": "Đoạn chữ này tràn khỏi khung: hãy phóng to khung trước.",
     "In right-to-left text, select whole lines to split.": "Với chữ viết từ phải sang trái, hãy chọn nguyên dòng để tách.",
     "These letters can't be split without moving the others: select whole lines or whole words.": "Không thể tách các chữ cái này mà không làm dịch các chữ khác: hãy chọn nguyên dòng hoặc nguyên từ.",
+    "In the middle of the page": "Ở giữa trang",
+    "In the middle of the view": "Ở giữa vùng đang xem",
+    "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "Ảnh được đặt vào giữa phần trang đang hiện trên màn hình, tiện với trang webtoon dài, hoặc vào giữa vùng chọn nếu có.",
+    "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "Ảnh được đặt vào giữa trang, như trong Photoshop, hoặc vào giữa vùng chọn nếu có.",
+    "New from Clipboard": "Mới từ bộ nhớ tạm",
+    "There is no picture on the clipboard.": "Không có hình ảnh nào trong bộ nhớ tạm.",
   },
 });

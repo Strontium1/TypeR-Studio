@@ -1878,5 +1878,11 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "This text overflows its box: make the box bigger first.": "Teks ini melebihi kotaknya: perbesar kotaknya dulu.",
     "In right-to-left text, select whole lines to split.": "Pada teks kanan ke kiri, pilih baris utuh untuk memisahkannya.",
     "These letters can't be split without moving the others: select whole lines or whole words.": "Huruf-huruf ini tidak bisa dipisahkan tanpa menggeser yang lain: pilih baris utuh atau kata utuh.",
+    "In the middle of the page": "Di tengah halaman",
+    "In the middle of the view": "Di tengah tampilan",
+    "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "Gambar yang ditempatkan masuk ke tengah bagian halaman yang terlihat di layar, praktis untuk halaman webtoon yang panjang, atau ke tengah seleksi jika ada.",
+    "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "Gambar yang ditempatkan masuk ke tengah halaman, seperti di Photoshop, atau ke tengah seleksi jika ada.",
+    "New from Clipboard": "Baru dari Papan Klip",
+    "There is no picture on the clipboard.": "Tidak ada gambar di papan klip.",
   },
 });

@@ -1878,5 +1878,11 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "This text overflows its box: make the box bigger first.": "이 텍스트가 상자를 넘칩니다. 먼저 상자를 키우세요.",
     "In right-to-left text, select whole lines to split.": "오른쪽에서 왼쪽으로 쓰는 텍스트는 줄 전체를 선택해 분리하세요.",
     "These letters can't be split without moving the others: select whole lines or whole words.": "다른 글자를 움직이지 않고는 이 글자를 분리할 수 없습니다. 줄 전체나 단어 전체를 선택하세요.",
+    "In the middle of the page": "페이지 가운데",
+    "In the middle of the view": "보기 가운데",
+    "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "가져온 이미지가 화면에 보이는 페이지 부분의 가운데에 놓입니다. 긴 웹툰 페이지에서 편리합니다. 선택 영역이 있으면 그 가운데에 놓입니다.",
+    "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "가져온 이미지가 Photoshop처럼 페이지 가운데에 놓입니다. 선택 영역이 있으면 그 가운데에 놓입니다.",
+    "New from Clipboard": "클립보드에서 새로 만들기",
+    "There is no picture on the clipboard.": "클립보드에 이미지가 없습니다.",
   },
 });

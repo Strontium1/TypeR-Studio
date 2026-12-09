@@ -1878,5 +1878,11 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "This text overflows its box: make the box bigger first.": "Bu metin kutusundan taşıyor: önce kutuyu büyütün.",
     "In right-to-left text, select whole lines to split.": "Sağdan sola yazılan metinde, ayırmak için satırların tamamını seçin.",
     "These letters can't be split without moving the others: select whole lines or whole words.": "Bu harfler diğerleri kaydırılmadan ayrılamaz: satırların ya da sözcüklerin tamamını seçin.",
+    "In the middle of the page": "Sayfanın ortasına",
+    "In the middle of the view": "Görünümün ortasına",
+    "The placed image goes in the middle of the part of the page on screen, handy on a long webtoon page, or of the selection if there is one.": "Yerleştirilen görsel, sayfanın ekranda görünen kısmının ortasına gelir; uzun bir webtoon sayfasında kullanışlıdır. Seçim varsa seçimin ortasına gelir.",
+    "The placed image goes in the middle of the page, as in Photoshop, or of the selection if there is one.": "Yerleştirilen görsel, Photoshop'taki gibi sayfanın ortasına gelir. Seçim varsa seçimin ortasına gelir.",
+    "New from Clipboard": "Panodan Yeni",
+    "There is no picture on the clipboard.": "Panoda resim yok.",
   },
 });
