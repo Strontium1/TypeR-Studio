@@ -3,7 +3,7 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { runPi } = require("./pi-client");
 const { mapPassage, remapPassage, validateReplacement } = require("./refine-passage");
-const { SYSTEM, IncompleteLineOptions, display, lineReply, makeReplacement, pageReply, reviewEntries, reviewPrompt, sameWording, scopedSources, hash } = require("./pi-review");
+const { SYSTEM, IncompleteLineOptions, display, formatReply, lineReply, makeReplacement, pageReply, reviewEntries, reviewPrompt, sameWording, scopedSources, hash } = require("./pi-review");
 
 function createPiRefine(chapterChats, userData, execute = runPi) {
   const cards = new Map();
@@ -108,7 +108,7 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
     const passage = card.passage ? await remap(card, request) : await mapPassage({ ...card.input, directory: card.link.directory });
     const entries = reviewEntries(passage);
     const scope = await scopedSources(card.link, passage);
-    const multi = entries.reduce((count, entry) => count + entry.parts.length, 0) > 1;
+    const multi = passage.fixFormat || entries.reduce((count, entry) => count + entry.parts.length, 0) > 1;
     const entry = action === "pi-review" ? (multi ? null : entries[0]) : entries.find(item => item.id === target);
     if (action !== "pi-review" && (!entry || !card.ready)) throw stale();
     if (card.ready && (multi || focus) && action !== "pi-review" && scope.revision !== card.revision) throw stale();
@@ -126,13 +126,13 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
     const sources = entry ? scope.sources.filter(item => item.kind !== "raw" || item.id === entry.raw) : scope.sources;
     const otherWordings = focus ? [...previous.options.values()].filter(option => option.label !== focus).map(option => option.text) : [];
     let prompt = reviewPrompt({ entry, entries, question, focus, context: action === "pi-review" ? passage.context.contextEntries : null,
-      sources, excerpt: nearbyDraft, otherWordings,
+      sources, livePages: passage.livePages, selected: passage.selected, fixFormat: passage.fixFormat, excerpt: nearbyDraft, otherWordings,
       draft: focus ? previous.options.get(focus).text : selectedDraft?.text || (entry && card.initial.get(entry.id)?.text) });
     let result, parsed;
     const usage = { calls: [], reads: [], requestBytes: 0, latencyMs: 0 };
     for (let attempt = 0; attempt < 2; attempt++) {
       result = await execute({ action: "review", route, directory: card.link.directory, sessionDir: chatPath(card.key), sessionFile,
-        system: SYSTEM, rules: scope.rules, sources, prompt }, { signal: controller.signal, onProgress: progress });
+        chapter: passage.chapter, englishName: passage.context.sourceName, fixFormat: passage.fixFormat, system: SYSTEM, rules: scope.rules, sources, prompt }, { signal: controller.signal, onProgress: progress });
       ensureCurrent(card, controller);
       if (typeof result.file !== "string" || path.dirname(result.file) !== chatPath(card.key) || path.extname(result.file) !== ".jsonl") throw new Error("Pi did not initialize TypeR's chapter history.");
       sessionFile = result.file;
@@ -144,7 +144,11 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
       usage.requestBytes += result.requestBytes ?? 0;
       usage.latencyMs += result.latencyMs ?? 0;
       try {
-        parsed = entry ? lineReply(result.text, entry, passage, focus, otherWordings) : pageReply(result.text, entries, passage);
+        if (passage.fixFormat) {
+          const format = formatReply(result.text, entries[0], passage);
+          parsed = format.changes;
+          card.formatReason = format.reason;
+        } else parsed = entry ? lineReply(result.text, entry, passage, focus, otherWordings) : pageReply(result.text, entries, passage);
         break;
       } catch (error) {
         if (!(error instanceof IncompleteLineOptions) || attempt) throw error;
@@ -163,7 +167,7 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
       card.lines.clear();
     }
     Object.assign(card, { passage, entries, route, sessionFile, multi, ready: true, revision: scope.revision, applyAllowed: scope.applyAllowed });
-    const response = { multi, applyAllowed: scope.applyAllowed, location: location(passage), route: result.route,
+    const response = { multi, fixFormat: passage.fixFormat, formatReason: card.formatReason, applyAllowed: scope.applyAllowed, location: location(passage), route: result.route,
       sessionId: result.sessionId, usage };
     if (entry) return { ...response, line: lines(card, entry, parsed, focus) };
     return { ...response, rows: entries.map(item => ({ id: item.id, page: item.page, original: display(item),
@@ -213,10 +217,16 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
     }
     const link = await checkLink(card, request);
     if (action === "pi-review" || action === "pi-line") {
+      if (action === "pi-line" && card?.input.fixFormat) throw stale();
+      if (card && action === "pi-review" && card.input.fixFormat !== (request.fixFormat === true)) {
+        if (card.controller || card.applied || card.recording) throw stale();
+        cards.delete(id);
+        card = null;
+      }
       if (card?.controller || card?.recording || card?.applied) throw stale();
       if (!card) {
         if (action !== "pi-review") throw stale();
-        const input = { text: request.text, start: request.start, end: request.end, sourceName: request.sourceName, baseline: request.baseline };
+        const input = { fixFormat: request.fixFormat === true, text: request.text, start: request.start, end: request.end, sourceName: request.sourceName, baseline: request.baseline };
         card = { id, input, link, key: chapterKey(link, request.profile), owner: owner(request),
           proposals: new Map(), lines: new Map(), initial: new Map() };
         cards.set(id, card);

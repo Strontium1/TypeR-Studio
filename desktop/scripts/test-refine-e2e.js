@@ -109,7 +109,8 @@ async function launch() {
         const evidence = "CHAPTER-LAMP. Matches the Japanese.";
         const change = (entry, text) => ({ id: entry.id, text, reason: evidence });
         let answer;
-        if (request.prompt.startsWith('{"changes"')) {
+        if (request.fixFormat) answer = { replacement: '"": Come on!\n"": It is late.', reason: evidence };
+        else if (request.prompt.startsWith('{"changes"')) {
           answer = { changes: body.entries.filter(entry => entry.id !== "p2:1").map(entry => change(entry,
             entry.edit.length === 2 ? ["Let's go.", "It's late."] : ["Okay."])) };
         } else {
@@ -339,6 +340,21 @@ async function piRegression() {
   console.log("Pi Page Review draft, Apply and Undo passed.");
   await button("Dismiss", host.locator(".pi-refine__session")).click();
 
+  if (simulatedPi) {
+    await choose({ text: '"": ' + selected, configure: true });
+    const checkbox = host.getByRole("checkbox", { name: "Fix format" });
+    assert.equal(await checkbox.isChecked(), false);
+    await checkbox.check();
+    await button("Run review").click();
+    await pageReview().waitFor();
+    assert.ok((await pageReview().innerText()).includes("Come on, let us go."));
+    await button("Apply", pageReview()).click();
+    await waitDisk(original.replace('"": ' + selected, '"": Come on!\n"": It is late.'));
+    await button("Undo apply", pageReview()).click();
+    await waitText(original); await waitDisk(original);
+    await button("Dismiss", host.locator(".pi-refine__session")).click();
+  }
+
   if (livePi) {
     await quit(); await launch(); await waitText(original);
     host = card();
@@ -356,6 +372,8 @@ async function piRegression() {
     assert.equal(activePiState().id, first.id);
     if (chatgptPi) {
       const { turns, entries } = turnList(first.file);
+      const seeds = entries.filter(entry => entry.type === "custom" && entry.customType === "typer-chapter");
+      assert(seeds.length > 0 && seeds[0].data["jp.txt"] && seeds[0].data["en.txt"]);
       assert(turns.length >= 5 && turns.length <= 9);
       assert(turns.every(turn => turn.calls.length && turn.calls.every(call => call.provider === route.provider && call.model === route.model)));
       const applied = entries.filter(entry => entry.type === "custom" && entry.customType === "typer-accepted");

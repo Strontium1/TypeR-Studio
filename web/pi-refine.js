@@ -3,7 +3,7 @@
   "use strict";
   const labels = { minimal: "Minimal edit", natural: "Natural", shorter: "Shorter" };
 
-  function create({ host, root, action, field, changeRoute, run, commit, undo, reset, go, close }) {
+  function create({ host, root, action, field, changeRoute, changeFormat, run, commit, undo, reset, go, close }) {
     const make = (tag, className, text) => {
       const element = host.createElement(tag);
       if (className) element.className = className;
@@ -16,7 +16,12 @@
       { "aria-label": "Fast mode", "aria-pressed": "false", title: "Fast mode can use more of your OpenAI allowance" });
     fast.classList.add("pi-refine__fast");
     fast.hidden = true;
-    settings.append(field("Provider", provider), field("Pi model", model), field("Pi reasoning effort", effort), fast);
+    const format = make("input");
+    format.type = "checkbox";
+    const formatField = field("Fix format", format);
+    formatField.title = "Let Pi suggest splits, merges, and tag changes within the selected text.";
+    format.onchange = () => { clear(); changeFormat(); };
+    settings.append(field("Provider", provider), field("Pi model", model), field("Pi reasoning effort", effort), fast, formatField);
     const session = make("div", "refine-review__actions pi-refine__session");
     const newChat = action("Start new chat", reset);
     const before = action("Run review", () => run("review"));
@@ -67,6 +72,7 @@
       model.disabled = provider.disabled || !provider.value;
       effort.disabled = model.disabled || !currentModel();
       fast.hidden = !canUseFast();
+      format.disabled = busy || applied;
       fast.disabled = effort.disabled;
       fast.setAttribute("aria-pressed", String(fastMode));
       newChat.disabled = busy || !ready || applied;
@@ -201,9 +207,18 @@
         const marker = make("span", "pi-refine__marker"); marker.setAttribute("role", "img");
         const number = entry.id.split(":").at(-1);
         const arrow = action("→", () => open(entry), { "aria-label": `Refine page ${entry.page} entry ${number}` });
+        if (data.fixFormat) {
+          li.classList.add("pi-refine__format");
+          li.append(make("span", "pi-refine__text", "Before\n" + entry.original));
+          arrow.hidden = true;
+        }
         li.append(make("span", "pi-refine__number", number), text, marker, arrow);
         rowControls.set(entry.id, { entry, li, text, marker, arrow });
         if (entry.recommendation) draft.set(entry.id, { option: entry.recommendation, accepted: false });
+        if (data.fixFormat) {
+          text.setAttribute("aria-label", "Proposed format");
+          li.append(make("p", "pi-refine__reason", data.formatReason));
+        }
         list.append(li);
       }
       const footer = make("footer", "pi-refine__footer");
@@ -229,7 +244,7 @@
       else pageReview(data);
       update(state);
     }
-    return { setCatalog, route, available, update, clear, show };
+    return { setCatalog, route, fixFormat: () => format.checked, available, update, clear, show };
   }
   window.TypeRPiRefine = { create };
 })();

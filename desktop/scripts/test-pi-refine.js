@@ -186,3 +186,19 @@ test("a missing or incompatible managed Pi install is reported before launch", a
     assert.equal((await discoverPi(home)).version, version);
   }
 });
+
+test("Fix format previews and applies a whole selected block with complete chapter context", async t => {
+  const fx = await fixture(t);
+  const { execute, calls, replies } = transport();
+  const service = createPiRefine(async () => fx, path.join(fx.temp, "profile"), execute);
+  const request = { ...fx.request('"": Let us go.\n// It is late.'), fixFormat: true };
+  const replacement = '"": Let’s go.\n"": It’s late.';
+  replies.push({ replacement, reason: "Two separate balloons." });
+  const result = await service.run("pi-review", request);
+  assert.equal(calls[0].chapter.japanese, japanese);
+  assert.equal(calls[0].chapter.english.trimStart(), text);
+  assert.ok(calls[0].prompt.includes("All right."));
+  assert.equal(result.rows[0].original, text.slice(request.start, request.end));
+  const candidate = await service.run("pi-validate", { ...request, selection: [result.rows[0].recommendation.token] });
+  assert.equal(candidate.candidate, replacement);
+});
