@@ -102,6 +102,7 @@
       control.marker.dataset.state = value?.accepted ? "accepted" : value ? "proposed" : "unchanged";
       control.marker.setAttribute("aria-label", status);
       control.arrow.setAttribute("aria-expanded", String(id === row));
+      if (control.reason) control.reason.textContent = value?.option.reason || response.formatReason;
       changes.textContent = `${draft.size} ${draft.size === 1 ? "change" : "changes"}`;
     }
     function dismissLine(focusRow = true) {
@@ -210,14 +211,15 @@
         if (data.fixFormat) {
           li.classList.add("pi-refine__format");
           li.append(make("span", "pi-refine__text", "Before\n" + entry.original));
-          arrow.hidden = true;
         }
         li.append(make("span", "pi-refine__number", number), text, marker, arrow);
         rowControls.set(entry.id, { entry, li, text, marker, arrow });
         if (entry.recommendation) draft.set(entry.id, { option: entry.recommendation, accepted: false });
         if (data.fixFormat) {
           text.setAttribute("aria-label", "Proposed format");
-          li.append(make("p", "pi-refine__reason", data.formatReason));
+          const reason = make("p", "pi-refine__reason", data.formatReason);
+          rowControls.get(entry.id).reason = reason;
+          li.append(reason);
         }
         list.append(li);
       }
