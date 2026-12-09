@@ -345,6 +345,15 @@ async function piRegression() {
     await choose({ text: '"": ' + selected, configure: true });
     const checkbox = host.getByRole("checkbox", { name: "Fix format" });
     assert.equal(await checkbox.isChecked(), false);
+    const aligned = await checkbox.evaluate(input => {
+      const label = input.closest("label");
+      const range = document.createRange();
+      range.selectNodeContents(Array.from(label.childNodes).find(node => node.nodeType === Node.TEXT_NODE));
+      const caption = range.getBoundingClientRect(), box = input.getBoundingClientRect();
+      const gap = caption.left - box.right;
+      return gap >= 0 && gap <= 10 && Math.abs((box.top + box.bottom - caption.top - caption.bottom) / 2) <= 2;
+    });
+    assert.ok(aligned, "Fix format checkbox must sit immediately left of its label on the same baseline");
     await checkbox.check();
     await button("Run review").click();
     await pageReview().waitFor();

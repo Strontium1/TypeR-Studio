@@ -1153,6 +1153,13 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .refine-review__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 8px; }
 .refine-review .btn:disabled { opacity: .55; cursor: default; }
 .pi-refine__settings { margin-top: 8px; }
+.pi-refine__settings label:has(input[type="checkbox"]) {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-self: start;
+}
+.pi-refine__settings label > input[type="checkbox"] { order: -1; }
 .pi-refine__fast.btn { align-self: end; justify-self: start; width: 32px; height: 28px; padding: 0; font: 16px "Segoe UI Symbol", sans-serif; }
 .pi-refine__fast[aria-pressed="true"] { color: var(--warn); box-shadow: inset 0 0 0 1px currentColor; }
 .pi-refine__session { margin-bottom: 8px; }
