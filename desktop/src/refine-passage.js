@@ -11,7 +11,7 @@ const TAG = /^(""|“”|\[\]|\(\)|CM|OT|NR|FT|ST\/FT|\{\}|<>|SFX)(?::[ \t]*|[ \
 const NOTE = /^(?:#|TL:|TS:|QC:|TL\/N:|TL\/PR:|PR\/N:|Title\s*=|\|)/i;
 const CONTINUATION = /^\/\/(?:[ \t]+|$)/;
 
-function parsePages(text, japanese = false) {
+function parsePages(text) {
   const bom = text.startsWith("\uFEFF") ? 1 : 0;
   const lines = [];
   let offset = 0;
@@ -42,7 +42,7 @@ function parsePages(text, japanese = false) {
       previous.sectionRanges.push(range);
       previous.text += "\n" + body;
       previous.end = line.end;
-    } else if (!continuation && (tag || japanese)) {
+    } else if (!continuation && tag) {
       page.entries.push({ tag: tag?.[1] || null, sections: [body], sectionRanges: [range],
         start: line.start, end: line.end, text: body });
     } else page.unparsed = true;
@@ -75,7 +75,7 @@ function checkPageSequence(pages, label) {
   for (let i = 0; i < pages.length; i++) if (pages[i].number !== i + 1) throw new Error(`${label} page headers are duplicated or out of order near page ${pages[i].number}.`);
 }
 
-/** Map a textarea selection to its Japanese page and raw scan(s). */
+/** Locate the editable selection in the live English script. */
 async function mapPassage({ directory, text, start, end, baseline, sourceName, fixFormat = false }) {
   if (typeof directory !== "string" || !path.isAbsolute(directory)) throw new Error("Choose a chapter folder before refining.");
   directory = await fs.realpath(directory);
@@ -111,32 +111,16 @@ async function mapPassage({ directory, text, start, end, baseline, sourceName, f
   }
   if (fixFormat) checkFormatBlock(selected);
   const jpPath = path.join(directory, "jp.txt");
-  let jpText;
-  let realJp;
-  try { realJp = await fs.realpath(jpPath); if (!realJp.startsWith(directory + path.sep)) throw new Error("jp.txt resolves outside the chapter folder."); jpText = await fs.readFile(realJp, "utf8"); } catch (e) { if (e.code === "ENOENT") throw new Error("jp.txt is missing from the linked chapter folder."); throw e; }
-  const jpPages = parsePages(jpText.replace(/\r\n?/g, "\n"), true);
-  checkPageSequence(jpPages, "Japanese");
-  if (jpPages.length !== pages.length || new Set(jpPages.map(page => page.filename?.toLowerCase())).size !== jpPages.length) {
-    throw new Error("The Japanese and English page lists do not align. Check the headers and chapter link.");
-  }
+  const realJp = await fs.realpath(jpPath).catch(error => {
+    if (error.code === "ENOENT") throw new Error("jp.txt is missing from the linked chapter folder.");
+    throw error;
+  });
+  if (realJp !== jpPath) throw new Error("jp.txt must be in the chapter folder.");
   const details = [];
-  const imageSet = new Set();
   for (const { page, entry, index } of hits) {
-    const jpPage = jpPages.find(p => p.number === page.number);
-    if (!jpPage) throw new Error(`Japanese page ${page.number} is missing; relink or correct the page headers.`);
-    if (page.unparsed || jpPage.unparsed) throw new Error(`Page ${page.number} contains unrecognized script structure; source mapping is ambiguous.`);
-    const imageName = jpPage.filename;
-    if (!imageName) throw new Error(`Japanese page ${page.number} has no exact image filename header.`);
-    if (path.basename(imageName) !== imageName) throw new Error(`Japanese page ${page.number} has an unsafe image filename.`);
-    let imagePath = path.resolve(directory, "raws", imageName);
-    try { imagePath = await fs.realpath(imagePath); if (!imagePath.startsWith(directory + path.sep)) throw new Error("Raw image resolves outside chapter folder."); } catch {
-      // Older projects keep raw scans beside jp.txt; newer layouts use raws/.
-      imagePath = path.resolve(directory, imageName);
-      try { imagePath = await fs.realpath(imagePath); if (!imagePath.startsWith(directory + path.sep)) throw new Error("Raw image resolves outside chapter folder."); } catch { throw new Error(`Raw image is missing: raws/${imageName} (or chapter root)`); }
-    }
-    imageSet.add(imagePath);
+    if (page.unparsed) throw new Error("The selected English page contains unrecognized script structure.");
     const touchedSections = entry.sectionRanges.map((r, n) => ({ section: n + 1, start: Math.max(start, r.start), end: Math.min(end, r.end) })).filter(r => r.start < r.end);
-    details.push({ page: page.number, image: imagePath, filename: imageName, entry: index + 1, tag: entry.tag, sections: entry.sections.length, sectionIndexes: touchedSections.map(r => r.section), editableOffsets: touchedSections.map(({ section, start: from, end: to }) => ({ section, start: from, end: to })), english: entry.text });
+    details.push({ page: page.number, entry: index + 1, tag: entry.tag, sections: entry.sections.length, sectionIndexes: touchedSections.map(r => r.section), editableOffsets: touchedSections.map(({ section, start: from, end: to }) => ({ section, start: from, end: to })), english: entry.text });
   }
   if (!details.some(entry => entry.sectionIndexes.length)) throw new Error("Select translated wording inside the entry.");
   // Include neighbouring wording and the remainder of partially selected
@@ -150,12 +134,8 @@ async function mapPassage({ directory, text, start, end, baseline, sourceName, f
       contextEntries.push({ page: page.number, entry: i + 1, english: entry.text });
     }
   }
-  const images = [...imageSet];
-  const fingerprints = [];
-  for (const file of [realJp, ...images]) {
-    const stat = await fs.stat(file);
-    fingerprints.push({ file, size: stat.size, mtimeMs: stat.mtimeMs });
-  }
+  const jpStat = await fs.stat(realJp);
+  const fingerprints = [{ file: realJp, size: jpStat.size, mtimeMs: jpStat.mtimeMs }];
   const english = fileStat && { file: realEn, size: fileStat.size, mtimeMs: fileStat.mtimeMs,
     entries: [...touched].map(page => {
       const saved = originalPages[page.number - 1];
@@ -169,7 +149,7 @@ async function mapPassage({ directory, text, start, end, baseline, sourceName, f
   const anchors = [hits[0], hits.at(-1)].map(({ page, entry, index }) => ({
     page: page.number, index, start: entry.start, end: entry.end,
   }));
-  return { selected, fixFormat, chapter: { japanese: jpText, english: linkedText }, livePages, context: { sourceName: sourceName || "en.txt", range: { start, end }, entries: details, contextEntries }, images,
+  return { selected, fixFormat, livePages, context: { sourceName: sourceName || "en.txt", range: { start, end }, entries: details, contextEntries },
     guard: { text, start, end, anchors, english, fingerprints } };
 }
 

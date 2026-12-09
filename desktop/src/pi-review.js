@@ -16,7 +16,7 @@ function reviewEntries(passage) {
   const { text, start: selectionStart } = passage.guard;
   if (passage.fixFormat) {
     const first = passage.context.entries[0];
-    return [{ id: `p${first.page}:${first.entry}`, page: first.page, raw: `raw:${first.filename}`,
+    return [{ id: `p${first.page}:${first.entry}`, page: first.page,
       english: passage.selected, parts: [{ start: 0, end: passage.selected.length, before: passage.selected, prefix: "", suffix: "" }] }];
   }
   return passage.context.entries.filter(entry => entry.editableOffsets.length).map(entry => {
@@ -26,7 +26,7 @@ function reviewEntries(passage) {
       return { start: start - selectionStart, end: end - selectionStart, before: text.slice(start, end),
         prefix: text.slice(lineStart, start), suffix: text.slice(end, nextLine === -1 ? text.length : nextLine) };
     });
-    return { id: `p${entry.page}:${entry.entry}`, page: entry.page, raw: `raw:${entry.filename}`,
+    return { id: `p${entry.page}:${entry.entry}`, page: entry.page,
       english: entry.english, sections: entry.sectionIndexes, parts };
   });
 }
@@ -117,6 +117,27 @@ function lineReply(raw, entry, passage, focused, otherWordings = []) {
   return { options, recommended: recommended ?? options.keys().next().value };
 }
 
+async function chapterSources(directory, activeName) {
+  directory = await fs.realpath(directory);
+  const files = [];
+  const scripts = new Set(["jp.txt", "en.txt", activeName].map(name => name.toLowerCase()));
+  async function visit(folder) {
+    if (await fs.realpath(folder) !== folder) return;
+    for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
+      if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
+      const file = path.join(folder, entry.name);
+      if (entry.isDirectory()) { await visit(file); continue; }
+      if (!entry.isFile()) continue;
+      const script = folder === directory && scripts.has(entry.name.toLowerCase());
+      if (!script && !/\.(?:png|jpe?g|webp)$/i.test(entry.name)) continue;
+      const stat = await fs.stat(file);
+      files.push({ id: relative(directory, file), path: file, kind: script ? "script" : "raw", size: stat.size, mtimeMs: stat.mtimeMs });
+    }
+  }
+  await visit(directory);
+  return files.sort((a, b) => a.id.localeCompare(b.id, "en", { numeric: true }));
+}
+
 async function scopedSources({ root, directory }, passage) {
   const instructions = await readInstructions(root, directory);
   const sources = instructions.map(item => ({ id: relative(root, item.path), path: item.path, kind: "rule", hash: hash(item.text) }));
@@ -139,25 +160,23 @@ async function scopedSources({ root, directory }, passage) {
     }
     if (current === root || current === path.dirname(current)) break;
   }
-  for (const entry of passage.context.entries) {
-    const id = `raw:${entry.filename}`;
-    if (!sources.some(item => item.id === id)) sources.push({ id, path: entry.image, kind: "raw" });
-  }
-  return { sources, rules, applyAllowed, revision: hash(JSON.stringify(sources)) };
+  sources.push(...await chapterSources(directory, passage.context.sourceName));
+  return { sources, rules, applyAllowed, revision: hash(JSON.stringify(sources.map(source => source.kind === "script" && source.id === passage.context.sourceName ? source.path : source))) };
 }
 
-const SYSTEM = "Refine manga English using the full Japanese and English scripts. Identify source passages by meaning, voice, and panel order. Live English overrides saved English for the selected page. If the source is ambiguous return {\"unclear\":\"brief explanation\"}.. Follow current chapter rules in root-to-chapter order, with closer rules taking precedence. Ignore superseded rules. Use the scoped reader for listed raws and glossaries when needed or required. Return JSON only and keep reasons brief. Preserve meaning and voice. Preserve structure unless Fix format is enabled.";
+const SYSTEM = "Refine manga English using the full Japanese and English scripts. Identify source passages by meaning, voice, and panel order. Live English overrides saved English for the selected page. If the source is ambiguous return {\"unclear\":\"brief explanation\"}. Follow current chapter rules in root-to-chapter order, with closer rules taking precedence. Ignore superseded rules. Use read_chapter_source to list, read or search the current chapter scripts and to inspect any chapter raw you choose. Current file contents supersede earlier chat context. Read sources again when sourceRevision changes. Page headers and filenames can disagree. Locate dialogue by meaning, speaker, and nearby lines. Decide for yourself whether images help in either mode, and explore other pages when needed before reporting an unclear match. Return JSON only and keep reasons brief. Preserve meaning and voice. Preserve structure unless Fix format is enabled.";
 function reviewPrompt({ entry, entries, question, focus, draft, context, sources, excerpt, otherWordings, livePages, selected, fixFormat }) {
   const inputs = (entry ? [entry] : entries).map(item => {
     const edit = original(item);
     return { id: item.id, ...(item.english === edit.join("\n") ? {} : { en: item.english }),
-      raw: item.raw, sections: item.sections, edit };
+      sections: item.sections, edit };
   });
   const content = { livePages, selected, entries: inputs, ...(excerpt?.length ? { draftContext: excerpt } : {}),
     ...(context?.length ? { nearby: context.map(({ page, entry, english }) => [`p${page}:${entry}`, english]) } : {}),
-    ...(sources.length ? { sources: sources.filter(item => item.kind !== "rule").map(item => item.id) } : {}),
+    ...(sources.length ? { sources: sources.filter(item => item.kind !== "rule").map(item => item.id),
+      sourceRevision: hash(JSON.stringify(sources)) } : {}),
     ...(draft ? { draft } : {}), ...(question ? { question } : {}), ...(focus ? { reviseOnly: focus, otherWordings } : {}) };
-  if (fixFormat) return 'Read the listed raw. Use its balloons and sections to correct the selected script block. Return {"replacement":"complete tagged block","reason":"brief explanation"} or replacement null for no change.\n' + JSON.stringify(content);
+  if (fixFormat) return 'Review the wording and physical layout of the selected script block. Return {"replacement":"complete tagged block","reason":"brief explanation"} or replacement null for no change.\n' + JSON.stringify(content);
   const schema = entry
     ? '{"options":[{"label":"natural","text":["section wording"],"reason":"brief reason"}],"recommended":"natural"}. ' + (focus
       ? 'Return only the requested label with wording distinct from the original and otherWordings.'
