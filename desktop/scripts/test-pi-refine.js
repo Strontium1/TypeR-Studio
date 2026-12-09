@@ -187,7 +187,7 @@ test("a missing or incompatible managed Pi install is reported before launch", a
   }
 });
 
-test("Fix format previews and applies a whole selected block with complete chapter context", async t => {
+test("Fix format previews and applies a whole selected block with chapter files available on demand", async t => {
   const fx = await fixture(t);
   const { execute, calls, replies } = transport();
   const service = createPiRefine(async () => fx, path.join(fx.temp, "profile"), execute);
@@ -195,10 +195,35 @@ test("Fix format previews and applies a whole selected block with complete chapt
   const replacement = '"": Let’s go.\n"": It’s late.';
   replies.push({ replacement, reason: "Two separate balloons." });
   const result = await service.run("pi-review", request);
-  assert.equal(calls[0].chapter.japanese, japanese);
-  assert.equal(calls[0].chapter.english.trimStart(), text);
+  assert.equal(calls[0].chapter, undefined);
+  assert.ok(["jp.txt", "en.txt", "raws/003.png"].every(id => calls[0].sources.some(source => source.id === id)), calls[0].sources.map(source => source.id).join(", "));
   assert.ok(calls[0].prompt.includes("All right."));
   assert.equal(result.rows[0].original, text.slice(request.start, request.end));
   const candidate = await service.run("pi-validate", { ...request, selection: [result.rows[0].recommendation.token] });
   assert.equal(candidate.candidate, replacement);
+});
+
+test("Page 20 review can read either raw when the Japanese header points to 021.png", async t => {
+  const fx = await fixture(t);
+  const passage = '"": No, it\'s not like that!';
+  const english = Array.from({ length: 21 }, (_, i) => "Page " + (i + 1) + "\n" + (i === 19 ? passage : "")).join("\n");
+  await fs.writeFile(path.join(fx.directory, "en.txt"), english);
+  await fs.writeFile(path.join(fx.directory, "jp.txt"), '021.png:\n"": そんなことないよ！\n');
+  for (const name of ["020.png", "021.png"]) await fs.writeFile(path.join(fx.directory, "raws", name), "Fixture raw");
+  const { execute, calls, replies } = transport();
+  const service = createPiRefine(async () => fx, path.join(fx.temp, "profile"), execute);
+  for (const fixFormat of [false, true]) {
+    const start = english.indexOf(passage);
+    const request = { ...fx.request("Morning!", "page20-" + fixFormat), text: english, start, end: start + passage.length, fixFormat };
+    replies.push(fixFormat ? { replacement: null, reason: "One balloon." } : {
+      options: [line("minimal", ["No, that's not it!"]), line("natural", ["Oh, no!"]), line("shorter", ["No!"])], recommended: "minimal" });
+    const result = await service.run("pi-review", request);
+    assert.deepEqual(result.location.pages, [20]);
+    const call = calls.at(-1);
+    const ids = call.sources.map(source => source.id);
+    for (const id of ["en.txt", "jp.txt", "raws/020.png", "raws/021.png"]) assert.ok(ids.includes(id), id);
+    assert.equal(call.chapter, undefined);
+    assert.equal(call.images, undefined);
+    assert.ok(!call.prompt.includes("そんなことないよ！"));
+  }
 });

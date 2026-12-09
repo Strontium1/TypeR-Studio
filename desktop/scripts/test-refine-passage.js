@@ -25,15 +25,12 @@ async function fixture() {
     const mapped = await mapPassage({ directory, text: en, start, end: start + 5 });
     assert.equal(mapped.selected, "words");
     assert.equal(mapped.context.entries[0].entry, 2, "duplicate lines map by exact range, not text search");
-    assert.ok(mapped.chapter.japanese.includes("日本語三"));
     assert.deepEqual(mapped.context.entries[0].sectionIndexes, [1]);
     assert.equal(mapped.context.entries[0].editableOffsets[0].start, start);
     assert.ok(mapped.context.contextEntries.some(item => item.entry === 2 && item.english.includes("More words here.")), "Partially selected entries retain their context");
-    assert.equal(mapped.images[0].toLowerCase(), path.resolve(directory, "raws", "001a.png").toLowerCase());
 
     const cross = await mapPassage({ directory, text: en, start: en.lastIndexOf("here."), end: en.indexOf("Third") + 3 });
     assert.equal(cross.context.entries.length, 2);
-    assert.equal(cross.images.length, 2);
 
     assert.equal(validateReplacement(mapped, "same words"), true);
     assert.throws(() => validateReplacement(mapped, ""));
@@ -107,7 +104,7 @@ async function fixture() {
     assert.throws(() => validateReplacement(fromPaste, "changed wording"), /source changed during review/);
     await fs.writeFile(path.join(directory, "jp.txt"), "001a.png:\n日本語一\n日本語二\n\n002.png:\n日本語三\n");
     await fs.unlink(path.join(directory, "raws", "001a.png"));
-    await assert.rejects(mapPassage({ directory, text: pasted, start: pasted.indexOf("Again"), end: pasted.indexOf("Again") + 5 }), /Raw image is missing/);
+    assert.equal((await mapPassage({ directory, text: pasted, start: pasted.indexOf("Again"), end: pasted.indexOf("Again") + 5 })).selected, "Again");
     console.log("refine-passage mapping and validation checks passed");
   } finally {
     await fs.rm(directory, { recursive: true, force: true });

@@ -381,8 +381,8 @@ async function piRegression() {
     assert.equal(activePiState().id, first.id);
     if (chatgptPi) {
       const { turns, entries } = turnList(first.file);
-      const seeds = entries.filter(entry => entry.type === "custom" && entry.customType === "typer-chapter");
-      assert(seeds.length > 0 && seeds[0].data["jp.txt"] && seeds[0].data["en.txt"]);
+      const userTurns = entries.filter(entry => entry.type === "message" && entry.message.role === "user");
+      assert(userTurns.every(entry => !Array.isArray(entry.message.content) || entry.message.content.every(part => part.type !== "image")), "Raw images are read only on demand");
       assert(turns.length >= 5 && turns.length <= 9);
       assert(turns.every(turn => turn.calls.length && turn.calls.every(call => call.provider === route.provider && call.model === route.model)));
       const applied = entries.filter(entry => entry.type === "custom" && entry.customType === "typer-accepted");

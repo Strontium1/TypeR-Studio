@@ -25,10 +25,11 @@ function explainError(message) {
 
 async function readAllowed(item) {
   if (!item || await fs.realpath(item.path) !== item.path) throw new Error("This source is outside the allowed sources for the review.");
-  const maxBytes = item.kind === "raw" ? 8 * 1024 * 1024 : 192 * 1024;
+  const maxBytes = ["raw", "script"].includes(item.kind) ? 8 * 1024 * 1024 : 192 * 1024;
   const file = await fs.open(item.path, "r");
   try {
     const info = await file.stat();
+    if (item.mtimeMs !== undefined && (info.mtimeMs !== item.mtimeMs || info.size !== item.size)) throw new Error("Chapter source changed. Run Refine again.");
     if (!info.isFile() || info.size > maxBytes) throw new Error("This source is too large for a scoped read.");
     const bytes = Buffer.alloc(info.size + 1);
     const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
@@ -94,13 +95,29 @@ async function run(request, controller) {
     const allow = new Map(request.sources.filter(item => item.kind !== "rule").map(item => [item.id, item]));
     let rulesRead = !needsRules;
     const reader = {
-      name: "read_chapter_source", label: "Read chapter source", description: "Read an exact listed source ID. Use rules to read all current AGENTS.md files in order.",
-      parameters: Type.Object({ source: Type.String() }),
-      async execute(_id, { source }) {
+      name: "read_chapter_source", label: "Read chapter source", description: "Use list to see the chapter files, rules for applicable instructions, or an exact file ID to read the file. For a script, optionally search for a literal phrase to see matching lines with context.",
+      parameters: Type.Object({ source: Type.String(), query: Type.Optional(Type.String()) }),
+      async execute(_id, { source, query }) {
+        if (source === "list") {
+          return { content: [{ type: "text", text: [...allow.keys()].join("\n") }], details: { typerSource: source } };
+        }
         const items = source === "rules" ? rules : [allow.get(source)];
         try {
           if (items.some(item => item?.kind === "raw") && !model.input.includes("image")) throw new Error("The selected model cannot read images.");
           const content = await Promise.all(items.map(readAllowed));
+          if (query !== undefined) {
+            if (!query.trim() || items.length !== 1 || items[0].kind !== "script") throw new Error("Use a nonempty search query with a chapter script.");
+            const lines = content[0].text.split(/\r?\n/).slice(1);
+            const matches = [];
+            const needle = query.toLowerCase();
+            for (let i = 0; i < lines.length && matches.length < 30; i++) {
+              if (lines[i].toLowerCase().includes(needle)) {
+                const start = Math.max(0, i - 2);
+                matches.push(lines.slice(start, i + 3).map((line, n) => (start + n + 1) + " " + line).join("\n"));
+              }
+            }
+            content[0].text = matches.join("\n---\n") || "No matching lines.";
+          }
           if (source === "rules") rulesRead = true;
           reads.push({ source, bytes: content.reduce((size, item) => size + (item.type === "text" ? Buffer.byteLength(item.text) : Buffer.from(item.data, "base64").length), 0) });
           return { content: content.length ? content : [{ type: "text", text: "No current AGENTS.md files." }], details: { typerSource: source } };
@@ -152,18 +169,9 @@ async function run(request, controller) {
     try {
       controller.signal.throwIfAborted();
       if (session.getActiveToolNames().join() !== reader.name) throw new Error("Pi could not activate the scoped chapter reader.");
-      const compacted = branch.findLastIndex(entry => entry.type === "compaction");
-      const prior = branch.slice(compacted + 1).findLast(entry => entry.type === "custom" && entry.customType === "typer-chapter");
-      const scripts = request.chapter ? { "jp.txt": request.chapter.japanese, [request.englishName]: request.chapter.english } : {};
-      const revisions = Object.fromEntries(Object.entries(scripts).map(([name, body]) => [name, digest(body)]));
-      const updated = Object.entries(scripts).filter(([name]) => revisions[name] !== prior?.data?.[name]);
-      const chapter = updated.length ? "Current complete chapter scripts (supersede older versions):\n" + JSON.stringify(Object.fromEntries(updated)) + "\n" : "";
-      const prompt = chapter + (needsRules ? `First call read_chapter_source with {"source":"rules"} to read current AGENTS.md files.\n${request.prompt}` : request.prompt);
-      const raws = request.sources.filter(source => source.kind === "raw");
-      if (!model.input.includes("image") && request.fixFormat) throw new Error("The selected model needs image support for Fix format.");
-      const images = model.input.includes("image") ? await Promise.all(raws.map(readAllowed)) : [];
+      const prompt = needsRules ? `First call read_chapter_source with {"source":"rules"} to read current AGENTS.md files.\n${request.prompt}` : request.prompt;
       const started = performance.now();
-      await session.prompt(prompt, { images });
+      await session.prompt(prompt);
       controller.signal.throwIfAborted();
       const last = calls.at(-1);
       if (!last || !["stop", "length"].includes(last.stopReason)) throw new Error(`Pi provider ${provider} could not complete the review${last?.error ? ` (${last.error})` : ""}.`);
@@ -171,7 +179,6 @@ async function run(request, controller) {
       if (!rulesRead) throw new Error(reads.some(item => item.source === "rules" && item.denied)
         ? "Pi could not read the current chapter rules. Check that they are accessible, then run the review again."
         : "Pi did not read the current chapter rules. Run the review again.");
-      if (updated.length) sessionManager.appendCustomEntry("typer-chapter", revisions);
       if (needsRules) sessionManager.appendCustomEntry("typer-rules", { revision: request.rules });
       const text = session.getLastAssistantText();
       if (!text) throw new Error("Pi returned an empty review.");

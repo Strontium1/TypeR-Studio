@@ -123,7 +123,7 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
     const nearbyDraft = entry && staged.filter(choice => choice.entry.page === entry.page && choice.entry.id !== entry.id)
       .map(choice => [choice.entry.id, display(choice.entry, choice.text)]);
     const selectedDraft = entry && staged.find(choice => choice.entry.id === entry.id);
-    const sources = entry ? scope.sources.filter(item => item.kind !== "raw" || item.id === entry.raw) : scope.sources;
+    const sources = scope.sources;
     const otherWordings = focus ? [...previous.options.values()].filter(option => option.label !== focus).map(option => option.text) : [];
     let prompt = reviewPrompt({ entry, entries, question, focus, context: action === "pi-review" ? passage.context.contextEntries : null,
       sources, livePages: passage.livePages, selected: passage.selected, fixFormat: passage.fixFormat, excerpt: nearbyDraft, otherWordings,
@@ -132,7 +132,7 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
     const usage = { calls: [], reads: [], requestBytes: 0, latencyMs: 0 };
     for (let attempt = 0; attempt < 2; attempt++) {
       result = await execute({ action: "review", route, directory: card.link.directory, sessionDir: chatPath(card.key), sessionFile,
-        chapter: passage.chapter, englishName: passage.context.sourceName, fixFormat: passage.fixFormat, system: SYSTEM, rules: scope.rules, sources, prompt }, { signal: controller.signal, onProgress: progress });
+        fixFormat: passage.fixFormat, system: SYSTEM, rules: scope.rules, sources, prompt }, { signal: controller.signal, onProgress: progress });
       ensureCurrent(card, controller);
       if (typeof result.file !== "string" || path.dirname(result.file) !== chatPath(card.key) || path.extname(result.file) !== ".jsonl") throw new Error("Pi did not initialize TypeR's chapter history.");
       sessionFile = result.file;
