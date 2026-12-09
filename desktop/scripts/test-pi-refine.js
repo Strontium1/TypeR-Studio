@@ -215,10 +215,13 @@ test("Page 20 review can read either raw when the Japanese header points to 021.
   for (const fixFormat of [false, true]) {
     const start = english.indexOf(passage);
     const request = { ...fx.request("Morning!", "page20-" + fixFormat), text: english, start, end: start + passage.length, fixFormat };
-    replies.push(fixFormat ? { replacement: null, reason: "One balloon." } : {
-      options: [line("minimal", ["No, that's not it!"]), line("natural", ["Oh, no!"]), line("shorter", ["No!"])], recommended: "minimal" });
+    const prefix = fixFormat ? '"": ' : '';
+    replies.push({ options: [line("minimal", [prefix + "No, that's not it!"]), line("natural", [prefix + "Oh, no!"]),
+      line("shorter", [prefix + "No!"])], recommended: "minimal" });
     const result = await service.run("pi-review", request);
     assert.deepEqual(result.location.pages, [20]);
+    assert.equal(result.multi, false);
+    assert.deepEqual(result.line.options.map(option => option.label), ["minimal", "natural", "shorter"]);
     const call = calls.at(-1);
     const ids = call.sources.map(source => source.id);
     for (const id of ["en.txt", "jp.txt", "raws/020.png", "raws/021.png"]) assert.ok(ids.includes(id), id);

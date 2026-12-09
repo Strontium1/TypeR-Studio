@@ -50,6 +50,13 @@ function makeReplacement(passage, replacements) {
 
 const verbatimMarker = /^(?:\s*)(?:\/\/\s|(?:\(\)|\[\]|""|“”|CM|OT|NR|FT|ST\/FT|\{\}|<>|SFX|TL|TS|QC):)/;
 function checkWording(passage, entry, text, reason) {
+  if (passage.fixFormat) {
+    if (!Array.isArray(text) || text.length !== 1 || typeof reason !== "string" || !reason.trim() || reason.length > 800) {
+      throw new Error("Pi returned invalid wording for a format alternative.");
+    }
+    validateReplacement(passage, text[0], { checkEnglish: false });
+    return;
+  }
   if (!Array.isArray(text) || text.length !== entry.parts.length ||
       text.some((value, i) => typeof value !== "string" || !value.trim() || value.length > 4000 ||
         /[\r\n\u0000]/.test(value) || (verbatimMarker.test(value) && !verbatimMarker.test(entry.parts[i].before))) ||
@@ -176,13 +183,16 @@ function reviewPrompt({ entry, entries, question, focus, draft, context, sources
     ...(sources.length ? { sources: sources.filter(item => item.kind !== "rule").map(item => item.id),
       sourceRevision: hash(JSON.stringify(sources)) } : {}),
     ...(draft ? { draft } : {}), ...(question ? { question } : {}), ...(focus ? { reviseOnly: focus, otherWordings } : {}) };
-  if (fixFormat) return 'Review the wording and physical layout of the selected script block. Return {"replacement":"complete tagged block","reason":"brief explanation"} or replacement null for no change.\n' + JSON.stringify(content);
+  if (fixFormat && !entry) return 'Review the wording and physical layout of the selected script block. Return {"replacement":"complete tagged block","reason":"brief explanation"} or replacement null for no change.\n' + JSON.stringify(content);
   const schema = entry
     ? '{"options":[{"label":"natural","text":["section wording"],"reason":"brief reason"}],"recommended":"natural"}. ' + (focus
       ? 'Return only the requested label with wording distinct from the original and otherWordings.'
       : 'Always return exactly three distinct alternatives, one each for minimal, natural, and shorter, even if the original already works. Every option must differ from the original. If the original is already very short, use a different concise phrasing for shorter.') + ' Set recommended to a returned label or null.'
     : '{"changes":[{"id":"entry id","text":["section wording"],"reason":"brief reason"}]}. Review the whole selection together. Return only entries that merit a change.';
-  return `${schema}\nEach text array replaces the corresponding edit slices. Keep their count and omit script markers.\n${JSON.stringify(content)}`;
+  const instructions = fixFormat
+    ? "Each option's text array contains one string: the complete selected block including its script tags and section markers. Preserve the draft layout when it works. Splits, merges and tag corrections are allowed."
+    : "Each text array replaces the corresponding edit slices. Keep their count and omit script markers.";
+  return `${schema}\n${instructions}\n${JSON.stringify(content)}`;
 }
 
 module.exports = { SYSTEM, IncompleteLineOptions, display, formatReply, lineReply, makeReplacement, original, pageReply, reviewEntries, reviewPrompt, sameWording, scopedSources, hash };

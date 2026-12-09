@@ -110,7 +110,13 @@ async function launch() {
         const evidence = "CHAPTER-LAMP. Matches the Japanese.";
         const change = (entry, text) => ({ id: entry.id, text, reason: evidence });
         let answer;
-        if (request.fixFormat) answer = { replacement: '"": Come on!\n"": It is late.', reason: evidence };
+        if (request.fixFormat && request.prompt.startsWith('{"options"')) {
+          const tag = body.entries[0].edit[0].split(":")[0] + ": ";
+          const options = ["minimal", "natural", "shorter"].map((label, i) => ({
+            label, text: [tag + ["Sounds good.", "All right!", "OK."][i]], reason: evidence }));
+          answer = { options: body.reviseOnly ? [{ label: body.reviseOnly, text: [tag + "Certainly."], reason: evidence }] : options,
+            recommended: body.reviseOnly || "natural" };
+        } else if (request.fixFormat) answer = { replacement: '"": Come on!\n"": It is late.', reason: evidence };
         else if (request.prompt.startsWith('{"changes"')) {
           answer = { changes: body.entries.filter(entry => entry.id !== "p2:1").map(entry => change(entry,
             entry.edit.length === 2 ? ["Let's go.", "It's late."] : ["Okay."])) };
@@ -358,11 +364,35 @@ async function piRegression() {
     await button("Run review").click();
     await pageReview().waitFor();
     assert.ok((await pageReview().innerText()).includes("Come on, let us go."));
+    await button("Refine page 1 entry 1", pageReview()).click();
+    await lineCard().waitFor();
+    assert.equal(await lineCard().getByRole("radio").count(), 3);
+    await chooseOption(/Shorter/);
+    await button("Accept", lineCard()).click();
+    await waitDisk(original);
+    await button("Undo draft edit", pageReview()).click();
     await button("Apply", pageReview()).click();
     await waitDisk(original.replace('"": ' + selected, '"": Come on!\n"": It is late.'));
     await button("Undo apply", pageReview()).click();
     await waitText(original); await waitDisk(original);
     await button("Dismiss", host.locator(".pi-refine__session")).click();
+  }
+
+  if (simulatedPi) {
+    await choose({ text: "(): Fine.", line: 3, configure: true });
+    await host.getByRole("checkbox", { name: "Fix format" }).check();
+    await button("Run review").click();
+    await lineCard().waitFor();
+    assert.equal(await lineCard().getByRole("radio").count(), 3);
+    await chooseOption(/Natural/);
+    await lineCard().getByText("Ask for a tweak", { exact: true }).click();
+    await lineCard().getByRole("textbox", { name: "Tweak request" }).fill("Make it more confident.");
+    await button("Send tweak", lineCard()).click();
+    await radio(/Certainly/).waitFor();
+    assert.equal(await lineCard().getByRole("radio").count(), 3);
+    await button("Accept", lineCard()).click();
+    await waitDisk(original.replace("(): Fine.", "(): Certainly."));
+    await undo(); await waitDisk(original);
   }
 
   if (livePi) {

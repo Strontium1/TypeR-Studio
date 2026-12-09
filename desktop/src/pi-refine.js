@@ -108,7 +108,7 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
     const passage = card.passage ? await remap(card, request) : await mapPassage({ ...card.input, directory: card.link.directory });
     const entries = reviewEntries(passage);
     const scope = await scopedSources(card.link, passage);
-    const multi = passage.fixFormat || entries.reduce((count, entry) => count + entry.parts.length, 0) > 1;
+    const multi = passage.context.entries.reduce((count, item) => count + item.editableOffsets.length, 0) > 1;
     const entry = action === "pi-review" ? (multi ? null : entries[0]) : entries.find(item => item.id === target);
     if (action !== "pi-review" && (!entry || !card.ready)) throw stale();
     if (card.ready && (multi || focus) && action !== "pi-review" && scope.revision !== card.revision) throw stale();
@@ -144,7 +144,7 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
       usage.requestBytes += result.requestBytes ?? 0;
       usage.latencyMs += result.latencyMs ?? 0;
       try {
-        if (passage.fixFormat) {
+        if (passage.fixFormat && !entry) {
           const format = formatReply(result.text, entries[0], passage);
           parsed = format.changes;
           card.formatReason = format.reason;
@@ -217,7 +217,6 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
     }
     const link = await checkLink(card, request);
     if (action === "pi-review" || action === "pi-line") {
-      if (action === "pi-line" && card?.input.fixFormat) throw stale();
       if (card && action === "pi-review" && card.input.fixFormat !== (request.fixFormat === true)) {
         if (card.controller || card.applied || card.recording) throw stale();
         cards.delete(id);
