@@ -759,7 +759,7 @@
         const later = touch()
           ? fill(T("You can change this default at any time in {menu}, under {tab} → “{name}”."), where)
           : fill(T("You can change this default at any time in the TypeR panel settings (the gear at its bottom), under {tab} → “{name}”."), where);
-        const toPoint = `${T("Layer")} → ${T("Convert to Point Text")}`;
+        const toPoint = `${T("Text")} → ${T("Convert to Point Text")}`;
         const convert = fill(T("To convert text already on a page, use {toPoint} or {toParagraph}."), { toPoint: touch() ? inMore(toPoint) : toPoint, toParagraph: T("Convert to Paragraph Text") });
         el("p", "onboard__meta", pane, `${later} ${convert}`);
         return {

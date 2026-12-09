@@ -36,8 +36,8 @@
   const notLoadedText = () => (Shell.touch
     ? fill(T("{font} isn't in TypeR yet. Add it in {menu}."), { menu: fontsPlace() })
     : window.TypeRDesktop
-      ? fill(T("{font} isn't installed on this computer. Install it, or load its file with {menu}."), { menu: `${T("File")} → ${T("Load Font Files…")}` })
-      : T("{font} isn't loaded. Use File > Use Installed Fonts, or load its file."));
+      ? fill(T("{font} isn't installed on this computer. Install it, or load its file with {menu}."), { menu: `${T("Text")} → ${T("Fonts")} → ${T("Load Font Files…")}` })
+      : T("{font} isn't loaded. Use Text > Fonts > Use Installed Fonts, or load its file."));
   // An error that stopped what the user asked for (an open, a save), counted without what it was
   // about, for Settings › Anonymous usage statistics (stats.js)
   const reportError = (error) => window.TypeRStats && window.TypeRStats.error(error);
@@ -931,7 +931,7 @@
     }
     return { canvas: onScreen, left, top, width, height };
   };
-  // The page shown below 75% (in the screen's pixels) comes from a copy of it made smaller in
+  // The page shown below 50% (in the screen's pixels) comes from a copy of it made smaller in
   // halves (see PS.halve: the screentones do not beat into a moiré): each copy half the one
   // before, kept while the page stays as it is, and drawn again only where it changed. `dirty`
   // is what changed since, in the page's pixels: true for all of it.
@@ -942,13 +942,11 @@
     else half.dirty = { left: Math.min(half.dirty.left, rect.left), top: Math.min(half.dirty.top, rect.top), right: Math.max(half.dirty.right, rect.right), bottom: Math.max(half.dirty.bottom, rect.bottom) };
   });
   // What to draw the page from at `scale` screen pixels to one of the page's: the copy that
-  // leaves between ¾ and 4/3 to the last drawing. Drawn smaller than ¾ by the browser, which
-  // reads four pixels for each, a screentone still beats; drawn from the copy below, a little
-  // larger than it is, it reads as a grey, the letters a touch softer.
-  const SMALL = 3 / 4;
+  // leaves between one half and one to the last drawing (PS.drawReduced). Never one smaller
+  // than the screen, drawn larger: the letters would blur.
   const pageAt = (scale) => {
     let from = docCanvas;
-    for (let k = 1; scale * 2 ** k <= 1 / SMALL && from.width > 1 && from.height > 1; k++) {
+    for (let k = 1; scale * 2 ** k <= 1 && from.width > 1 && from.height > 1; k++) {
       const w = Math.ceil(from.width / 2);
       const h = Math.ceil(from.height / 2);
       if (!pageHalves[k - 1]) pageHalves[k - 1] = { canvas: document.createElement("canvas"), dirty: true };
@@ -968,6 +966,35 @@
       from = half.canvas;
     }
     return from;
+  };
+  // Whether the page has screentones (PS.toned): only then is it shown small that way, a page
+  // without any keeps the browser's drawing, a little sharper. Looked at when first shown
+  // small; changed since, it keeps what it had and is looked at again once the changes stop.
+  const pageTones = new WeakMap();
+  let tonesTimer = 0;
+  const tonesOf = (doc) => {
+    const known = pageTones.get(doc);
+    if (!known) {
+      const tones = PS.toned(docCanvas);
+      pageTones.set(doc, { tones, stale: false });
+      return tones;
+    }
+    if (known.stale) {
+      clearTimeout(tonesTimer);
+      tonesTimer = setTimeout(() => {
+        if (app.doc !== doc || composedDoc !== doc || needCompose || pageTones.get(doc) !== known) return;
+        const tones = PS.toned(docCanvas);
+        pageTones.set(doc, { tones, stale: false });
+        if (tones === known.tones) return;
+        shownAs = "";
+        schedule(false);
+      }, 1500);
+    }
+    return known.tones;
+  };
+  const tonesChanged = (doc) => {
+    const known = doc && pageTones.get(doc);
+    if (known) known.stale = true;
   };
   // Where the columns leave room below their panels, the page shows through: the canvas and the
   // marks over it reach there, past the stage's edges. Fitting and centring keep to the stage.
@@ -1109,20 +1136,22 @@
     ctx.imageSmoothingEnabled = v.zoom < 2;
     // While something moves, speed: the sharp picture comes when it stops
     ctx.imageSmoothingQuality = quality;
-    const small = v.zoom * ratio * 2 <= 1 / SMALL ? pageAt(v.zoom * ratio) : null;
+    const tones = v.zoom * ratio < 1 && tonesOf(doc);
+    const small = tones && v.zoom * ratio <= 0.5 ? pageAt(v.zoom * ratio) : null;
+    if (!tones && pageHalves.length && v.zoom * ratio < 1) pageHalves.splice(0).forEach((half) => (half.canvas.width = half.canvas.height = 0));
     const part = !small && PS.offCard(docCanvas) ? partOnScreen(doc, x, y, v.zoom, partial ? dirty : null) : null;
     if (!part) {
       onScreen = null;
       onScreenMeta = null;
     }
-    if (small) ctx.drawImage(small, x, y, dw, dh);
+    if (small) PS.drawReduced(ctx, small, x, y, dw, dh, (dw * ratio) / small.width, 1 / ratio);
     else if (!part) {
       const pad = Math.ceil(4 / Math.min(1, v.zoom));
       const sx = Math.max(0, Math.floor((visL - x) / v.zoom) - pad);
       const sy = Math.max(0, Math.floor((visT - y) / v.zoom) - pad);
       const sr = Math.min(doc.width, Math.ceil((visR - x) / v.zoom) + pad);
       const sb = Math.min(doc.height, Math.ceil((visB - y) / v.zoom) + pad);
-      if (sr > sx && sb > sy) ctx.drawImage(docCanvas, sx, sy, sr - sx, sb - sy, x + sx * v.zoom, y + sy * v.zoom, (sr - sx) * v.zoom, (sb - sy) * v.zoom);
+      if (sr > sx && sb > sy) PS.drawReduced(ctx, docCanvas, x + sx * v.zoom, y + sy * v.zoom, (sr - sx) * v.zoom, (sb - sy) * v.zoom, tones ? v.zoom * ratio : 1, 1 / ratio, { x: sx, y: sy, w: sr - sx, h: sb - sy });
     } else if (part.width && part.height) {
       const pad = Math.ceil(4 / Math.min(1, v.zoom));
       const sx = Math.max(0, Math.floor((visL - x) / v.zoom) - part.left - pad);
@@ -1174,10 +1203,12 @@
       if (composeAll || composedDoc !== doc || !composeRect) {
         PS.paintDoc(doc, docCanvas.getContext("2d"), { screen: true });
         pageChanged(null);
+        tonesChanged(doc);
         onScreenMeta = null;
       } else if (composeRect.right > composeRect.left && composeRect.bottom > composeRect.top) {
         PS.paintDoc(doc, docCanvas.getContext("2d"), { rect: composeRect, screen: true });
         pageChanged(composeRect);
+        tonesChanged(doc);
         dirty = composeRect;
       }
       composedDoc = doc;
@@ -1694,7 +1725,7 @@
       return { range, number, set };
     });
     // Photoshop reads the font's own file to place the warp: without it the shape can be a little off
-    const fontNote = make("p", "modal__hint", body, Shell.touch ? fill(T("To get exactly Photoshop's shape, TypeR has to read this font's file: add it in {menu}."), { menu: fontsPlace() }) : T("To get exactly Photoshop's shape, TypeR has to read this font's file: use File > Use Installed Fonts…, or load the font file."));
+    const fontNote = make("p", "modal__hint", body, Shell.touch ? fill(T("To get exactly Photoshop's shape, TypeR has to read this font's file: add it in {menu}."), { menu: fontsPlace() }) : T("To get exactly Photoshop's shape, TypeR has to read this font's file: use Text > Fonts > Use Installed Fonts…, or load the font file."));
     const showState = () => {
       const off = style === "none";
       turnInputs.forEach((input) => { input.disabled = off; });
@@ -1903,7 +1934,7 @@
     // whatever tool opened it, the same controls as the move tool's
     const turnable = (app.tool === "move" || typing) && !bare;
     if (list[0].rotated) {
-      drawTurnedText(list[0], shift, live, turnable, bare);
+      drawTurnedText(list[0], shift, live, turnable, bare, typing);
       return;
     }
     // While it moves, only its frame: nothing in the way of the bubble it's being centred in
@@ -1936,10 +1967,20 @@
     }
   };
 
-  // A turned text: its frame turns with it, and only its corners scale it, around its middle
+  // A turned text whose box can be sized as a straight one's: on its own sides, the text
+  // flowing again in it. Not one on a mesh, an outline or an envelope.
+  const turnedBox = (layer) => Boolean(layer.rotated && layer.spin && !layer.warp && !layer.envelope && !PS.meshOk(layer.mesh) && !PS.outlineOk(layer.outline) && Math.abs(layer.spin[0] * layer.spin[3] - layer.spin[1] * layer.spin[2]) > 1e-6);
+  // A text as its box is sized: a turned one as it is set, before its turn
+  const flatOf = (layer) => (turnedBox(layer) ? PS.straightOf(layer) : layer);
+  // A turned text: its frame turns with it, and so do its handles. `typing`: it is typed in.
   const TURNED_CORNERS = ["nw", "ne", "se", "sw"];
-  const drawTurnedText = (layer, shift, live, turnable, bare) => {
-    const t = PS.turnedFrame(layer, app.doc);
+  const TURNED_SIDES = ["n", "e", "s", "w"];
+  const drawTurnedText = (layer, shift, live, turnable, bare, typing) => {
+    // Its wrapping box, dashed, while it is typed in or its box is sized (see showTextBox)
+    const boxed = turnedBox(layer);
+    const sizing = Boolean(gesture && gesture.kind === "side");
+    const paragraph = boxed && (sizing ? gesture.layer.id === layer.id : Boolean(typing && inBoxOf(layer)));
+    const t = PS.turnedFrame(layer, app.doc, paragraph);
     const points = t.corners.map(([x, y]) => toScreen(x + shift[0], y + shift[1]));
     const unit = ([x, y], fallback) => {
       const length = Math.hypot(x, y);
@@ -1954,18 +1995,29 @@
       return [x + pad * (su * u[0] + sv * v[0]), y + pad * (su * u[1] + sv * v[1])];
     });
     ui.box.setAttribute("hidden", "");
-    if (!bare) svgEl("path", { class: "transform-frame", d: `M${corners.map(([x, y]) => `${x} ${y}`).join("L")}Z` }, ui.handles);
+    if (!bare) svgEl("path", { class: paragraph ? "transform-frame box--paragraph" : "transform-frame", d: `M${corners.map(([x, y]) => `${x} ${y}`).join("L")}Z` }, ui.handles);
     if (live) return;
     const [mx, my] = toScreen(t.center[0] + shift[0], t.center[1] + shift[1]);
     const hw = Math.hypot(corners[1][0] - corners[0][0], corners[1][1] - corners[0][1]) / 2;
     const hh = Math.hypot(corners[3][0] - corners[0][0], corners[3][1] - corners[0][1]) / 2;
-    if (turnable) turnControls = { center: [mx, my], u, v, hw, hh, corners, pivot: [t.center[0] + shift[0], t.center[1] + shift[1]] };
+    // Turned around the middle of its letters, as a straight text is
+    const middle = paragraph ? PS.turnedFrame(layer, app.doc).center : t.center;
+    if (turnable) turnControls = { center: [mx, my], u, v, hw, hh, corners, pivot: [middle[0] + shift[0], middle[1] + shift[1]] };
     const HANDLE = handleSize();
     const degrees = (Math.atan2(u[1], u[0]) * 180) / Math.PI;
     handleArea = Math.min(hw, hh) * 2;
     if (!bare) corners.forEach(([x, y], index) => {
       svgEl("rect", { class: "handle handle--turned", x: x - HANDLE / 2, y: y - HANDLE / 2, width: HANDLE, height: HANDLE, transform: `rotate(${degrees} ${x} ${y})` }, ui.handles);
       handleBoxes.push({ x, y, kind: TURNED_CORNERS[index], angle: t.angle });
+    });
+    // The sides size its box, where there is room for them
+    const roomy = hw * 2 > (Shell.touch ? 64 : 26) && hh * 2 > (Shell.touch ? 64 : 26);
+    if (!bare && boxed && roomy) corners.forEach(([x0, y0], index) => {
+      const [x1, y1] = corners[(index + 1) % 4];
+      const x = (x0 + x1) / 2;
+      const y = (y0 + y1) / 2;
+      svgEl("rect", { class: "handle handle--turned", x: x - HANDLE / 2, y: y - HANDLE / 2, width: HANDLE, height: HANDLE, transform: `rotate(${degrees} ${x} ${y})` }, ui.handles);
+      handleBoxes.push({ x, y, kind: TURNED_SIDES[index], angle: t.angle });
     });
     if (PS.layoutLayer(layer, app.doc).overflow) {
       const [ox, oy] = corners[2];
@@ -2306,9 +2358,9 @@
   };
   const inRotateZone = (event) => Boolean(rotateZoneCursor(event));
   // While a text is typed in, its handles size the box and the text flows again in it, as in
-  // Photoshop; with Ctrl or Cmd, they size the letters. A turned text keeps sizing its letters.
-  // Otherwise, the side points size the box and the corners the letters.
-  const boxHandle = (handle, layer, typing, event) => (typing && !layer.rotated ? !isCommand(event) : handle.kind.length !== 2);
+  // Photoshop; with Ctrl or Cmd, they size the letters. Otherwise, the side points size the box
+  // and the corners the letters. A turned text the same, on its own sides (see turnedBox).
+  const boxHandle = (handle, layer, typing, event) => (typing && (!layer.rotated || turnedBox(layer)) ? !isCommand(event) : handle.kind.length !== 2);
   // While a text is typed in, a little further out than the ring that turns it, a drag moves
   // it, as in Photoshop. A click there still ends the edit.
   const MOVE_REACH = 48;
@@ -5442,6 +5494,7 @@
       if (drawn && needCompose && app.docs.includes(composedDoc)) {
         PS.paintDoc(composedDoc, docCanvas.getContext("2d"), {});
         pageChanged(null);
+        tonesChanged(composedDoc);
       }
       Flow.left(composedDoc, drawn ? docCanvas : null);
     }
@@ -8426,14 +8479,22 @@
       await writable(handle, true);
     }
   };
-  const saveBatchPage = async (page) => {
+  // A page of the chapter saved where it belongs (batchSaveTarget), without a dialog: false when
+  // it couldn't be, and it then keeps its changes. `asked`: the folders and files the browser
+  // was asked about once for the right to write in them (it asks only after a key or a click);
+  // without it, it isn't asked. `quiet`: nothing said when it fails.
+  const saveBatchPage = async (page, { asked = null, quiet = false } = {}) => {
     const { doc, ref } = page;
     if (savingDocs.has(doc)) return false;
     let handle = null;
     let built = null;
     const going = (async () => {
       const target = await batchSaveTarget(ref);
-      if (!target || !(await writable(target.folder || target.handle, false))) return false;
+      if (!target) return false;
+      const place = target.folder || target.handle;
+      const ask = Boolean(asked) && !asked.has(place);
+      if (ask) asked.add(place);
+      if (!(await writable(place, ask))) return false;
       if (target.handle) {
         // Changed on disk meanwhile (Photoshop): not replaced
         if (await changedOnDisk(doc)) return false;
@@ -8460,7 +8521,7 @@
       savingDocs.delete(doc);
     }
     if (!saved || !app.docs.includes(doc)) {
-      toast(fill(T("{name} stays open: it couldn't be saved in its folder."), { name: doc.name }), true);
+      if (!quiet) toast(fill(T("{name} stays open: it couldn't be saved in its folder."), { name: doc.name }), true);
       return false;
     }
     const file = await handle.getFile();
@@ -9342,7 +9403,7 @@
     });
   };
 
-  // A right click with a brush, as in Photoshop: its size and hardness, beside the pointer, and
+  // A right click with a brush, as in Photoshop: its size, hardness and smoothing, beside the pointer, and
   // the brush drawn where the click was. Shift + right click keeps the usual menu.
   const sizesBrush = (tool) => tool === "brush" || tool === "eraser" || tool === "stamp" || tool === "historyBrush" || tool === "heal" || RETOUCH_BRUSHES.has(tool);
   let brushPicker = null;
@@ -9364,37 +9425,43 @@
       showBrushAdjust({ x, y }, { clientX: x, clientY: y, pointerType: "mouse" });
       hud(null);
     };
-    const row = (text, key, min, max, sliderMax, unit) => {
+    // `store` and `key`: where the value is kept; `after` runs once it changed
+    const row = (text, store, key, min, max, sliderMax, unit, after = show) => {
       const slider = document.createElement("input");
       slider.type = "range";
       slider.min = min;
       slider.max = sliderMax;
-      slider.value = app.brush[key];
+      slider.value = store[key];
       showSliderFill(slider);
       const set = (value, from) => {
-        app.brush[key] = Math.max(min, Math.min(max, Math.round(value) || min));
+        store[key] = Math.max(min, Math.min(max, Math.round(value) || min));
         if (from !== slider) {
-          slider.value = app.brush[key];
+          slider.value = store[key];
           showSliderFill(slider);
         }
-        if (from !== number) number.value = app.brush[key];
-        show();
+        if (from !== number) number.value = store[key];
+        after();
       };
-      const number = numberInput(app.brush[key], min, max, (value) => set(value, null));
+      const number = numberInput(store[key], min, max, (value) => set(value, null));
       number.addEventListener("input", () => {
         if (number.value !== "") set(Number(number.value), number);
       });
       slider.addEventListener("input", () => set(Number(slider.value), slider));
       const name = document.createElement("span");
       name.textContent = text;
-      const after = document.createElement("span");
-      after.textContent = unit;
-      box.append(name, slider, number, after);
+      const units = document.createElement("span");
+      units.textContent = unit;
+      box.append(name, slider, number, units);
       return number;
     };
-    const first = row(T("Size"), "size", 1, 2000, 400, "px");
+    const first = row(T("Size"), app.brush, "size", 1, 2000, 400, "px");
     // The Spot Healing Brush blends its edge by itself
-    if (app.tool !== "heal") row(T("Hardness"), "hardness", 0, 100, 100, "%");
+    if (app.tool !== "heal") row(T("Hardness"), app.brush, "hardness", 0, 100, 100, "%");
+    // Smoothing too, each tool its own, as in the options bar
+    if (SMOOTHING_TOOLS.has(app.tool)) {
+      paintPrefs.smoothing[app.tool] = smoothingOf(app.tool);
+      row(T("Smoothing"), paintPrefs.smoothing, app.tool, 0, 100, 100, "%", keepPaint);
+    }
     box.addEventListener("keydown", (event) => {
       if (event.key !== "Escape" && event.key !== "Enter") return;
       event.preventDefault();
@@ -10076,11 +10143,13 @@
     if (handled) {
       gestureCount++;
       const kind = handle.kind.startsWith("warp") ? "warp" : handled.warp ? "surface" : boxHandle(handle, handled, handleWhileTyping, event) ? "side" : "scale";
-      const fromBox = kind === "side" && handleWhileTyping && inBoxOf(handled) && !handled.rotated;
-      const frame = fromBox ? PS.textBoxOf(handled, doc) : PS.frameOf(handled, doc);
-      const boxTop = kind === "side" ? PS.textBoxOf(handled, doc).top : frame.top;
+      const fromBox = kind === "side" && handleWhileTyping && inBoxOf(handled);
+      // A turned text's box is sized as it is set, before its turn
+      const flat = kind === "side" ? flatOf(handled) : handled;
+      const frame = fromBox ? PS.textBoxOf(flat, doc) : PS.frameOf(flat, doc);
+      const boxTop = kind === "side" ? PS.textBoxOf(flat, doc).top : frame.top;
       // A vertical text starts at the right of its box, as a horizontal one at the top
-      const boxRight = kind === "side" ? PS.textBoxOf(handled, doc).right : frame.right;
+      const boxRight = kind === "side" ? PS.textBoxOf(flat, doc).right : frame.right;
       gesture = Object.assign(base, { kind, handle: handle.kind, layer: handled, frame, boxTop, boxRight, token: `gesture:${gestureCount}` });
       if (Fonts.isMissing(handled.params.layerText.textStyleRange[0].textStyle.fontPostScriptName) && handled.raster) toast(T("This text's font is missing: it will be drawn with another font."), true);
       ui.stage.setPointerCapture(event.pointerId);
@@ -10571,8 +10640,13 @@
       const south = current.handle.includes("s");
       const baseHeight = Math.max(1, f.bottom - boxTop);
       let next = { left: f.left, top: boxTop, width: f.width, height: wasBox && !wasBox.autoHeight && !north && !south ? wasBox.height : baseHeight, autoHeight: wasBox ? Boolean(wasBox.autoHeight) : true };
-      const dx = point[0] - current.start[0];
-      const dy = point[1] - current.start[1];
+      let dx = point[0] - current.start[0];
+      let dy = point[1] - current.start[1];
+      // A turned text: along its own sides
+      if (turnedBox(current.layer)) {
+        const [a, b, c, d] = inverse2(current.layer.spin);
+        [dx, dy] = [a * dx + c * dy, b * dx + d * dy];
+      }
       if (PS.verticalOf(current.layer.params.layerText)) {
         // A vertical text, the other way round. Top and bottom: how long its lines are, the
         // width following the text unless it was set. Left and right: a fixed width, the
@@ -10613,7 +10687,7 @@
       // reaches this one (across.js)
       const now = app.doc.state.layers.find((layer) => layer.id === current.layer.id);
       if (now) {
-        const shown = PS.textBoxOf(now, doc);
+        const shown = PS.textBoxOf(flatOf(now), doc);
         hud(`${Math.round(shown.width)} × ${Math.round(shown.height)} px`, event);
       }
       placeEditor();
@@ -17316,12 +17390,36 @@
   // Only where Save asks nothing, a PSD over its own file: a page that needs a place to be
   // saved (a PNG, a JPEG) stays open with its changes, as before. Saved, it leaves its place
   // like a page left without changes (goToPage).
+  // On a computer too, in Solo as in Flow: each page worked on would otherwise stay in its tab,
+  // one more for every page of the chapter. There, where Batch Save would write it (its own
+  // PSD, or a PSD beside the picture in the folder of the chapter), never with a dialog: in
+  // Flow, the page may have come in front only because the view rested on it.
   let pageInFront = null;
+  // The folders the browser was asked once for the right to write in, and the pages already
+  // said to stay open
+  const leftAsked = new Set();
+  const leftKeptTold = new WeakSet();
   const savePageLeft = (doc) => {
     const left = pageInFront;
     pageInFront = doc || null;
-    if (!Shell.touch || !left || !doc || left === doc || pageOf(left) < 0 || pageOf(doc) < 0) return;
+    if (!left || !doc || left === doc || pageOf(left) < 0 || pageOf(doc) < 0) return;
     if (!app.docs.includes(left) || !PS.isDirty(left) || savingDocs.has(left)) return;
+    if (!Shell.touch) {
+      if (left.idml || left.home) return;
+      const ref = chapter.pages[pageOf(left)];
+      saveBatchPage({ doc: left, ref }, { asked: leftAsked, quiet: true }).then((saved) => {
+        if (!app.docs.includes(left)) return;
+        if (!saved) {
+          if (!leftKeptTold.has(left)) toast(fill(T("{name} stays open: it couldn't be saved in its folder."), { name: left.name }), true);
+          leftKeptTold.add(left);
+          return;
+        }
+        toast(fill(T("Saved {name}."), { name: left.name }));
+        if (Flow) Flow.pagesChanged();
+        if (app.doc !== left && pageOf(left) >= 0 && !PS.isDirty(left) && !savingDocs.has(left)) ops.closeDoc(left);
+      });
+      return;
+    }
     if (!left.handle || !/\.ps[db]$/i.test(left.name)) return;
     save(left).then((saved) => {
       const at = pageOf(left);
@@ -22479,10 +22577,14 @@
       // Every open page with changes. Photoshop has none: Alt+Cmd+S is its Save a Copy, which
       // TypeR doesn't have
       { label: "Save All", keys: "Alt+Cmd+S", enabled: () => app.docs.some((doc) => PS.isDirty(doc)), action: () => saveMany(app.docs) },
-      { label: "Export as PNG…", enabled: hasDoc, action: () => exportImage("image/png") },
-      { label: "Export as JPEG…", enabled: hasDoc, action: () => exportImage("image/jpeg") },
-      { label: "Export as WebP…", enabled: () => hasDoc() && canWriteWebp, action: () => exportImage("image/webp") },
-      { label: "Export for InDesign (IDML)…", enabled: hasDoc, action: exportInDesign },
+      // File > Export, as Photoshop's
+      { label: "Export", submenu: [
+        { label: "Export as PNG…", enabled: hasDoc, action: () => exportImage("image/png") },
+        { label: "Export as JPEG…", enabled: hasDoc, action: () => exportImage("image/jpeg") },
+        { label: "Export as WebP…", enabled: () => hasDoc() && canWriteWebp, action: () => exportImage("image/webp") },
+        null,
+        { label: "Export for InDesign (IDML)…", enabled: hasDoc, action: exportInDesign },
+      ] },
       // Photoshop has no key for it: its Save for Web's, a save of another kind too
       { label: "Batch Save…", keys: "Alt+Shift+Cmd+S", action: batchSave },
       // The desktop app only, once its own part knows how
@@ -22491,11 +22593,6 @@
       { label: "Import Styles and Fonts (.zip, .json)…", action: () => $("file-kit").click() },
       // Clip Studio Paint's, into the Library panel (library.js)
       ...(window.TypeRLibrary || document.getElementById("pane-library") ? [{ label: "Import Brushes and Materials…", action: () => window.TypeRLibrary && window.TypeRLibrary.pick() }] : []),
-      ...(!DESKTOP || window.TypeRDesktop.platform === "windows" ? [{ label: "Use Installed Fonts…", action: useInstalledFonts }] : []),
-      { label: "Load Font Files…", action: chooseFonts },
-      { label: "Loaded Fonts…", action: () => manageFonts() },
-      { label: "Reload Fonts", action: reloadFonts },
-      { label: "Replace Missing Fonts…", enabled: () => missingFonts().length > 0, action: replaceMissingFonts },
     ]],
     ["Edit", [
       { label: "Undo", keys: "Cmd+Z", enabled: () => hasDoc() && app.doc.historyIndex > 0, action: () => ops.undo() },
@@ -22526,11 +22623,15 @@
       null,
       // A browser tab keeps Ctrl+T for itself: Photoshop's shortcut only arrives in the installed app or full screen
       { label: "Free Transform", keys: DESKTOP ? "Cmd+T" : "Alt+Cmd+T", alias: DESKTOP ? undefined : "Cmd+T", keepsTransform: true, enabled: () => !Shell.touch && canTransform(), action: beginTransform },
-      { label: "Rotate 180°", keepsTransform: true, enabled: canTransform, action: () => transformStep(turnBy(180)) },
-      { label: "Rotate 90° Clockwise", keepsTransform: true, enabled: canTransform, action: () => transformStep(turnBy(90)) },
-      { label: "Rotate 90° Counterclockwise", keepsTransform: true, enabled: canTransform, action: () => transformStep(turnBy(-90)) },
-      { label: "Flip Horizontal", keepsTransform: true, enabled: canTransform, action: () => transformStep(flipH) },
-      { label: "Flip Vertical", keepsTransform: true, enabled: canTransform, action: () => transformStep(flipV) },
+      // Edit > Transform, as Photoshop's
+      { label: "Transform", submenu: [
+        { label: "Rotate 180°", keepsTransform: true, enabled: canTransform, action: () => transformStep(turnBy(180)) },
+        { label: "Rotate 90° Clockwise", keepsTransform: true, enabled: canTransform, action: () => transformStep(turnBy(90)) },
+        { label: "Rotate 90° Counterclockwise", keepsTransform: true, enabled: canTransform, action: () => transformStep(turnBy(-90)) },
+        null,
+        { label: "Flip Horizontal", keepsTransform: true, enabled: canTransform, action: () => transformStep(flipH) },
+        { label: "Flip Vertical", keepsTransform: true, enabled: canTransform, action: () => transformStep(flipV) },
+      ] },
       { label: "Auto-Align Layers…", enabled: canAutoAlign, action: autoAlignLayers },
       null,
       { label: "Check Spelling", check: () => settings.spellcheck, action: () => { settings.spellcheck = !settings.spellcheck; ui.editor.spellcheck = spellingChecked(editing && app.doc.state.layers.find((layer) => layer.id === editing.id)); keepSettings(); } },
@@ -22559,47 +22660,15 @@
       { label: "New Layer", keys: DESKTOP ? "Shift+Cmd+N" : "Alt+Shift+Cmd+N", alias: DESKTOP ? undefined : "Shift+Cmd+N", enabled: hasDoc, action: () => ops.newLayer(nextLayerName()) },
       { label: "New Group", enabled: hasDoc, action: () => ops.newGroup(T("Group")) },
       { label: "Duplicate Layer", keys: "Cmd+J", enabled: hasLayer, action: duplicateLayer },
-      // Photoshop's Layer via Cut keys, Shift+Cmd+J, open the browser's downloads or its console
-      // from a tab: they only surely arrive in the installed app
-      Object.assign(splitTextItem, DESKTOP ? {} : { keys: "Alt+Shift+Cmd+J", alias: "Shift+Cmd+J" }),
       // Edit > Clear's key deletes the layer when nothing is selected, as in Photoshop: said here
       { label: "Delete Layer", shownKeys: () => (clearKeys() ? keyLabel(clearKeys()) : ""), shownAccelerator: () => clearKeys().replace(/\bCmd\b/g, "CmdOrCtrl") || undefined, enabled: hasLayer, action: () => ops.deleteLayers() },
+      null,
       { label: "Group Layers", keys: "Cmd+G", enabled: () => activeLayers().some((layer) => !layer.isBackground), action: () => ops.groupLayers(T("Group")) },
       { label: "Ungroup Layers", keys: "Shift+Cmd+G", enabled: () => activeLayers().some((layer) => layer.kind === "group"), action: () => ops.ungroupLayers() },
-      null,
       { label: "Copy Layer", keys: "Alt+Shift+Cmd+C", enabled: hasLayer, action: () => { if (ops.copyLayers()) toast(T("Copied.")); } },
       { label: "Paste Layer", keys: "Alt+Shift+Cmd+V", enabled: () => hasDoc() && Boolean(app.layerClipboard), action: () => ops.pasteLayers() },
+      null,
       { label: "Layer Style", submenu: LAYER_STYLE_ITEMS },
-      null,
-      { label: "Bring to Front", keys: "Shift+Cmd+]", enabled: hasLayer, action: () => shiftLayerOrder(1, true) },
-      { label: "Bring Forward", keys: "Cmd+]", enabled: hasLayer, action: () => shiftLayerOrder(1) },
-      { label: "Send Backward", keys: "Cmd+[", enabled: hasLayer, action: () => shiftLayerOrder(-1) },
-      { label: "Send to Back", keys: "Shift+Cmd+[", enabled: hasLayer, action: () => shiftLayerOrder(-1, true) },
-      null,
-      // Photoshop's Type > Orientation and its Vertical Type tool in one: Chinese and Japanese
-      // pages are set from top to bottom
-      { label: "Vertical Text", keys: "Alt+Shift+T", anywhere: true, check: verticalShown, enabled: hasDoc, action: () => setVerticalText(!verticalShown()) },
-      { label: "Convert to Paragraph Text", enabled: () => activeTexts().some((layer) => !isParagraph(layer)), action: () => activeTexts().forEach((layer) => { if (!isParagraph(layer)) ops.convertText(layer.id); }) },
-      { label: "Convert to Point Text", enabled: () => activeTexts().some(isParagraph), action: () => activeTexts().forEach((layer) => { if (isParagraph(layer)) ops.convertText(layer.id); }) },
-      { label: "Hyphenate", keys: "Alt+Shift+Cmd+H", anywhere: true, check: hyphenateShown, enabled: hasDoc, action: () => setHyphenate(!hyphenateShown()) },
-      { label: "Link Leading to Size", anywhere: true, check: () => Boolean(app.textDefaults.leadingFollowsSize), action: toggleLeadingLink },
-      // Each text at the size its bubble and the chapter's other bubbles call for (harmonize.js)
-      { label: "Harmonize Text Sizes", keys: "Shift+A", title: harmonizeTitle, enabled: () => hasDoc() && Boolean(Harmonize) && app.docs.some((doc) => doc.state.layers.some((layer) => layer.kind === "text")), action: () => harmonizeTexts() },
-      harmonizeChapterItem,
-      // How full of their text it leaves the bubbles: chosen, it is asked for at once
-      { label: "Room Around the Text", submenu: harmonizeRoomItems },
-      warpTextItem,
-      { label: "Perspective", keys: "Shift+P", enabled: () => activeTexts().length === 1 && !activeTexts()[0].rotated && !activeTexts()[0].envelope, action: () => enterSurface(activeTexts()[0]) },
-      // A text over the line where two pages meet goes on, on the page above or under: both
-      // pages then hold it (across.js). In Flow, top to bottom, it does so by itself.
-      { label: "Text Across Pages", keys: "Shift+T", check: () => Boolean(Across && Across.on()), enabled: () => Boolean(Across && Across.can()), action: () => Across.toggle() },
-      { label: "Rasterize Type", enabled: () => activeTexts().length > 0, action: () => activeTexts().forEach((layer) => ops.rasterizeText(layer.id)) },
-      null,
-      { label: "New SFX", enabled: hasDoc, action: () => { setTool("sfx"); window.TypeRSFX.newSfx({}); } },
-      { label: "Convert to SFX", enabled: () => Boolean(window.TypeRSFX && window.TypeRSFX.canConvert()), action: () => window.TypeRSFX.convert() },
-      { label: "Separate SFX Letters", enabled: () => Boolean(window.TypeRSFX && window.TypeRSFX.activeSfx()), action: () => window.TypeRSFX.separate() },
-      { label: "Keep in the bank…", enabled: () => Boolean(window.TypeRSFX && window.TypeRSFX.activeSfx()), action: () => window.TypeRSFX.keepInBank() },
-      null,
       { label: "Layer Mask", submenu: [
         { label: "Reveal All", id: "Layer Mask: Reveal All", enabled: canAddMask, action: () => ops.addMask("revealAll") },
         { label: "Hide All", id: "Layer Mask: Hide All", enabled: canAddMask, action: () => ops.addMask("hideAll") },
@@ -22629,11 +22698,61 @@
       ] },
       { label: "Create Clipping Mask", keys: "Alt+Cmd+G", title: () => (ops.clippingPlan() === "release" ? "Release Clipping Mask" : "Create Clipping Mask"), enabled: () => Boolean(ops.clippingPlan()), action: () => ops.toggleClipping() },
       null,
+      // Layer > Arrange, as Photoshop's
+      { label: "Arrange", submenu: [
+        { label: "Bring to Front", keys: "Shift+Cmd+]", enabled: hasLayer, action: () => shiftLayerOrder(1, true) },
+        { label: "Bring Forward", keys: "Cmd+]", enabled: hasLayer, action: () => shiftLayerOrder(1) },
+        { label: "Send Backward", keys: "Cmd+[", enabled: hasLayer, action: () => shiftLayerOrder(-1) },
+        { label: "Send to Back", keys: "Shift+Cmd+[", enabled: hasLayer, action: () => shiftLayerOrder(-1, true) },
+      ] },
+      null,
       { label: "Merge Down", keys: "Cmd+E", enabled: hasLayer, action: () => ops.mergeSelected() },
       { label: "Merge Visible", keys: "Shift+Cmd+E", enabled: hasDoc, action: () => ops.mergeVisible() },
       { label: "Flatten Image", enabled: hasDoc, action: () => ops.flatten() },
     ]],
-    // Where Photoshop has its Type menu
+    // Photoshop's Type menu: the texts, the SFX and the fonts. Its commands were in Layer and
+    // File, and keep the names they had there in the shortcuts and the actions (home)
+    ["Text", [
+      // Photoshop's Type > Orientation and its Vertical Type tool in one: Chinese and Japanese
+      // pages are set from top to bottom
+      { label: "Vertical Text", home: "Layer", keys: "Alt+Shift+T", anywhere: true, check: verticalShown, enabled: hasDoc, action: () => setVerticalText(!verticalShown()) },
+      { label: "Convert to Paragraph Text", home: "Layer", enabled: () => activeTexts().some((layer) => !isParagraph(layer)), action: () => activeTexts().forEach((layer) => { if (!isParagraph(layer)) ops.convertText(layer.id); }) },
+      { label: "Convert to Point Text", home: "Layer", enabled: () => activeTexts().some(isParagraph), action: () => activeTexts().forEach((layer) => { if (isParagraph(layer)) ops.convertText(layer.id); }) },
+      // Photoshop's Layer via Cut keys, Shift+Cmd+J, open the browser's downloads or its console
+      // from a tab: they only surely arrive in the installed app
+      Object.assign(splitTextItem, { home: "Layer" }, DESKTOP ? {} : { keys: "Alt+Shift+Cmd+J", alias: "Shift+Cmd+J" }),
+      { label: "Hyphenate", home: "Layer", keys: "Alt+Shift+Cmd+H", anywhere: true, check: hyphenateShown, enabled: hasDoc, action: () => setHyphenate(!hyphenateShown()) },
+      { label: "Link Leading to Size", home: "Layer", anywhere: true, check: () => Boolean(app.textDefaults.leadingFollowsSize), action: toggleLeadingLink },
+      null,
+      // Each text at the size its bubble and the chapter's other bubbles call for (harmonize.js)
+      { label: "Harmonize Text Sizes", home: "Layer", keys: "Shift+A", title: harmonizeTitle, enabled: () => hasDoc() && Boolean(Harmonize) && app.docs.some((doc) => doc.state.layers.some((layer) => layer.kind === "text")), action: () => harmonizeTexts() },
+      Object.assign(harmonizeChapterItem, { home: "Layer" }),
+      // How full of their text it leaves the bubbles: chosen, it is asked for at once
+      { label: "Room Around the Text", home: "Layer", submenu: harmonizeRoomItems },
+      null,
+      Object.assign(warpTextItem, { home: "Layer" }),
+      { label: "Perspective", home: "Layer", keys: "Shift+P", enabled: () => activeTexts().length === 1 && !activeTexts()[0].rotated && !activeTexts()[0].envelope, action: () => enterSurface(activeTexts()[0]) },
+      // A text over the line where two pages meet goes on, on the page above or under: both
+      // pages then hold it (across.js). In Flow, top to bottom, it does so by itself.
+      { label: "Text Across Pages", home: "Layer", keys: "Shift+T", check: () => Boolean(Across && Across.on()), enabled: () => Boolean(Across && Across.can()), action: () => Across.toggle() },
+      null,
+      { label: "SFX", home: "Layer", submenu: [
+        { label: "New SFX", enabled: hasDoc, action: () => { setTool("sfx"); window.TypeRSFX.newSfx({}); } },
+        { label: "Convert to SFX", enabled: () => Boolean(window.TypeRSFX && window.TypeRSFX.canConvert()), action: () => window.TypeRSFX.convert() },
+        { label: "Separate SFX Letters", enabled: () => Boolean(window.TypeRSFX && window.TypeRSFX.activeSfx()), action: () => window.TypeRSFX.separate() },
+        { label: "Keep in the bank…", enabled: () => Boolean(window.TypeRSFX && window.TypeRSFX.activeSfx()), action: () => window.TypeRSFX.keepInBank() },
+      ] },
+      { label: "Rasterize Type", home: "Layer", enabled: () => activeTexts().length > 0, action: () => activeTexts().forEach((layer) => ops.rasterizeText(layer.id)) },
+      null,
+      { label: "Replace Missing Fonts…", home: "File", enabled: () => missingFonts().length > 0, action: replaceMissingFonts },
+      { label: "Fonts", home: "File", submenu: [
+        // On Windows this also refreshes fonts installed while TypeR is open.
+        ...(!DESKTOP || window.TypeRDesktop.platform === "windows" ? [{ label: "Use Installed Fonts…", action: useInstalledFonts }] : []),
+        { label: "Load Font Files…", action: chooseFonts },
+        { label: "Loaded Fonts…", action: () => manageFonts() },
+        { label: "Reload Fonts", action: reloadFonts },
+      ] },
+    ]],
     ["TypeR", TYPER_MENU],
     ["Select", [
       { label: "All", keys: "Cmd+A", enabled: hasDoc, action: () => ops.selectAll() },
@@ -22653,6 +22772,12 @@
       { label: "All Layers", keys: "Alt+Cmd+A", enabled: () => hasDoc() && app.doc.state.layers.some((layer) => !layer.isBackground), action: () => selectLayers(app.doc.state.layers.filter((layer) => !layer.isBackground).map((layer) => layer.id)) },
       { label: "Similar Layers", enabled: hasLayer, action: () => selectLayers(app.doc.state.layers.filter((layer) => !layer.isBackground && kindOfLayer(layer) === kindOfLayer(activeLayer())).map((layer) => layer.id)) },
       findItem,
+      // Every page picked in Flow, to move, save or close them together. It was in View: its id
+      // stays that one
+      ...(Flow && !Shell.touch ? [
+        null,
+        { label: "Select All Pages", home: "View", keys: "Alt+Shift+Cmd+A", enabled: () => hasDoc() && flowOn(), action: () => Flow.pickAll() },
+      ] : []),
     ]],
     // After Select, as in Photoshop
     ["Filter", [
@@ -22681,8 +22806,6 @@
         { label: "Shift Pairs by One Page", keys: "Shift+O", enabled: () => hasDoc() && flowOn() && flowPairsOn(), action: shiftFlowPairs },
         // The pages moved by hand (dragged by their name) go back in line
         { label: "Tidy Up Pages", enabled: () => hasDoc() && flowOn() && Flow.moved(), action: () => Flow.tidy() },
-        // Every page picked, to move, save or close them together
-        { label: "Select All Pages", keys: "Alt+Shift+Cmd+A", enabled: () => hasDoc() && flowOn(), action: () => Flow.pickAll() },
       ] : []),
       null,
       { label: "Smart Guides", check: () => settings.smartGuides, action: () => { settings.smartGuides = !settings.smartGuides; keepSettings(); } },
@@ -22699,35 +22822,42 @@
       { label: "Previous Page", keys: "PageUp", enabled: () => Boolean(chapter) || app.docs.length > 1, action: () => stepPage(-1) },
       null,
       { label: "Show or Hide All Panels", keys: "Tab", action: toggleAllPanels },
+      // Shift+Tab, as in Photoshop: the panels alone, TypeR's script kept beside the page
+      { label: "Side Panels", keys: "Shift+Tab", check: () => Workspace().sideVisible(), action: () => { Workspace().toggleSide(); renderMenusState(); } },
+      null,
       { label: "TypeR", check: () => Workspace().isVisible("typer"), action: () => Workspace().toggle("typer") },
       // Parts of TypeR in panels of their own, out of the TypeR panel while they're open (workspace.js)
-      ...(Shell.touch ? [] : [
+      ...(Shell.touch ? [] : [{ label: "TypeR Panels", submenu: [
         { label: "Script", check: () => Workspace().isVisible("typer-script"), action: () => Workspace().toggle("typer-script") },
         { label: "TypeR Styles", check: () => Workspace().isVisible("typer-styles"), action: () => Workspace().toggle("typer-styles") },
         { label: "TextShapeR", check: () => Workspace().isVisible("typer-shaper"), action: () => Workspace().toggle("typer-shaper") },
         { label: "Paste and Center", check: () => Workspace().isVisible("typer-buttons"), action: () => Workspace().toggle("typer-buttons") },
-      ]),
-      // Shift+Tab, as in Photoshop: the panels alone, TypeR's script kept beside the page
-      { label: "Side Panels", keys: "Shift+Tab", check: () => Workspace().sideVisible(), action: () => { Workspace().toggleSide(); renderMenusState(); } },
+      ] }]),
       null,
-      { label: "Layers", check: () => Workspace().isVisible("layers"), action: () => Workspace().toggle("layers") },
-      { label: "Character", check: () => Workspace().isVisible("character"), action: () => Workspace().toggle("character") },
-      { label: "SFX", check: () => Workspace().isVisible("sfx"), action: () => Workspace().toggle("sfx") },
-      { label: "History", check: () => Workspace().isVisible("history"), action: () => Workspace().toggle("history") },
-      // Photoshop's Actions, Alt+F9 as there (actions.js)
-      { label: "Actions", keys: "Alt+F9", check: () => Workspace().isVisible("actions"), action: () => Workspace().toggle("actions") },
-      // Photoshop's Styles: layer styles kept, a click away (styles.js)
-      { label: "Styles", check: () => Workspace().isVisible("styles"), action: () => Workspace().toggle("styles") },
-      // Brushes and materials brought in from Clip Studio Paint (library.js)
-      { label: "Library", check: () => Workspace().isVisible("library"), action: () => Workspace().toggle("library") },
-      // Photoshop's Swatches: colours kept, a click away (swatches.js)
-      { label: "Swatches", check: () => Workspace().isVisible("swatches"), action: () => Workspace().toggle("swatches") },
-      { label: "Line Breaks", keys: "Alt+Cmd+L", check: () => Workspace().isVisible("breaks"), action: () => Workspace().toggle("breaks") },
-      ...(Shell.touch ? [] : [{ label: "Contextual Task Bar", check: () => settings.taskBar, action: () => setTaskBar(!settings.taskBar) }]),
+      // The panels in alphabetical order, in the app's language, as Photoshop's
+      ...[
+        { label: "Layers", check: () => Workspace().isVisible("layers"), action: () => Workspace().toggle("layers") },
+        { label: "Character", check: () => Workspace().isVisible("character"), action: () => Workspace().toggle("character") },
+        { label: "SFX", check: () => Workspace().isVisible("sfx"), action: () => Workspace().toggle("sfx") },
+        { label: "History", check: () => Workspace().isVisible("history"), action: () => Workspace().toggle("history") },
+        // Photoshop's Actions, Alt+F9 as there (actions.js)
+        { label: "Actions", keys: "Alt+F9", check: () => Workspace().isVisible("actions"), action: () => Workspace().toggle("actions") },
+        // Photoshop's Styles: layer styles kept, a click away (styles.js)
+        { label: "Styles", check: () => Workspace().isVisible("styles"), action: () => Workspace().toggle("styles") },
+        // Brushes and materials brought in from Clip Studio Paint (library.js)
+        { label: "Library", check: () => Workspace().isVisible("library"), action: () => Workspace().toggle("library") },
+        // Photoshop's Swatches: colours kept, a click away (swatches.js)
+        { label: "Swatches", check: () => Workspace().isVisible("swatches"), action: () => Workspace().toggle("swatches") },
+        { label: "Line Breaks", keys: "Alt+Cmd+L", check: () => Workspace().isVisible("breaks"), action: () => Workspace().toggle("breaks") },
+        ...(Shell.touch ? [] : [{ label: "Contextual Task Bar", check: () => settings.taskBar, action: () => setTaskBar(!settings.taskBar) }]),
+      ].sort((a, b) => T(a.label).localeCompare(T(b.label), lang)),
       null,
-      { label: "Reset Workspace", action: () => Workspace().reset() },
-      ...(Shell.touch ? [] : [{ label: "Import Photoshop Toolbar (.tbr)…", action: pickToolbar }, { label: "Reset Toolbar", action: resetToolbar }]),
-      ...(DESKTOP ? [] : [{ label: "Touch Interface", action: () => Shell.prefer("touch") }]),
+      // Window > Workspace, as Photoshop's
+      { label: "Workspace", submenu: [
+        { label: "Reset Workspace", action: () => Workspace().reset() },
+        ...(Shell.touch ? [] : [null, { label: "Import Photoshop Toolbar (.tbr)…", action: pickToolbar }, { label: "Reset Toolbar", action: resetToolbar }]),
+        ...(DESKTOP ? [] : [null, { label: "Touch Interface", action: () => Shell.prefer("touch") }]),
+      ] },
     ]],
     ["Help", [
       // The tutorials are a computer's, mouse and keys: fingers get the practice page (touch.js)
@@ -22761,7 +22891,8 @@
     ]],
   ];
 
-  const VIEW_ITEMS = new Set([...MENUS.find(([name]) => name === "View")[1], ...MENUS.find(([name]) => name === "Window")[1], ...MENUS.find(([name]) => name === "Help")[1]]);
+  // Their submenus' items too
+  const VIEW_ITEMS = new Set(["View", "Window", "Help"].flatMap((menu) => MENUS.find(([name]) => name === menu)[1]).flatMap((item) => (item && item.submenu ? item.submenu : [item])));
 
   const keyLabel = (keys) => {
     if (!keys) return "";
@@ -22827,14 +22958,16 @@
     { label: "Right click", mouse: 2, virtual: true, action: () => {} },
   ];
   // A submenu's items take their place in their menu's group, named after it too
-  const menuGroupItems = (items) => items.filter(Boolean).flatMap((item) => (item.submenu ? item.submenu.filter(Boolean).map((sub) => Object.assign(sub, { parent: item })) : [item]));
+  const menuGroupItems = (items) => items.filter(Boolean).flatMap((item) => (item.submenu ? item.submenu.filter(Boolean).map((sub) => Object.assign(sub, { parent: item }, item.home && !sub.home ? { home: item.home } : {})) : [item]));
   // The TypeR menu's keys are TypeR's own, set in its settings: not here too
   // The user's own actions (Actions panel), each with its keys if it has some: filled by
   // setActionItems as the actions change. Their keys are the action's own (item.setKeys), kept
   // with it, never in customShortcuts.
   const ACTION_ITEMS = [];
   const SHORTCUT_GROUPS = [["Tools", TOOL_ITEMS], ...MENUS.filter(([name]) => name !== "TypeR").map(([name, items]) => [name, menuGroupItems(items)]), ["Colours and brush", MORE_ITEMS], ["Layers and text", LAYER_AND_TEXT_ITEMS], ["Actions", ACTION_ITEMS], ["Mouse", MOUSE_ITEMS]];
-  const SHORTCUTS = SHORTCUT_GROUPS.flatMap(([group, items]) => items.map((item) => ({ id: `${group}:${item.id || item.label}`, group, item, keys: item.keys || "", alias: item.alias })));
+  // A command moved to another menu keeps the id of the one it was in (its home): the keys given
+  // to it and the actions that play it still find it
+  const SHORTCUTS = SHORTCUT_GROUPS.flatMap(([group, items]) => items.map((item) => ({ id: `${item.home || group}:${item.id || item.label}`, group, item, keys: item.keys || "", alias: item.alias })));
   // What the Shortcuts tab shows first: the keys of every day. The rest waits under Other
   // shortcuts, and the search goes through everything.
   const FEATURED_SHORTCUTS = new Set([
@@ -23481,12 +23614,16 @@
         renderMenusState();
         sub.hidden = false;
         row.setAttribute("aria-expanded", "true");
-        // Beside its row, on whichever side has room
-        sub.classList.remove("is-left");
-        const box = sub.getBoundingClientRect();
-        if ((lang === "ar") !== (box.right > window.innerWidth - 4)) sub.classList.add("is-left");
-        const fit = sub.getBoundingClientRect();
-        sub.style.marginTop = fit.bottom > window.innerHeight - 4 ? `${window.innerHeight - 4 - fit.bottom}px` : "";
+        // Beside its row, on whichever side has room, and within the window, where it scrolls
+        // if it is taller
+        sub.style.maxHeight = `${window.innerHeight - 8}px`;
+        const beside = wrap.getBoundingClientRect();
+        const width = sub.offsetWidth;
+        const fitsRight = beside.right + width <= window.innerWidth - 4;
+        const fitsLeft = beside.left - width >= 4;
+        const left = lang === "ar" ? fitsLeft || !fitsRight : !fitsRight;
+        sub.style.left = `${Math.max(4, left ? beside.left - width : beside.right)}px`;
+        sub.style.top = `${Math.max(4, Math.min(beside.top - 5, window.innerHeight - 4 - sub.offsetHeight))}px`;
         if (focus) {
           const first = sub.querySelector(".menu__item:not(:disabled)");
           if (first) first.focus();
@@ -23582,9 +23719,17 @@
         renderMenusState(true);
         menu.classList.add("is-open");
         list.hidden = false;
+        // No lower than the window's bottom: a longer menu scrolls
+        list.style.maxHeight = `${Math.max(120, window.innerHeight - list.getBoundingClientRect().top - 4)}px`;
+        list.scrollTop = 0;
         button.setAttribute("aria-expanded", "true");
         openMenu = menu;
       };
+      // A submenu stays where its row was: scrolling closes it
+      list.addEventListener("scroll", () => {
+        list.querySelectorAll(":scope > .menu__subwrap > .menu__list--sub").forEach((sub) => { sub.hidden = true; });
+        list.querySelectorAll(":scope > .menu__subwrap > .menu__item--sub").forEach((row) => row.setAttribute("aria-expanded", "false"));
+      });
       button.addEventListener("click", () => {
         if (openMenu === menu) closeMenus();
         else open();

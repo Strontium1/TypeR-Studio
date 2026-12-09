@@ -13,8 +13,8 @@
         "fr": "Les pages en chinois et en japonais se composent de haut en bas, leurs lignes de droite à gauche. La ponctuation prend sa forme verticale, deux chiffres ou !? se mettent côte à côte, et un paragraphe passe à la ligne entre deux caractères, jamais avant un signe fermant. Photoshop ouvre ces textes en vertical aussi."
       },
       "where": {
-        "en": "Type tool's options, or Layer → Vertical Text (Alt+Shift+T)",
-        "fr": "Options de l’outil Texte, ou Calque → Texte vertical (Alt+Maj+T)"
+        "en": "Type tool's options, or Text → Vertical Text (Alt+Shift+T)",
+        "fr": "Options de l’outil Texte, ou Texte → Texte vertical (Alt+Maj+T)"
       },
       "demo": "vertical-text.mp4",
       "poster": "vertical-text.webp",
@@ -359,6 +359,15 @@
       "text": "Find text in the TypeR panel's script with Cmd+F (Ctrl+F) or its search button",
       "lang": {
         "fr": "Rechercher du texte dans le script du panneau TypeR avec Cmd+F (Ctrl+F) ou son bouton de recherche"
+      }
+    },
+    {
+      "id": "x-right-click-smoothing",
+      "at": "2026-12-09T09:26:00+01:00",
+      "kind": "feat",
+      "text": "Change Smoothing from the Brush and Eraser right-click panel",
+      "lang": {
+        "fr": "Le Lissage se règle aussi dans le panneau du clic droit du Pinceau et de la Gomme"
       }
     }
   ]

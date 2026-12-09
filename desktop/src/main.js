@@ -269,6 +269,7 @@ const setMenu = (model) => {
   if (!isMac) return;
   const toItem = (item) => {
     if (!item) return { type: "separator" };
+    if (item.submenu) return { label: item.label, enabled: item.enabled, submenu: item.submenu.map(toItem) };
     const out = {
       label: item.label,
       enabled: item.enabled,

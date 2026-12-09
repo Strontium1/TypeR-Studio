@@ -429,7 +429,7 @@
       }).catch(() => {});
     };
 
-    // Made smaller in halves, its screentones without a moiré (see PS.halve)
+    // Made smaller in halves when its screentones would beat into a moiré (see PS.smaller)
     const small = (source, width, height, longest) => {
       const scale = Math.min(1, longest / Math.max(width, height));
       return PS.smaller(source, width * scale, height * scale);

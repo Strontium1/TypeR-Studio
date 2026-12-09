@@ -104,6 +104,23 @@ const maskedAt = (rgba, x, y, mask = new Uint8Array(W * H)) => ellipses(mask, rg
   check(found(rgba) === 0, "marks of different sizes are left alone");
 }
 {
+  // A webtoon's strip: many screens long, its dots no larger than a page's
+  const w = 800;
+  const h = 14000;
+  const rgba = new Uint8ClampedArray(w * h * 4).fill(255);
+  for (let k = 0; k < 6; k++) {
+    for (let y = 6996; y <= 7004; y++) {
+      for (let x = 296 + k * 9; x <= 304 + k * 9; x++) {
+        const cover = Math.max(0, Math.min(1, 3 - Math.hypot(x - 300 - k * 9, y - 7000)));
+        const i = (y * w + x) * 4;
+        rgba[i] = rgba[i + 1] = rgba[i + 2] = Math.round(255 * (1 - cover));
+      }
+    }
+  }
+  const mask = ellipses(new Uint8Array(w * h), rgba, w, h);
+  check([0, 1, 2, 3, 4, 5].every((k) => mask[7000 * w + 300 + k * 9]), "six small dots on a long webtoon strip are found");
+}
+{
   const big = 3000 * 4500;
   const rgba = new Uint8ClampedArray(big * 4).fill(255);
   // Art all over it: lines, and a tone

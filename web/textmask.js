@@ -86,7 +86,9 @@
   const ellipses = (mask, rgba, w, h) => {
     const size = w * h;
     if (!rgba || rgba.length < size * 4 || mask.length !== size) return mask;
-    const side = Math.max(w, h);
+    // A dot's size goes with the page's: its long side, but not a webtoon's strip, many screens
+    // long with letters no larger
+    const side = Math.min(Math.max(w, h), Math.min(w, h) * 1.5);
     const least = Math.max(2, Math.round(side * 0.0012));
     const most = Math.max(8, Math.round(side * 0.012));
     const lum = (i) => rgba[i * 4] * 0.299 + rgba[i * 4 + 1] * 0.587 + rgba[i * 4 + 2] * 0.114;

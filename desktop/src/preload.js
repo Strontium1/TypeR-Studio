@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
   alive: () => ipcRenderer.send("page-alive"),
   ready: () => ipcRenderer.send("page-ready"),
   setMenu: (model) => ipcRenderer.send("set-menu", model),
+  // The menu bar takes submenus (main.js)
+  menuSubmenus: true,
   setStrings: (strings) => ipcRenderer.send("set-strings", strings),
   chapterChat: (action, request, scriptPath) => ipcRenderer.invoke("chapter-chat", action, request, scriptPath),
   refine: (action, request) => ipcRenderer.invoke("chapter-refine", action, request),

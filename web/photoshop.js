@@ -2488,10 +2488,13 @@
     const spin = spinOf(layer);
     return spin ? Math.atan2(spin[1], spin[0]) : 0;
   };
+  // A turned text as it is set, before its turn: its frame and its box are then its own,
+  // around its anchor
+  const straightOf = (layer) => Object.assign({}, layer, { rotated: false, spin: null, raster: null, mesh: null, outline: null });
   // A text's frame as it shows: the box its handles sit on, turned with it around its anchor.
-  // The corners go clockwise from the top left.
-  const turnedFrame = (layer, doc) => {
-    const f = frameOf(Object.assign({}, layer, { rotated: false, spin: null, raster: null, mesh: null, outline: null }), doc);
+  // The corners go clockwise from the top left. `box`: its paragraph box (see textBoxOf).
+  const turnedFrame = (layer, doc, box) => {
+    const f = (box ? textBoxOf : frameOf)(straightOf(layer), doc);
     const spin = spinOf(layer) || [1, 0, 0, 1];
     const [ax, ay] = anchorOf(layer.params.layerText, doc);
     const at = (x, y) => [ax + spin[0] * (x - ax) + spin[2] * (y - ay), ay + spin[1] * (x - ax) + spin[3] * (y - ay)];
@@ -2756,25 +2759,143 @@
     if (bottom === H && H > 1) box(Math.max(left, 1), Math.min(right, W - 1), H - 1, H);
     ctx.restore();
   };
-  // `source` made `width` × `height` (smaller): halved while the half stays at least ¾ as
-  // large, then drawn (as the page on screen is, see pageAt in app.js)
+  // `from` drawn at `x`, `y`, `w` × `h`, smaller than it is but not by half: `r` screen pixels
+  // to one of its own, `unit` the size of a screen pixel where it is drawn. The browser reads
+  // the four pixels around each point, and a screentone still beats a little: read four times,
+  // a little apart (up to ⅜ of a screen pixel, less as it nears its own size) and averaged, it
+  // is flat, and the letters as sharp as drawn once.
+  // `src`, if given, is the part of `from` drawn ({ x, y, w, h } in its pixels).
+  const drawReduced = (ctx, from, x, y, w, h, r, unit = 1, src = null) => {
+    const d = r < 1 ? 0.75 * (1 - Math.max(0.5, r)) * unit : 0;
+    const draw = (dx, dy) => {
+      if (src) ctx.drawImage(from, src.x, src.y, src.w, src.h, x + dx, y + dy, w, h);
+      else ctx.drawImage(from, x + dx, y + dy, w, h);
+    };
+    if (!d) {
+      draw(0, 0);
+      return;
+    }
+    const alpha = ctx.globalAlpha;
+    let n = 0;
+    for (const dy of [-d, d]) {
+      for (const dx of [-d, d]) {
+        ctx.globalAlpha = alpha / ++n;
+        draw(dx, dy);
+      }
+    }
+    ctx.globalAlpha = alpha;
+  };
+  // Whether a picture has screentones that beat when shown small: `small`, made smaller in
+  // halves (halve), and `plain`, the same size drawn at once as the browser does. Where the
+  // first is flat, the second beats: a dot read here and missed there, or the tone darker or
+  // lighter than it is. Counted by patches of 8 × 8 pixels, so that the edges of the letters
+  // and of the lines (never flat) don't count, nor a few stray pixels. A page without any keeps
+  // the browser's drawing, a little sharper (flow-worker.js has a copy of this).
+  const beats = (small, plain) => {
+    const w = small.width;
+    const h = small.height;
+    if (w < 12 || h < 12) return false;
+    const grey = (picture) => {
+      const data = picture.getContext("2d").getImageData(0, 0, w, h).data;
+      const out = new Float32Array(w * h);
+      for (let i = 0; i < out.length; i++) out[i] = 0.3 * data[i * 4] + 0.59 * data[i * 4 + 1] + 0.11 * data[i * 4 + 2];
+      return out;
+    };
+    const a = grey(small);
+    const b = grey(plain);
+    const T = 8;
+    let tiles = 0;
+    let toned = 0;
+    for (let ty = 2; ty + T <= h - 2; ty += T) {
+      for (let tx = 2; tx + T <= w - 2; tx += T) {
+        tiles++;
+        let count = 0;
+        for (let y = ty; y < ty + T; y++) {
+          for (let x = tx; x < tx + T; x++) {
+            let lo = 255;
+            let hi = 0;
+            for (let j = -2; j <= 2; j++) {
+              for (let i = -2; i <= 2; i++) {
+                const v = a[(y + j) * w + x + i];
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
+              }
+            }
+            if (hi - lo > 12) continue;
+            let sa = 0;
+            let sb = 0;
+            let blo = 255;
+            let bhi = 0;
+            for (let j = -1; j <= 1; j++) {
+              for (let i = -1; i <= 1; i++) {
+                const q = (y + j) * w + x + i;
+                sa += a[q];
+                sb += b[q];
+                if (b[q] < blo) blo = b[q];
+                if (b[q] > bhi) bhi = b[q];
+              }
+            }
+            if (Math.abs(sa - sb) > 12 * 9 || bhi - blo > 32) count++;
+          }
+        }
+        if (count >= (T * T) / 2) toned++;
+      }
+    }
+    return toned >= Math.max(3, tiles / 1000);
+  };
+  // Whether a page has screentones (see beats): looked at a quarter and an eighth of its size
+  // (smaller for a large page), where a screentone beats whatever its fineness
+  const toned = (source) => {
+    let first = 2;
+    while ((source.width * source.height) / 4 ** first > 1.5e6) first++;
+    let from = source;
+    let found = false;
+    for (let k = 1; k <= first + 1 && !found && from.width >= 24 && from.height >= 24; k++) {
+      const half = newCanvas(from.width / 2, from.height / 2);
+      halve(from, half);
+      if (from !== source) from.width = from.height = 0;
+      from = half;
+      if (k < first) continue;
+      const plain = newCanvas(half.width, half.height);
+      const ctx = plain.getContext("2d");
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(source, 0, 0, half.width, half.height);
+      found = beats(half, plain);
+      plain.width = plain.height = 0;
+    }
+    if (from !== source) from.width = from.height = 0;
+    return found;
+  };
+  // `source` made `width` × `height` (smaller): halved while it stays as large, then drawn
+  // (as the page on screen is, see pageAt in app.js). Kept only if its screentones would beat
+  // drawn at once (see beats): otherwise drawn at once, a little sharper.
   const smaller = (source, width, height) => {
     width = Math.max(1, Math.round(width));
     height = Math.max(1, Math.round(height));
+    const plain = newCanvas(width, height);
+    const ctx = plain.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(source, 0, 0, width, height);
+    if (width >= source.width && height >= source.height) return plain;
     let from = source;
-    while (from.width / 2 >= width * 0.75 && from.height / 2 >= height * 0.75) {
+    while (from.width >= width * 2 && from.height >= height * 2) {
       const to = newCanvas(from.width / 2, from.height / 2);
       halve(from, to);
       if (from !== source) from.width = from.height = 0;
       from = to;
     }
-    if (from.width === width && from.height === height && from !== source) return from;
-    const canvas = newCanvas(width, height);
-    const ctx = canvas.getContext("2d");
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(from, 0, 0, width, height);
-    if (from !== source) from.width = from.height = 0;
-    return canvas;
+    let canvas = from;
+    if (from.width !== width || from.height !== height || from === source) {
+      canvas = newCanvas(width, height);
+      const c = canvas.getContext("2d");
+      c.imageSmoothingQuality = "high";
+      drawReduced(c, from, 0, 0, width, height, width / from.width);
+      if (from !== source) from.width = from.height = 0;
+    }
+    const keep = beats(canvas, plain) ? canvas : plain;
+    const drop = keep === canvas ? plain : canvas;
+    drop.width = drop.height = 0;
+    return keep;
   };
   const offCardCopy = (picture) => {
     const canvas = newCanvas(picture.width, picture.height);
@@ -11567,7 +11688,7 @@
 
   // A text under Free Transform stays a text. On a surface, the surface follows the transform.
   // Otherwise it grows, stretches and turns as the frame did, and its middle goes where the frame
-  // takes it. A flat text isn't mirrored: flipped, it still reads the right way.
+  // takes it. Flipped, it is mirrored, as in Photoshop: its frame keeps the mirror.
   const transformedText = (layer, matrix, doc) => {
     const [a, b, c, d, e, f] = matrix;
     const map = ([x, y]) => [a * x + c * y + e, b * x + d * y + f];
@@ -11579,22 +11700,22 @@
       const straight = Boolean(auto) && Math.abs(b) < 1e-9 && Math.abs(c) < 1e-9 && a > 0 && d > 0;
       return Object.assign({}, layer, auto && !straight ? { offSurface: true } : null, { raster: null, warp: Object.assign({}, layer.warp, { corners: layer.warp.corners.map(map), bendTop: linear(layer.warp.bendTop), bendBottom: linear(layer.warp.bendBottom), auto: straight ? [auto[0] * a, auto[1] * d] : undefined }) });
     }
-    // Skewed, or a skewed text: the text's own frame goes where the transform takes it
+    // Skewed or mirrored, or a text that was: the text's own frame goes where the transform
+    // takes it
     const own = spinOf(layer);
     const whole = own ? [a * own[0] + c * own[1], b * own[0] + d * own[1], a * own[2] + c * own[3], b * own[2] + d * own[3]] : [a, b, c, d];
-    if (skewedSpin(whole)) return skewedText(layer, whole, map(middleOfText(layer, doc)), doc);
+    const mirrored = (m) => m[0] * m[3] - m[1] * m[2] < 0;
+    if (skewedSpin(whole) || mirrored(whole)) return skewedText(layer, whole, map(middleOfText(layer, doc)), doc);
     // Its own frame, as it now is: stretched along its own sides, turned
     const [wa, wb, wc, wd] = whole;
     const sx = Math.hypot(wa, wb);
     const sy = Math.hypot(wc, wd);
     if (sx < 1e-6 || sy < 1e-6) return layer;
-    // Flipped, the turn is the one that leaves the text the most upright
-    const turns = [Math.atan2(wb, wa), Math.atan2(-wc, wd)];
-    const tilt = (angle) => Math.abs(Math.atan2(Math.sin(angle), Math.cos(angle)));
-    const turn = wa * wd - wb * wc < 0 ? (tilt(turns[1]) < tilt(turns[0]) ? turns[1] : turns[0]) : turns[0];
+    const turn = Math.atan2(wb, wa);
     const to = map(middleOfText(layer, doc));
-    // A skewed text made square again: straight, then turned as far as its frame now is
-    const unskewed = own && skewedSpin(own) ? Object.assign({}, layer, { rotated: false, spin: null }) : layer;
+    // A skewed or mirrored text made square again: straight, then turned as far as its frame
+    // now is
+    const unskewed = own && (skewedSpin(own) || mirrored(own)) ? Object.assign({}, layer, { rotated: false, spin: null }) : layer;
     const already = unskewed === layer ? turnOf(layer) : 0;
     // Only turned or moved, its size isn't touched, not even rounded
     let next = Math.abs(sy - 1) > 1e-6 ? grownText(unskewed, sy).next : Object.assign({}, unskewed, { params: clone(layer.params), raster: null });
@@ -11614,16 +11735,9 @@
   // A text whose own frame goes through `whole` (from its straight letters to the page, its
   // size aside), its middle landing on `to`. As Photoshop keeps a skewed text: its size is the
   // one Photoshop shows, measured along its frame's side (its transform's yx, yy), the rest is
-  // its skew, kept in `spin`. Flipped, it still reads the right way: its letters are turned
-  // back along whichever side leaves them the most upright.
+  // its skew, kept in `spin`. Flipped, it is mirrored, the mirror kept in `spin` too.
   const skewedText = (layer, whole, to, doc) => {
     let spin = whole.slice(0, 4);
-    if (spin[0] * spin[3] - spin[1] * spin[2] < 0) {
-      const alongX = [-spin[0], -spin[1], spin[2], spin[3]];
-      const alongY = [spin[0], spin[1], -spin[2], -spin[3]];
-      const tilt = (m) => Math.abs(Math.atan2(m[1], m[0]));
-      spin = tilt(alongX) <= tilt(alongY) ? alongX : alongY;
-    }
     const factor = Math.hypot(spin[2], spin[3]);
     if (!(factor > 1e-6)) return layer;
     let next = Object.assign({}, layer, { params: clone(layer.params), raster: null });
@@ -17944,7 +18058,8 @@
       emit("render", whole ? undefined : changedRect(doc, shown(was), shown(doc.stylePreview && doc.stylePreview.layers), true));
     },
     // The side handles: the box changes and the text flows again. A base layer in, so
-    // a whole gesture starts from the same text.
+    // a whole gesture starts from the same text. A turned text's frame is its own, before its
+    // turn (see straightOf): it stays turned as it was, around where its anchor was.
     setTextFrame(base, frame, coalesce) {
       const doc = app.doc;
       if (!doc || !doc.state.layers.some((item) => item.id === base.id)) return;
@@ -17956,7 +18071,14 @@
       const verticalAlign = (boxShape(lt) && boxShape(lt).box.verticalAlign) || app.textDefaults.verticalAlign;
       lt.textShape = [{ textType: "box", orientation, box: { width: Math.max(1, frame.width), height: Math.max(1, frame.height), autoHeight: Boolean(frame.autoHeight), verticalAlign } }];
       // A vertical text's anchor is the top right of its box, where its first line is
-      lt.textClickPoint = { horizontal: ((orientation === "vertical" ? frame.left + Math.max(1, frame.width) : frame.left) / doc.width) * 100, vertical: (frame.top / doc.height) * 100 };
+      let x = orientation === "vertical" ? frame.left + Math.max(1, frame.width) : frame.left;
+      let y = frame.top;
+      const spin = spinOf(base);
+      if (spin) {
+        const [ax, ay] = anchorOf(base.params.layerText, doc);
+        [x, y] = [ax + spin[0] * (x - ax) + spin[2] * (y - ay), ay + spin[1] * (x - ax) + spin[3] * (y - ay)];
+      }
+      lt.textClickPoint = { horizontal: (x / doc.width) * 100, vertical: (y / doc.height) * 100 };
       commitState(doc, "Text Box", { layers: replaceLayer(doc, base, { params, raster: null }) }, coalesce);
       firePanelEvent(EVENT_HISTORY);
     },
@@ -18028,7 +18150,7 @@
       // Every line, the ones a box too small doesn't show too: nothing typed gets lost
       const rows = layout.relative.wrapped.map((runs) => ({ runs }));
       if (!boxShape(layer.params.layerText)) {
-        const f = textBoxOf(layer, doc);
+        const f = textBoxOf(spinOf(layer) ? straightOf(layer) : layer, doc);
         const widest = layout.relative.lines.reduce((max, line) => Math.max(max, line.m.advance), 0);
         // A vertical text's lines run down its box, which then grows to the left with them.
         // They stay where they are: the box starts where they do, by how they are aligned.
@@ -20399,6 +20521,8 @@
     offCard,
     touchedSince,
     halve,
+    drawReduced,
+    toned,
     smaller,
     canvasFits,
     visualOf,
@@ -20408,6 +20532,7 @@
     onPage,
     turnOf,
     turnedFrame,
+    straightOf,
     lineModel,
     lineWidth,
     layoutLayer,

@@ -99,8 +99,9 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .menu__item--sub[aria-expanded="true"] { background: rgb(var(--blue-rgb) / 0.3); color: var(--strong); }
 .menu__more { color: var(--muted); font-size: 10px; }
 .menu__item--sub:hover .menu__more, .menu__item--sub[aria-expanded="true"] .menu__more { color: var(--strong); }
-.menu__list--sub { left: 100%; top: -5px; min-width: 210px; }
-.menu__list--sub.is-left { left: auto; right: 100%; }
+/* A menu taller than the window scrolls; its submenus are placed on the window, so it does not cut them */
+.menu > .menu__list, .menu__list--sub { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+.menu__list--sub { position: fixed; min-width: 210px; }
 .mbar__title { position: absolute; left: 50%; transform: translateX(-50%); color: var(--muted); pointer-events: none; white-space: nowrap; }
 .mbar__end { margin-left: auto; display: flex; align-items: center; gap: 22px; padding-right: 2px; }
 .mbar__language { height: 22px; max-width: 130px; background: transparent; border-color: transparent; color: var(--muted); }
