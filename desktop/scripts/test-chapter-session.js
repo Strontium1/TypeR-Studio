@@ -102,12 +102,26 @@ const snapshot = () => page.evaluate(() => ({
   assert.deepEqual(relinked, restored.chapter.map(name => "web-file://" + name));
   assert.equal((await snapshot()).files, 0, "relinking script pages must not cache empty Files");
   await page.evaluate(() => {
-    window.chapterReads = 0;
+    window.chapterReads = [];
     const getFile = FileSystemFileHandle.prototype.getFile;
-    FileSystemFileHandle.prototype.getFile = function (...args) { window.chapterReads++; return getFile.apply(this, args); };
+    FileSystemFileHandle.prototype.getFile = function (...args) {
+      window.chapterReads.push(this.name);
+      return getFile.apply(this, args);
+    };
   });
+  // Autosave can read the dirty page for disk checks and to refresh its saved file.
   await open("03.psd");
-  assert.equal(await page.evaluate(() => window.chapterReads), 1, "only the requested page is read");
+  await page.waitForFunction(() => !window.TypeRPhotoshop.app.docs.some(doc => doc.name === "02.psd"));
+  const reads = await page.evaluate(() => window.chapterReads);
+  assert.deepEqual(reads.filter(name => name !== "02.psd"), ["03.psd"], "only the requested page is loaded");
+  const savedName = "02.psd";
+  const savedLayers = await page.evaluate(async ({ name, bytes }) => {
+    const data = new Uint8Array(bytes);
+    const psd = await window.TypeRPSD.read(data, name, new File([data], name));
+    return psd.layers.map(layer => layer.name);
+  }, { name: savedName, bytes: Array.from(fs.readFileSync(path.join(folder, savedName))) });
+  assert.ok(savedLayers.includes("Unsaved session layer"), "navigation must save the dirty edit to the original PSD");
+  console.log("ok navigation auto-saves and closes the dirty page without loading unrelated pages");
   const before = fs.statSync(path.join(folder, "03.psd"));
   assert.equal(await page.evaluate(async () => {
     window.TypeRPhotoshop.ops.newLayer("Saved after restart");

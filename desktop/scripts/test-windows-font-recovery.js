@@ -114,11 +114,11 @@ const main = async () => {
     assert.equal(before.loaded, false);
     assert.equal(before.missing, true);
 
-    const refreshFromMenu = () => page.evaluate(() => {
-      const fileMenu = TypeRApp.MENUS.find(([label]) => label === "File");
-      const refresh = fileMenu[1].find((item) => item?.label === "Use Installed Fonts\u2026");
-      refresh.row.click();
-    });
+    const refreshFromMenu = async () => {
+      await page.getByRole("menuitem", { name: "Text", exact: true }).click();
+      await page.getByRole("menuitem", { name: /^Fonts/ }).press("ArrowRight");
+      await page.getByRole("menuitem", { name: "Use Installed Fonts\u2026", exact: true }).click();
+    };
     await page.evaluate(() => { fontTest.allowArialBytes = true; });
     await refreshFromMenu();
     await page.waitForFunction(() => TypeRFonts.get("ArialMT")?.ready, null, poll);
@@ -129,7 +129,7 @@ const main = async () => {
       start: performance.timeOrigin,
     }));
     assert.deepEqual(recovered, { missing: false, ready: true, binary: true, start: before.start });
-    console.log("ok a failed Arial face recovers through File > Use Installed Fonts in the same renderer");
+    console.log("ok a failed Arial face recovers through Text > Fonts > Use Installed Fonts in the same renderer");
 
     assert.equal(await page.evaluate(() => Boolean(TypeRFonts.get("Tahoma"))), false);
     fs.copyFileSync(path.join(process.env.SystemRoot, "Fonts", "tahoma.ttf"), path.join(fontsPath, "tahoma.ttf"));
