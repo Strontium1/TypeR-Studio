@@ -1162,6 +1162,9 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .pi-refine__page-head span, .pi-refine__footer > span, .pi-refine__number { color: var(--muted); }
 .pi-refine__script { list-style: none; padding: 0; margin: 0; overflow: auto; max-height: min(28dvh, 226px); background: var(--ui-darker); }
 .pi-refine__row { display: grid; align-items: start; grid-template-columns: 1.5em minmax(0, 1fr) 1em auto; gap: 4px; padding: 4px 6px; border-top: 1px solid var(--line); }
+.pi-refine__format { grid-template-columns: minmax(0, 1fr); }
+.pi-refine__format .pi-refine__number, .pi-refine__format .pi-refine__marker { display: none; }
+.pi-refine__format .pi-refine__text[aria-label]::before { content: "After\a"; white-space: pre; }
 .pi-refine__row.is-selected { background: color-mix(in srgb, var(--blue) 24%, var(--ui-darker)); box-shadow: inset 2px 0 var(--blue); }
 .pi-refine__row .btn { color: var(--blue); }
 .pi-refine__page-label { padding: 5px 9px; color: var(--muted); border-top: 1px solid var(--line); }

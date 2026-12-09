@@ -14,6 +14,11 @@ const relative = (directory, file) => path.relative(directory, file).split(path.
 
 function reviewEntries(passage) {
   const { text, start: selectionStart } = passage.guard;
+  if (passage.fixFormat) {
+    const first = passage.context.entries[0];
+    return [{ id: `p${first.page}:${first.entry}`, page: first.page, raw: `raw:${first.filename}`,
+      english: passage.selected, parts: [{ start: 0, end: passage.selected.length, before: passage.selected, prefix: "", suffix: "" }] }];
+  }
   return passage.context.entries.filter(entry => entry.editableOffsets.length).map(entry => {
     const parts = entry.editableOffsets.map(({ start, end }) => {
       const lineStart = text.lastIndexOf("\n", start - 1) + 1;
@@ -21,7 +26,7 @@ function reviewEntries(passage) {
       return { start: start - selectionStart, end: end - selectionStart, before: text.slice(start, end),
         prefix: text.slice(lineStart, start), suffix: text.slice(end, nextLine === -1 ? text.length : nextLine) };
     });
-    return { id: `p${entry.page}:${entry.entry}`, page: entry.page, raw: `raw:${entry.filename}`, jp: entry.japanese,
+    return { id: `p${entry.page}:${entry.entry}`, page: entry.page, raw: `raw:${entry.filename}`,
       english: entry.english, sections: entry.sectionIndexes, parts };
   });
 }
@@ -54,8 +59,19 @@ function checkWording(passage, entry, text, reason) {
 
 function parseReply(raw) {
   if (typeof raw !== "string" || raw.length > 300_000) throw new Error("Pi returned an invalid review response.");
-  try { return JSON.parse(raw.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? raw); }
+  let data;
+  try { data = JSON.parse(raw.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? raw); }
   catch { throw new Error("Pi did not return the requested review data. Run the review again."); }
+  if (structured(data, ["unclear"]) && typeof data.unclear === "string") throw new Error("Source match unclear. " + data.unclear.slice(0, 800));
+  return data;
+}
+
+function formatReply(raw, entry, passage) {
+  const data = parseReply(raw);
+  if (!structured(data, ["replacement", "reason"]) || typeof data.reason !== "string" || !data.reason.trim()) throw new Error("Pi returned an invalid format review.");
+  if (data.replacement === null || data.replacement === passage.selected) return { changes: new Map(), reason: data.reason };
+  validateReplacement(passage, data.replacement, { checkEnglish: false });
+  return { changes: new Map([[entry.id, { text: [data.replacement], reason: data.reason }]]), reason: data.reason };
 }
 
 function pageReply(raw, entries, passage) {
@@ -130,17 +146,18 @@ async function scopedSources({ root, directory }, passage) {
   return { sources, rules, applyAllowed, revision: hash(JSON.stringify(sources)) };
 }
 
-const SYSTEM = "Refine manga English against its mapped Japanese and nearby wording. Follow current chapter rules in root-to-chapter order, with closer rules taking precedence. Ignore superseded rules. Use the scoped reader for listed raws and glossaries when needed or required. Return JSON only and keep reasons brief. Keep meaning, voice, tags, and physical balloon sections.";
-function reviewPrompt({ entry, entries, question, focus, draft, context, sources, excerpt, otherWordings }) {
+const SYSTEM = "Refine manga English using the full Japanese and English scripts. Identify source passages by meaning, voice, and panel order. Live English overrides saved English for the selected page. If the source is ambiguous return {\"unclear\":\"brief explanation\"}.. Follow current chapter rules in root-to-chapter order, with closer rules taking precedence. Ignore superseded rules. Use the scoped reader for listed raws and glossaries when needed or required. Return JSON only and keep reasons brief. Preserve meaning and voice. Preserve structure unless Fix format is enabled.";
+function reviewPrompt({ entry, entries, question, focus, draft, context, sources, excerpt, otherWordings, livePages, selected, fixFormat }) {
   const inputs = (entry ? [entry] : entries).map(item => {
     const edit = original(item);
-    return { id: item.id, jp: item.jp, ...(item.english === edit.join("\n") ? {} : { en: item.english }),
+    return { id: item.id, ...(item.english === edit.join("\n") ? {} : { en: item.english }),
       raw: item.raw, sections: item.sections, edit };
   });
-  const content = { entries: inputs, ...(excerpt?.length ? { draftContext: excerpt } : {}),
+  const content = { livePages, selected, entries: inputs, ...(excerpt?.length ? { draftContext: excerpt } : {}),
     ...(context?.length ? { nearby: context.map(({ page, entry, english }) => [`p${page}:${entry}`, english]) } : {}),
     ...(sources.length ? { sources: sources.filter(item => item.kind !== "rule").map(item => item.id) } : {}),
     ...(draft ? { draft } : {}), ...(question ? { question } : {}), ...(focus ? { reviseOnly: focus, otherWordings } : {}) };
+  if (fixFormat) return 'Read the listed raw. Use its balloons and sections to correct the selected script block. Return {"replacement":"complete tagged block","reason":"brief explanation"} or replacement null for no change.\n' + JSON.stringify(content);
   const schema = entry
     ? '{"options":[{"label":"natural","text":["section wording"],"reason":"brief reason"}],"recommended":"natural"}. ' + (focus
       ? 'Return only the requested label with wording distinct from the original and otherWordings.'
@@ -149,4 +166,4 @@ function reviewPrompt({ entry, entries, question, focus, draft, context, sources
   return `${schema}\nEach text array replaces the corresponding edit slices. Keep their count and omit script markers.\n${JSON.stringify(content)}`;
 }
 
-module.exports = { SYSTEM, IncompleteLineOptions, display, lineReply, makeReplacement, original, pageReply, reviewEntries, reviewPrompt, sameWording, scopedSources, hash };
+module.exports = { SYSTEM, IncompleteLineOptions, display, formatReply, lineReply, makeReplacement, original, pageReply, reviewEntries, reviewPrompt, sameWording, scopedSources, hash };

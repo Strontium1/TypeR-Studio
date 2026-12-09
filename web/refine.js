@@ -179,6 +179,7 @@
       const item = { ...snapshot, ui, busy: true, result: null };
       active = item;
       item.pi = window.TypeRPiRefine.create({ host, root: ui.body, action, field: modelField,
+        changeFormat: () => { item.result = null; item.check = null; refreshControls(item); },
         changeRoute: (route, speedOnly) => {
           savePiRoute(route);
           refreshControls(item);
@@ -296,7 +297,7 @@
       try {
         await checkSource(item);
         checkEditor(item, snapshot);
-        const result = await desktop.refine(`pi-${mode}`, { ...passageRequest(item, snapshot.text), ...options, route: item.pi.route() });
+        const result = await desktop.refine(`pi-${mode}`, { ...passageRequest(item, snapshot.text), ...options, fixFormat: item.pi.fixFormat(), route: item.pi.route() });
         if (active !== item) return;
         item.result = result;
         item.check = null;

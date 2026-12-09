@@ -25,7 +25,7 @@ async function fixture() {
     const mapped = await mapPassage({ directory, text: en, start, end: start + 5 });
     assert.equal(mapped.selected, "words");
     assert.equal(mapped.context.entries[0].entry, 2, "duplicate lines map by exact range, not text search");
-    assert.equal(mapped.context.entries[0].japanese, "日本語二\n続き");
+    assert.ok(mapped.chapter.japanese.includes("日本語三"));
     assert.deepEqual(mapped.context.entries[0].sectionIndexes, [1]);
     assert.equal(mapped.context.entries[0].editableOffsets[0].start, start);
     assert.ok(mapped.context.contextEntries.some(item => item.entry === 2 && item.english.includes("More words here.")), "Partially selected entries retain their context");
@@ -84,17 +84,24 @@ async function fixture() {
     const fromPaste = await mapPassage({ directory, text: pasted, start: pasted.indexOf("Again"), end: pasted.indexOf("Again") + 5, sourceName: null, baseline: null });
     assert.equal(fromPaste.selected, "Again");
 
-    // Count drift must fail closed instead of pairing the following balloon.
-    await fs.writeFile(path.join(directory, "en.txt"), 'Page 1\n"": One.\n\nPage 2\n(): Fine.\n');
-    await assert.rejects(mapPassage({ directory, text: pasted, start: pasted.indexOf("Again"), end: pasted.indexOf("Again") + 5 }), /structure differs/);
-    const sameShape = 'Page 1\n"": First body.\n"": Second body.\n"": Third body.\n\nPage 2\n(): Final body.\n';
-    const reordered = 'Page 1\n"": Second body.\n"": First body.\n"": Third body.\n\nPage 2\n(): Final body.\n';
-    await fs.writeFile(path.join(directory, "en.txt"), reordered);
-    await assert.rejects(mapPassage({ directory, text: reordered, start: reordered.indexOf("Second body"), end: reordered.indexOf("Second body") + 6, baseline: sameShape }), /reordered/);
-    await fs.writeFile(path.join(directory, "en.txt"), pasted);
-    await fs.writeFile(path.join(directory, "jp.txt"), "001a.png:\n日本語一\n\n002.png:\n日本語三\n");
-    await assert.rejects(mapPassage({ directory, text: pasted, start: pasted.indexOf("Again"), end: pasted.indexOf("Again") + 5 }), /mapping is ambiguous/);
-    await fs.writeFile(path.join(directory, "jp.txt"), "001a.png:\n日本語一\n日本語二\n\n002.png:\n日本語三\n");
+    // Live structural edits and uneven JP/EN entry counts are valid.
+    await fs.writeFile(path.join(directory, "en.txt"), en);
+    await fs.writeFile(path.join(directory, "jp.txt"), `001a.png:
+日本語一
+
+002.png:
+日本語三
+`);
+    const drift = await mapPassage({ directory, text: pasted, baseline: en, start: pasted.indexOf("Again"), end: pasted.indexOf("Again") + 5 });
+    assert.equal(drift.selected, "Again");
+    const block = await mapPassage({ directory, text: pasted, start: pasted.indexOf('"": Same'), end: pasted.indexOf("Again.") + 6, fixFormat: true });
+    assert.equal(validateReplacement(block, 'OT: Combined.'), true);
+    assert.equal(validateReplacement(block, '"": One.\n// Two.'), true);
+    for (const invalid of ["// orphan", "Page 8", "TL: note", '"":', '"": OK.\n//']) {
+      assert.throws(() => validateReplacement(block, invalid));
+    }
+    await assert.rejects(mapPassage({ directory, text: pasted, start: pasted.indexOf("Same"), end: pasted.indexOf("Again.") + 6, fixFormat: true }), /complete tagged entries/);
+    assert.ok(drift.livePages[0].text.includes("Again."));
     await new Promise(resolve => setTimeout(resolve, 5));
     await fs.appendFile(path.join(directory, "jp.txt"), " ");
     assert.throws(() => validateReplacement(fromPaste, "changed wording"), /source changed during review/);

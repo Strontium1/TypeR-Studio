@@ -12,6 +12,7 @@ const supportsFastMode = model => model.provider === "openai" && ["openai-respon
 
 function explainError(message) {
   if (!message) return "";
+  if (/context.{0,20}(?:length|window|limit)|too many tokens/i.test(message)) return "chapter exceeds the model context window";
   const code = message.match(/\b[45]\d\d\b/)?.[0];
   if (code) return `HTTP ${code}`;
   if (/image|base64/i.test(message)) return "image input error";
@@ -151,9 +152,18 @@ async function run(request, controller) {
     try {
       controller.signal.throwIfAborted();
       if (session.getActiveToolNames().join() !== reader.name) throw new Error("Pi could not activate the scoped chapter reader.");
-      const prompt = needsRules ? `First call read_chapter_source with {"source":"rules"} to read current AGENTS.md files.\n${request.prompt}` : request.prompt;
+      const compacted = branch.findLastIndex(entry => entry.type === "compaction");
+      const prior = branch.slice(compacted + 1).findLast(entry => entry.type === "custom" && entry.customType === "typer-chapter");
+      const scripts = request.chapter ? { "jp.txt": request.chapter.japanese, [request.englishName]: request.chapter.english } : {};
+      const revisions = Object.fromEntries(Object.entries(scripts).map(([name, body]) => [name, digest(body)]));
+      const updated = Object.entries(scripts).filter(([name]) => revisions[name] !== prior?.data?.[name]);
+      const chapter = updated.length ? "Current complete chapter scripts (supersede older versions):\n" + JSON.stringify(Object.fromEntries(updated)) + "\n" : "";
+      const prompt = chapter + (needsRules ? `First call read_chapter_source with {"source":"rules"} to read current AGENTS.md files.\n${request.prompt}` : request.prompt);
+      const raws = request.sources.filter(source => source.kind === "raw");
+      if (!model.input.includes("image") && request.fixFormat) throw new Error("The selected model needs image support for Fix format.");
+      const images = model.input.includes("image") ? await Promise.all(raws.map(readAllowed)) : [];
       const started = performance.now();
-      await session.prompt(prompt);
+      await session.prompt(prompt, { images });
       controller.signal.throwIfAborted();
       const last = calls.at(-1);
       if (!last || !["stop", "length"].includes(last.stopReason)) throw new Error(`Pi provider ${provider} could not complete the review${last?.error ? ` (${last.error})` : ""}.`);
@@ -161,6 +171,7 @@ async function run(request, controller) {
       if (!rulesRead) throw new Error(reads.some(item => item.source === "rules" && item.denied)
         ? "Pi could not read the current chapter rules. Check that they are accessible, then run the review again."
         : "Pi did not read the current chapter rules. Run the review again.");
+      if (updated.length) sessionManager.appendCustomEntry("typer-chapter", revisions);
       if (needsRules) sessionManager.appendCustomEntry("typer-rules", { revision: request.rules });
       const text = session.getLastAssistantText();
       if (!text) throw new Error("Pi returned an empty review.");
