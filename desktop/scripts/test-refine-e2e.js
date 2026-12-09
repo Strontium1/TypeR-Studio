@@ -278,9 +278,39 @@ async function piRegression() {
   }
   await assert.rejects(page.evaluate(() => window.TypeRDesktop.refine("models")), /Invalid Refine card/);
   console.log("Pi model selection opens directly and retains the saved Pi route with legacy preferences.");
+  const focusChecks = () => host.getByRole("group", { name: "Review focus" });
+  const concern = label => focusChecks().getByRole("checkbox", { name: label, exact: true });
+  const note = () => host.getByRole("textbox", { name: "Your note", exact: true });
+  const focusNote = 'Keep the reply casual.\nHe says "fine" to a classmate.';
+  async function setFocus() {
+    for (const label of ["Stiff", "Confusing", "Voice feels off", "Too wordy"]) assert.equal(await concern(label).isChecked(), false);
+    assert.equal(await note().inputValue(), "");
+    await concern("Stiff").focus();
+    await concern("Stiff").press("Space");
+    await concern("Confusing").check();
+    await note().fill(focusNote);
+    assert(await concern("Stiff").isChecked());
+  }
+  await setFocus();
+  const narrow = await focusChecks().evaluate(group => {
+    const card = group.closest(".refine-review");
+    const width = card.style.width;
+    try {
+      card.style.width = "310px";
+      return group.scrollWidth <= group.clientWidth + 1 &&
+        [...group.querySelectorAll("label")].every(label => label.getBoundingClientRect().right <= card.getBoundingClientRect().right);
+    } finally { card.style.width = width; }
+  });
+  assert(narrow, "Review focus must fit a narrow panel");
   await routeSelect();
   await timed("single", () => button("Run review").click(), lineCard);
   const first = activePiState();
+  if (simulatedPi) {
+    const prompt = await app.evaluate(() => global.piFixture.requests.at(-1));
+    const focus = JSON.parse(prompt.split("\n").at(-1)).reviewFocus;
+    assert.equal(focus.note, focusNote);
+    assert.equal(focus.concerns.length, 2);
+  }
   assert.equal(first.provider, route.provider);
   assert.equal(await lineCard().getByRole("radio").count(), 3);
   assert(await button("Accept", lineCard()).isDisabled());
@@ -297,6 +327,8 @@ async function piRegression() {
 
   const pageSelection = `${selected}\n(): Fine.`;
   await choose({ text: pageSelection, configure: true });
+  assert.equal(await note().inputValue(), "");
+  assert.equal(await concern("Stiff").isChecked(), false);
   await timed("page", () => button("Run review").click(), pageReview);
   assert.equal(activePiState().id, first.id);
   const proposed = () => pageReview().locator(".pi-refine__marker[data-state=proposed]").count();
@@ -359,6 +391,7 @@ async function piRegression() {
       return gap >= 0 && gap <= 10 && Math.abs((box.top + box.bottom - caption.top - caption.bottom) / 2) <= 2;
     });
     assert.ok(aligned, "Fix format checkbox must sit immediately left of its label on the same baseline");
+    await setFocus();
     await checkbox.check();
     await button("Run review").click();
     await pageReview().waitFor();
@@ -399,6 +432,10 @@ async function piRegression() {
     host = card();
     assert.equal(activePiState().id, first.id);
     await choose({ text: "(): Fine.", line: 3, configure: true });
+    if (chatgptPi) {
+      await setFocus();
+      await host.getByRole("checkbox", { name: "Fix format" }).check();
+    }
     await timed("restarted", () => button("Run review").click(), lineCard);
     assert.equal(activePiState().id, first.id);
     assert.equal(await lineCard().getByRole("radio").count(), 3);
@@ -412,6 +449,14 @@ async function piRegression() {
     if (chatgptPi) {
       const { turns, entries } = turnList(first.file);
       const userTurns = entries.filter(entry => entry.type === "message" && entry.message.role === "user");
+      const submitted = userTurns.map(entry => {
+        const content = entry.message.content;
+        const raw = typeof content === "string" ? content : content.map(part => part.text || "").join("");
+        return JSON.parse(raw.split("\n").at(-1));
+      });
+      assert(submitted.filter(body => body.reviewFocus.note === focusNote && body.reviewFocus.concerns.length === 2).length >= 3,
+        "Luna receives both concerns and the note on ordinary, format and tweak requests");
+      assert(submitted.some(body => body.reviewFocus.note === "" && body.reviewFocus.concerns.length === 0));
       assert(userTurns.every(entry => !Array.isArray(entry.message.content) || entry.message.content.every(part => part.type !== "image")), "Raw images are read only on demand");
       assert(turns.length >= 5 && turns.length <= 9);
       assert(turns.every(turn => turn.calls.length && turn.calls.every(call => call.provider === route.provider && call.model === route.model)));

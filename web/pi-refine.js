@@ -22,13 +22,29 @@
     formatField.title = "Let Pi suggest splits, merges, and tag changes within the selected text.";
     format.onchange = () => { clear(); changeFormat(); };
     settings.append(field("Provider", provider), field("Pi model", model), field("Pi reasoning effort", effort), fast, formatField);
+    const focusGroup = make("fieldset", "pi-refine__focus");
+    focusGroup.append(make("legend", "", "Review focus"));
+    const concerns = [];
+    for (const [id, caption] of [["stiff", "Stiff"], ["confusing", "Confusing"], ["voice", "Voice feels off"], ["wordy", "Too wordy"]]) {
+      const input = make("input");
+      input.type = "checkbox";
+      input.value = id;
+      const label = make("label");
+      label.append(input, caption);
+      focusGroup.append(label);
+      concerns.push(input);
+    }
+    const note = make("textarea");
+    note.rows = 1;
+    focusGroup.append(field("Your note", note));
+    const reviewFocus = () => ({ concerns: concerns.filter(input => input.checked).map(input => input.value), note: note.value });
     const session = make("div", "refine-review__actions pi-refine__session");
     const newChat = action("Start new chat", reset);
     const before = action("Run review", () => run("review"));
     const navigate = action("Go to selection", go);
     session.append(newChat, navigate, before, action("Dismiss", close));
     const reviewed = make("div", "pi-refine__results");
-    root.append(settings, session, reviewed);
+    root.append(settings, focusGroup, session, reviewed);
     let catalog, response, state, row, line, chosen, draft = new Map(), results = new Map(), history = [];
     let fastMode = false;
     let apply, undoEdit, undoApply, accept, send, question, options, lineCard, list, changes;
@@ -73,6 +89,7 @@
       effort.disabled = model.disabled || !currentModel();
       fast.hidden = !canUseFast();
       format.disabled = busy || applied;
+      focusGroup.disabled = busy || applied;
       fast.disabled = effort.disabled;
       fast.setAttribute("aria-pressed", String(fastMode));
       newChat.disabled = busy || !ready || applied;
@@ -246,7 +263,7 @@
       else pageReview(data);
       update(state);
     }
-    return { setCatalog, route, fixFormat: () => format.checked, available, update, clear, show };
+    return { setCatalog, route, reviewFocus, fixFormat: () => format.checked, available, update, clear, show };
   }
   window.TypeRPiRefine = { create };
 })();

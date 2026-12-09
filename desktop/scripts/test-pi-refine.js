@@ -93,20 +93,24 @@ test("a line review retries once in the same chat and leaves prior options intac
   const fx = await fixture(t);
   const { execute, calls, replies } = transport();
   const service = createPiRefine(async () => ({ directory: fx.directory, root: fx.root }), path.join(fx.temp, "profile"), execute);
-  const request = fx.request("Morning!");
+  const request = { ...fx.request("Morning!"), reviewFocus: { concerns: ["confusing"], note: "Keep it warm." } };
   const three = { options: [line("minimal", ["Good morning!"]), line("natural", ["Morning there!"]), line("shorter", ["Mornin'!"])], recommended: "minimal" };
-  replies.push({ options: [], recommended: null }, three);
+  replies.push({ ...three, options: three.options.map(({ label, text }) => ({ label, text })) }, three);
   const result = await service.run("pi-review", request);
   assert.equal(result.line.options.length, 3);
   assert.equal(calls.length, 2);
   assert.match(calls[0].prompt, /exactly three distinct alternatives.*even if the original already works/);
   assert.match(calls[1].prompt, /Retry the last request/);
   assert.equal(path.basename(calls[1].sessionFile), result.sessionId);
-  const tweak = { ...request, entry: result.line.entry, focus: "natural", question: "Make it warmer." };
+  const tweak = { ...request, reviewFocus: { concerns: ["wordy"], note: "Unsubmitted controls." }, entry: result.line.entry, focus: "natural", question: "Make it warmer." };
   const duplicate = { options: [line("natural", ["Good morning!"])], recommended: "natural" };
   replies.push(duplicate, duplicate);
   await assert.rejects(service.run("pi-line", tweak), /distinct wording for the selected option/);
   assert.equal(calls.length, 4);
+  const initialFocus = JSON.parse(calls[0].prompt.split("\n").at(-1)).reviewFocus;
+  assert.equal(initialFocus.note, "Keep it warm.");
+  assert.equal(initialFocus.concerns.length, 1);
+  for (const call of calls.slice(1)) assert.deepEqual(JSON.parse(call.prompt.split("\n").at(-1)).reviewFocus, initialFocus);
   assert.deepEqual(JSON.parse(calls[2].prompt.split("\n").at(-1)).otherWordings, [["Good morning!"], ["Mornin'!"]]);
   const token = result.line.options[1].token;
   assert.equal((await service.run("pi-validate", { ...request, selection: [token] })).candidate, "Morning there!");
@@ -124,7 +128,7 @@ test("page and line calls resume one session, apply exact scoped proposals, and 
   const link = async () => ({ directory: fx.directory, root: fx.root });
   const create = () => createPiRefine(link, path.join(fx.temp, "profile"), execute);
   let service = create();
-  const request = fx.request(`${split}\n(): All right.`);
+  const request = { ...fx.request(`${split}\n(): All right.`), reviewFocus: { concerns: ["voice"], note: "He is uneasy." } };
   replies.push({ changes: [change("p1:1", ["Let's go.", "It's late."]), change("p1:2", ["Okay."])] });
   const page = await service.run("pi-review", request);
   assert.equal(page.multi, true);
@@ -136,6 +140,7 @@ test("page and line calls resume one session, apply exact scoped proposals, and 
     line("shorter", ["Let's go.", "It's getting late."])], recommended: "shorter" });
   const result = await service.run("pi-line", { ...request, entry: "p1:1", selection: page.rows.map(item => item.recommendation.token) });
   assert.equal(result.sessionId, page.sessionId);
+  assert.equal(JSON.parse(calls.at(-1).prompt.split("\n").at(-1)).reviewFocus.note, "He is uneasy.");
   assert.equal(result.line.options.length, 3);
   assert(result.line.options.some(option => option.text === page.rows[0].recommendation.text));
   const altered = text.replace("See you.", "See you later!");
@@ -159,6 +164,7 @@ test("page and line calls resume one session, apply exact scoped proposals, and 
   const restricted = await service.run("pi-review", single);
   assert.equal(restricted.applyAllowed, false);
   assert.equal(restricted.sessionId, page.sessionId);
+  assert.deepEqual(JSON.parse(calls.at(-1).prompt.split("\n").at(-1)).reviewFocus, { concerns: [], note: "" });
   await assert.rejects(service.run("pi-validate", { ...single, selection: [restricted.line.options[0].token] }), /rules changed/);
   await fs.unlink(local);
   replies.push(morning);
@@ -201,6 +207,40 @@ test("Fix format previews and applies a whole selected block with chapter files 
   assert.equal(result.rows[0].original, text.slice(request.start, request.end));
   const candidate = await service.run("pi-validate", { ...request, selection: [result.rows[0].recommendation.token] });
   assert.equal(candidate.candidate, replacement);
+});
+
+test("all 16 Review focus combinations reach one initial request in both modes, with and without a note", async t => {
+  const fx = await fixture(t);
+  const { execute, calls, replies } = transport();
+  const service = createPiRefine(async () => fx, path.join(fx.temp, "profile"), execute);
+  const expected = {
+    "stiff": "Check whether the English phrasing, rhythm, and clause order sound natural for this text type. Read dialogue and thoughts in character, and captions, titles, and signs as written text.",
+    "confusing": "Check whether readers can follow who or what is meant and how the selection connects to nearby lines. Clarify only what the Japanese and scene make clear at this point.",
+    "voice": "Check whether the English conveys the register and tone supported by the Japanese and scene. For speech or thought, consider relationship and mood. For other text, consider its function and audience.",
+    "wordy": "Trim avoidable wording where it improves the read. Keep qualifiers, repetition, pauses, and other beats that carry meaning, emphasis, or comic timing."
+};
+  const ids = Object.keys(expected);
+  const note = 'She says "fine".\nKeep her hesitation.';
+  for (const fixFormat of [false, true]) {
+    const prefix = fixFormat ? "(): " : "";
+    for (let mask = 0; mask < 16; mask++) {
+      const selected = ids.filter((id, index) => mask & (1 << index));
+      for (const includeNote of [false, true]) {
+        const reviewFocus = { concerns: [...selected].reverse().concat(selected, "unknown"), note: includeNote ? note : "   " };
+        // Rerunning on the same card must use the newly submitted settings.
+        const request = { ...fx.request("(): All right."), fixFormat, reviewFocus };
+        replies.push({ options: [line("minimal", [prefix + "Very well."]), line("natural", [prefix + "Okay."]),
+          line("shorter", [prefix + "Sure."])], recommended: "natural" });
+        const before = calls.length;
+        const result = await service.run("pi-review", request);
+        assert.equal(calls.length, before + 1);
+        assert.deepEqual(JSON.parse(calls.at(-1).prompt.split("\n").at(-1)).reviewFocus, {
+          concerns: selected.map(id => expected[id]), note: includeNote ? note : "",
+        });
+        assert.deepEqual(result.line.options.map(option => option.label), ["minimal", "natural", "shorter"]);
+      }
+    }
+  }
 });
 
 test("Page 20 review can read either raw when the Japanese header points to 021.png", async t => {
