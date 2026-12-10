@@ -1,21 +1,28 @@
-const fs = require("node:fs/promises");
-const { renameSync } = require("node:fs");
+const fileSystem = require("node:fs");
+const fs = fileSystem.promises;
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
+const { setTimeout: delay } = require("node:timers/promises");
 const { runPi } = require("./pi-client");
 const { mapPassage, remapPassage, validateReplacement } = require("./refine-passage");
 const { SYSTEM, normalizeReviewFocus, IncompleteLineOptions, display, formatReply, lineReply, makeReplacement, pageReply, reviewEntries, reviewPrompt, repairPrompt, sameWording, scopedSources, hash } = require("./pi-review");
+
+const sessionPublishBackoff = [10, 25, 50, 100, 200];
+const windowsSharingErrors = new Set(["EPERM", "EACCES", "EBUSY"]);
 
 function createPiRefine(chapterChats, userData, execute = runPi) {
   const cards = new Map();
   const pending = new Map();
   const busyChapters = new Set();
+  const sessionPublications = new Map();
   const stale = () => new Error("The chapter, selection, sources, or rules changed. Run Refine again.");
   const chapterKey = ({ directory, root }, profile) => hash(JSON.stringify([profile, directory, root]));
   const chatPath = key => path.join(userData, "pi-refine", key);
   const statePath = key => path.join(chatPath(key), "active.json");
 
   async function activeSession(key) {
+    // Continuous status reads can otherwise keep the Windows rename locked.
+    while (sessionPublications.has(key)) await sessionPublications.get(key);
     const sessions = chatPath(key);
     try {
       const state = JSON.parse(await fs.readFile(statePath(key), "utf8"));
@@ -34,17 +41,34 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
       throw error;
     }
   }
-  async function saveSession(key, data, check) {
-    await fs.mkdir(chatPath(key), { recursive: true });
+  async function saveSession(key, data, signal) {
     const file = statePath(key);
-    await fs.writeFile(file + ".tmp", JSON.stringify({ ...data, file: data.file && path.basename(data.file) }), { mode: 0o600 });
+    const temp = file + ".tmp";
+    const publication = Promise.withResolvers();
+    sessionPublications.set(key, publication.promise);
     try {
-      // Keep the cancellation check and publication in one turn.
-      check?.();
-      renameSync(file + ".tmp", file);
+      signal?.throwIfAborted();
+      await fs.mkdir(chatPath(key), { recursive: true });
+      await fs.writeFile(temp, JSON.stringify({ ...data, file: data.file && path.basename(data.file) }), { mode: 0o600 });
+      for (let attempt = 0; ; attempt++) {
+        // Keep the cancellation check and publication in one turn.
+        signal?.throwIfAborted();
+        try {
+          fileSystem.renameSync(temp, file);
+          return;
+        } catch (error) {
+          const wait = sessionPublishBackoff[attempt];
+          if (!wait || process.platform !== "win32" || !windowsSharingErrors.has(error.code)) throw error;
+          await delay(wait, undefined, { signal });
+        }
+      }
     } catch (error) {
-      await fs.rm(file + ".tmp", { force: true }).catch(() => {});
+      await fs.rm(temp, { force: true }).catch(() => {});
+      signal?.throwIfAborted();
       throw error;
+    } finally {
+      sessionPublications.delete(key);
+      publication.resolve();
     }
   }
   const location = passage => ({ script: passage.context.sourceName, pages: [...new Set(passage.context.entries.map(entry => entry.page))] });
@@ -182,7 +206,7 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
     const currentScope = await scopedSources(card.link, current);
     if (currentScope.revision !== scope.revision) throw stale();
     await checkLink(card, request);
-    await saveSession(card.key, { provider: route.provider, file: sessionFile, id: result.sessionId, resetId: session.resetId }, () => signal.throwIfAborted());
+    await saveSession(card.key, { provider: route.provider, file: sessionFile, id: result.sessionId, resetId: session.resetId }, signal);
     if (initialReview && !entry) card.initial = parsed;
     Object.assign(card, { reviewFocus, passage, entries, route: initialReview ? route : card.route, sessionFile, multi, formatReason, revision: scope.revision, applyAllowed: scope.applyAllowed });
     const response = { multi, fixFormat: passage.fixFormat, formatReason: card.formatReason, applyAllowed: scope.applyAllowed, location: location(passage), route: result.route,

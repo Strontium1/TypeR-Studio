@@ -108,23 +108,31 @@ class IncompleteLineOptions extends Error {
 function lineReply(raw, entry, passage, focused, excludedWordings = [], freshSet = false) {
   const data = parseReply(raw);
   const recommended = optionLabel(data?.recommended);
-  if (!structured(data, ["options", "recommended"]) || !Array.isArray(data.options) ||
-      (recommended !== null && !labels.includes(recommended))) throw new Error("Pi returned invalid line alternatives.");
-  if (data.options.length !== (focused ? 1 : labels.length)) throw new IncompleteLineOptions(focused, freshSet);
+  const incomplete = () => new IncompleteLineOptions(focused, freshSet);
+  const optionFields = ["label", "text", "reason"];
+  if (focused && structured(data, optionFields)) throw incomplete();
+  if (!structured(data, ["options", "recommended"])) throw new Error("Pi returned invalid line alternatives.");
+  if (focused && structured(data.options, optionFields)) throw incomplete();
+  if (!Array.isArray(data.options)) throw new Error("Pi returned invalid line alternatives.");
+  if (data.options.length !== (focused ? 1 : labels.length)) throw incomplete();
   const options = new Map();
+  const sectionCount = passage.fixFormat ? 1 : entry.parts.length;
   const comparableWording = passage.fixFormat && freshSet ? printableFormatWording : text => text;
   const wordings = [original(entry), ...excludedWordings].map(comparableWording);
   for (const item of data.options) {
-    if (structured(item, ["label", "text"])) throw new IncompleteLineOptions(focused, freshSet);
+    if (structured(item, ["label", "text"])) throw incomplete();
+    if (!structured(item, optionFields)) throw new Error("Pi returned an invalid option label.");
     const label = optionLabel(item?.label);
-    if (!structured(item, ["label", "text", "reason"]) || !labels.includes(label) ||
-        (focused && focused !== label)) throw new Error("Pi returned an invalid option label.");
+    if (focused && focused !== label) throw incomplete();
+    if (!labels.includes(label)) throw new Error("Pi returned an invalid option label.");
+    if (Array.isArray(item.text) && item.text.length !== sectionCount) throw incomplete();
     checkWording(passage, entry, item.text, item.reason);
     const wording = comparableWording(item.text);
-    if (options.has(label) || wordings.some(other => sameWording(other, wording))) throw new IncompleteLineOptions(focused, freshSet);
+    if (options.has(label) || wordings.some(other => sameWording(other, wording))) throw incomplete();
     wordings.push(wording);
     options.set(label, { ...item, label });
   }
+  if (recommended !== null && !labels.includes(recommended)) throw new Error("Pi returned invalid line alternatives.");
   if (recommended && !options.has(recommended)) throw new Error("Pi recommended an option that was missing from its reply.");
   return { options: new Map(labels.filter(label => options.has(label)).map(label => [label, options.get(label)])),
     recommended: recommended ?? options.keys().next().value };

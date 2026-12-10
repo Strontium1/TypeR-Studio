@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const fileSystem = require("node:fs");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
@@ -99,7 +100,7 @@ test("line replies require four valid distinct alternatives and accept each focu
   assert.equal(titleCase.options.get("minimal").label, "minimal");
   assert.equal(titleCase.recommended, "minimal");
   assert.throws(() => parse([line("natural", ['"": Okay.'])], "natural", "natural"), /invalid wording/);
-  assert.throws(() => parse([line("shorter", ["Fine."])], "shorter", "natural"), /invalid option label/);
+  assert.throws(() => parse([line("shorter", ["Fine."])], "shorter", "natural"), /distinct wording for the selected option/);
   assert.throws(() => parse([line("natural", ["Sure."])], "natural", "natural", [["Sure."]]), /distinct wording for the selected option/);
 });
 
@@ -141,6 +142,46 @@ test("a line review retries once in the same chat and leaves prior options intac
     assert.deepEqual(refined.line.options.filter(option => option.label !== focus), current.filter(option => option.label !== focus));
     current = refined.line.options;
   }
+});
+
+test("bounded repair restores two sections and the focused option schema", async t => {
+  const fx = await fixture(t);
+  const { execute, calls, replies } = transport();
+  const service = createPiRefine(async () => fx, path.join(fx.temp, "profile"), execute);
+  const request = fx.request(split);
+  replies.push({ changes: [] });
+  const page = await service.run("pi-review", request);
+  const entryRequest = { ...request, entry: page.rows[0].id };
+  const options = [line("minimal", ["Let's go.", "It's late."]), line("natural", ["We should leave.", "It's getting late."]),
+    line("shorter", ["Come on.", "It's late."]), line("looser", ["We'd better get moving.", "Look at the time."])];
+  const collapsed = line("looser", ["We'd better get moving. Look at the time."]);
+  replies.push({ options: [...options.slice(0, 3), collapsed], recommended: "looser" }, { options, recommended: "looser" });
+  const result = await service.run("pi-line", entryRequest);
+  assert.equal(calls.length, 3);
+  assert.match(calls[2].prompt, /^The previous response failed validation/);
+  assert.deepEqual(promptData(calls[2]), promptData(calls[1]));
+  assert.equal(result.line.options[3].text, '"": We\'d better get moving.\n// Look at the time.');
+  const tweak = { ...entryRequest, focus: "looser", question: "Add some urgency." };
+  const malformed = [
+    { options: [line("other-label", ["Hurry up.", "It's late."])], recommended: "other-label" },
+    line("looser", ["Hurry up.", "It's late."]),
+    { options: line("looser", ["Hurry up.", "It's late."]), recommended: "looser" },
+  ];
+  let good;
+  for (const [index, reply] of malformed.entries()) {
+    replies.push(reply, { options: [line("looser", ["Hurry up!", `We're running late${"!".repeat(index + 1)}`])], recommended: "looser" });
+    const revised = await service.run("pi-line", tweak);
+    assert.equal(calls.length, 3 + (index + 1) * 2);
+    assert.match(calls.at(-1).prompt, /^The previous response failed validation/);
+    assert.deepEqual(promptData(calls.at(-1)), promptData(calls.at(-2)));
+    assert.deepEqual(revised.line.options.slice(0, 3), result.line.options.slice(0, 3));
+    good = revised.line.options[3];
+  }
+  replies.push(...Array(2).fill({ options: [collapsed], recommended: "looser" }));
+  await assert.rejects(service.run("pi-line", tweak), /distinct wording for the selected option/);
+  assert.equal(calls.length, 11);
+  assert.equal((await service.run("pi-validate", { ...request, selection: [good.token] })).candidate,
+    "Hurry up!\n// We're running late!!!");
 });
 
 test("fresh wording retries the same scoped request and retains the last good set on failure", async t => {
@@ -350,6 +391,61 @@ test("chapter reset stays observable to old setups and reviews after a new sessi
   assert.equal((await resumed.run("pi-status", { ...setup, profile: "other-profile" })).resetId, null);
   await fs.unlink(path.join(calls.at(-1).sessionDir, switched.sessionId));
   assert.deepEqual(await resumed.run("pi-status", setup), { provider: "fixture-two", id: null, resetId: after.resetId });
+});
+
+test("Windows session publication retries sharing errors and cleans up after abort or exhaustion", { skip: process.platform !== "win32" }, async t => {
+  const fx = await fixture(t);
+  const { execute, calls, replies } = transport();
+  const service = createPiRefine(async () => fx, path.join(fx.temp, "profile"), execute);
+  const request = fx.request("Morning!");
+  replies.push(morning);
+  const first = await service.run("pi-review", request);
+  const state = path.join(calls[0].sessionDir, "active.json");
+  const rename = fileSystem.renameSync;
+  const oldIds = [];
+  let attempts = 0, failures = ["EPERM", "EACCES", "EBUSY"], firstFailure, readers;
+  t.mock.method(fileSystem, "renameSync", (temp, target) => {
+    if (target !== state) return rename(temp, target);
+    attempts++;
+    const code = failures.shift();
+    if (!code) return rename(temp, target);
+    oldIds.push(JSON.parse(fileSystem.readFileSync(target, "utf8")).id);
+    readers ??= Promise.allSettled(Array.from({ length: 32 }, () => service.run("pi-status", request)));
+    firstFailure?.resolve();
+    throw Object.assign(new Error(`Fixture sharing error ${code}`), { code });
+  });
+
+  replies.push(morning);
+  const replacement = await service.run("pi-review", { ...request, route: { ...route, provider: "fixture-two" } });
+  assert.equal(attempts, 4);
+  assert.deepEqual(oldIds, Array(3).fill(first.sessionId));
+  for (const read of await readers) {
+    assert.equal(read.status, "fulfilled");
+    assert.ok([first.sessionId, replacement.sessionId].includes(read.value.id));
+  }
+  assert.equal((await service.run("pi-status", request)).id, replacement.sessionId);
+  await assert.rejects(fs.stat(state + ".tmp"), { code: "ENOENT" });
+
+  attempts = 0;
+  failures = ["EPERM"];
+  firstFailure = Promise.withResolvers();
+  replies.push(morning);
+  const canceledRequest = { ...request, generation: "queued-publish" };
+  const canceled = assert.rejects(service.run("pi-review", canceledRequest), /Pi review cancelled/);
+  await firstFailure.promise;
+  await service.run("pi-abort", canceledRequest);
+  await canceled;
+  assert.equal(attempts, 1);
+  assert.equal((await service.run("pi-status", request)).id, replacement.sessionId);
+  await assert.rejects(fs.stat(state + ".tmp"), { code: "ENOENT" });
+
+  attempts = 0;
+  failures = Array(7).fill("EPERM");
+  await assert.rejects(service.run("pi-new", request), { code: "EPERM" });
+  assert.equal(attempts, 6);
+  assert.equal((await service.run("pi-status", request)).id, replacement.sessionId);
+  assert.equal((await service.run("pi-validate", { ...request, selection: [replacement.line.options[0].token] })).candidate, "Good morning!");
+  await assert.rejects(fs.stat(state + ".tmp"), { code: "ENOENT" });
 });
 
 test("page and line calls resume one session, apply exact scoped proposals, and record one batch", async t => {
