@@ -43,8 +43,9 @@
     const before = action("Run review", () => run("review"));
     const navigate = action("Go to selection", go);
     const cancelRequest = action("Cancel request", cancel);
-    cancelRequest.hidden = true;
-    session.append(newChat, navigate, before, cancelRequest, action("Dismiss", close));
+    const chatAction = make("span", "pi-refine__chat-action");
+    chatAction.append(newChat, cancelRequest);
+    session.append(chatAction, navigate, before, action("Dismiss", close));
     const reviewed = make("div", "pi-refine__results");
     root.append(settings, focusGroup, session, reviewed);
     let catalog, response, state, row, line, chosen, draft = new Map(), results = new Map(), history = [];
@@ -97,7 +98,7 @@
       newChat.disabled = busy || !ready || applied;
       before.disabled = busy || !ready || !origin || !available() || applied;
       before.textContent = response ? "Review again" : "Run review";
-      cancelRequest.hidden = !next.cancellable;
+      chatAction.classList.toggle("is-cancellable", Boolean(next.cancellable));
       if (refresh) refresh.disabled = busy || !origin || !located || applied;
       navigate.disabled = busy || !response || applied;
       for (const { arrow } of rowControls.values()) arrow.disabled = busy || !origin || applied;

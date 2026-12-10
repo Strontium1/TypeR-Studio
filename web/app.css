@@ -1168,6 +1168,11 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .pi-refine__fast.btn { align-self: end; justify-self: start; width: 32px; height: 28px; padding: 0; font: 16px "Segoe UI Symbol", sans-serif; }
 .pi-refine__fast[aria-pressed="true"] { color: var(--warn); box-shadow: inset 0 0 0 1px currentColor; }
 .pi-refine__session { margin-bottom: 8px; }
+/* Keep Run review under the pointer when a request starts and Cancel becomes available. */
+.pi-refine__chat-action { display: inline-grid; }
+.pi-refine__chat-action > button { grid-area: 1 / 1; }
+.pi-refine__chat-action:not(.is-cancellable) > :last-child,
+.pi-refine__chat-action.is-cancellable > :first-child { visibility: hidden; }
 .pi-refine__page, .pi-refine__line { border: 1px solid var(--ui-4); border-radius: 6px; overflow: hidden; }
 .pi-refine__page-head, .pi-refine__footer, .pi-refine__line-head { display: flex; align-items: center; gap: 8px; padding: 8px; }
 .pi-refine__page-head strong, .pi-refine__footer > span, .pi-refine__line-head strong { margin-right: auto; }
