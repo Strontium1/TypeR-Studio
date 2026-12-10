@@ -98,17 +98,18 @@ function pageReply(raw, entries, passage) {
 }
 
 class IncompleteLineOptions extends Error {
-  constructor(focused, freshSet) {
+  constructor(focused, freshSet, diagnostic = "") {
     super(focused ? "Pi did not return distinct wording for the selected option. Try the tweak again."
       : freshSet ? "Pi could not produce a distinct new set. The previous wording choices are still available."
         : "Pi did not return four distinct wording choices. Try the review again.");
+    this.diagnostic = diagnostic;
   }
 }
 
 function lineReply(raw, entry, passage, focused, excludedWordings = [], freshSet = false) {
   const data = parseReply(raw);
   const recommended = optionLabel(data?.recommended);
-  const incomplete = () => new IncompleteLineOptions(focused, freshSet);
+  const incomplete = diagnostic => new IncompleteLineOptions(focused, freshSet, diagnostic);
   const optionFields = ["label", "text", "reason"];
   if (focused && structured(data, optionFields)) throw incomplete();
   if (!structured(data, ["options", "recommended"])) throw new Error("Pi returned invalid line alternatives.");
@@ -125,7 +126,9 @@ function lineReply(raw, entry, passage, focused, excludedWordings = [], freshSet
     const label = optionLabel(item?.label);
     if (focused && focused !== label) throw incomplete();
     if (!labels.includes(label)) throw new Error("Pi returned an invalid option label.");
-    if (Array.isArray(item.text) && item.text.length !== sectionCount) throw incomplete();
+    if (Array.isArray(item.text) && item.text.length !== sectionCount) {
+      throw incomplete(`The ${label} option returned ${item.text.length} strings in text. It requires exactly ${sectionCount}. Return the full requested response with that option corrected.`);
+    }
     checkWording(passage, entry, item.text, item.reason);
     const wording = comparableWording(item.text);
     if (options.has(label) || wordings.some(other => sameWording(other, wording))) throw incomplete();
@@ -208,7 +211,10 @@ const optionGuidance = {
   looser: "For looser, rebuild the line around the speaker’s intent or the written text’s purpose. Try a different construction, clause order, or idiom. Preserve explicit meaning, implication, ambiguity, register, and timing. Keep the surrounding setup and payoff intact.",
 };
 const formatBlock = "A complete tagged block starts with a tagged entry. Use one nonempty tagged entry or // continuation per line, with LF between lines. Prefix each continuation with '// '. Exclude blank lines, page headers, notes, and a trailing newline. Keep the existing layout when it fits. Make structural changes only within the complete selected entries and only when supported by the source layout.";
-const repairPrompt = prompt => "The previous response failed validation. Answer the request below again in full. Check the option count, labels, text arrays, reasons, recommendation, and wording exclusions. Preserve source fidelity.\n" + prompt;
+const repairPrompt = (prompt, diagnostic) => [
+  "The previous response failed validation. Answer the request below again in full. Check the option count, labels, text arrays, reasons, recommendation, and wording exclusions. Preserve source fidelity.",
+  diagnostic, prompt,
+].filter(Boolean).join("\n");
 
 function reviewPrompt({ entry, entries, question, focus, draft, context, sources, excerpt, otherWordings, priorOptions, livePages, selected, fixFormat, reviewFocus }) {
   const inputs = (entry ? [entry] : entries).map(item => {
@@ -237,6 +243,7 @@ function reviewPrompt({ entry, entries, question, focus, draft, context, sources
     "Apply the review focus and any tweak request within the meaning and voice supported by the Japanese. If the source is clear but too few faithful, distinct options are possible, return only those that qualify and recommend the best. If none qualify, return {\"options\":[],\"recommended\":null}.",
     fixFormat ? "Each option's text array contains one string holding the complete tagged block. " + formatBlock : slices,
   ];
+  if (!fixFormat) guidance.push(`For every returned label, including looser, text must contain exactly ${entry.parts.length} strings, one per selected edit slice in its existing order. Keep separate balloon sections separate, even when one sentence spans them.`);
   if (priorOptions) guidance.push("Work from the Japanese again. Try different verbs, idioms, or clause structures where supported. Preserve indispensable names, terms, and intentional repetition. Treat priorOptions as wording already shown. Give every fresh option new wording that repeats none of those options, even under another label. Changes to tags or section breaks alone do not make wording fresh. Use draftContext to check continuity only.");
   return [...guidance, input].join("\n");
 }

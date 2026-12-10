@@ -158,6 +158,8 @@ test("bounded repair restores two sections and the focused option schema", async
   replies.push({ options: [...options.slice(0, 3), collapsed], recommended: "looser" }, { options, recommended: "looser" });
   const result = await service.run("pi-line", entryRequest);
   assert.equal(calls.length, 3);
+  assert.match(calls[1].prompt, /including looser, text must contain exactly 2 strings/);
+  assert.match(calls[2].prompt, /The looser option returned 1 strings in text\. It requires exactly 2\./);
   assert.match(calls[2].prompt, /^The previous response failed validation/);
   assert.deepEqual(promptData(calls[2]), promptData(calls[1]));
   assert.equal(result.line.options[3].text, '"": We\'d better get moving.\n// Look at the time.');

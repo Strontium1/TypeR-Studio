@@ -175,11 +175,12 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
       draft: focus ? previous.options.get(focus).text : !freshSet && (selectedDraft?.text || (entry && card.initial.get(entry.id)?.text)) });
     const excluded = priorOptions ? priorOptions.map(option => option.text) : otherWordings;
     let result, parsed, formatReason = card.formatReason;
+    let requestPrompt = prompt;
     const usage = { calls: [], reads: [], requestBytes: 0, latencyMs: 0 };
     for (let attempt = 0; attempt < 2; attempt++) {
       signal.throwIfAborted();
       result = await execute({ action: "review", route, directory: card.link.directory, sessionDir: chatPath(card.key), sessionFile,
-        fixFormat: passage.fixFormat, system: SYSTEM, rules: scope.rules, sources, prompt: attempt ? repairPrompt(prompt) : prompt }, { signal, onProgress: progress });
+        fixFormat: passage.fixFormat, system: SYSTEM, rules: scope.rules, sources, prompt: requestPrompt }, { signal, onProgress: progress });
       signal.throwIfAborted();
       if (typeof result.file !== "string" || path.dirname(result.file) !== chatPath(card.key) || path.extname(result.file) !== ".jsonl") throw new Error("Pi did not initialize TypeR's chapter history.");
       if (sessionFile && result.file !== sessionFile) throw stale();
@@ -199,6 +200,7 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
         break;
       } catch (error) {
         if (!(error instanceof IncompleteLineOptions) || attempt) throw error;
+        requestPrompt = repairPrompt(prompt, error.diagnostic);
         progress("Retrying wording options…");
       }
     }
