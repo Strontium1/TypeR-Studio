@@ -26,7 +26,7 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
         if (await fs.realpath(file) !== path.join(await fs.realpath(sessions), state.file)) throw stale();
         return { ...state, file };
       } catch (error) {
-        if (error.code === "ENOENT") return { provider: state.provider };
+        if (error.code === "ENOENT") return { provider: state.provider, resetId: state.resetId };
         throw error;
       }
     } catch (error) {
@@ -182,7 +182,7 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
     const currentScope = await scopedSources(card.link, current);
     if (currentScope.revision !== scope.revision) throw stale();
     await checkLink(card, request);
-    await saveSession(card.key, { provider: route.provider, file: sessionFile, id: result.sessionId }, () => signal.throwIfAborted());
+    await saveSession(card.key, { provider: route.provider, file: sessionFile, id: result.sessionId, resetId: session.resetId }, () => signal.throwIfAborted());
     if (initialReview && !entry) card.initial = parsed;
     Object.assign(card, { reviewFocus, passage, entries, route: initialReview ? route : card.route, sessionFile, multi, formatReason, revision: scope.revision, applyAllowed: scope.applyAllowed });
     const response = { multi, fixFormat: passage.fixFormat, formatReason: card.formatReason, applyAllowed: scope.applyAllowed, location: location(passage), route: result.route,
@@ -198,11 +198,11 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
       const link = await checkLink(null, request);
       const key = chapterKey(link, request.profile);
       if (action === "pi-status") {
-        const { provider, file, id } = await activeSession(key);
-        return { provider, id: file ? id : null };
+        const { provider, file, id, resetId = null } = await activeSession(key);
+        return { provider, id: file ? id : null, resetId };
       }
       await lock(key, async () => {
-        await saveSession(key, {});
+        await saveSession(key, { resetId: randomUUID() });
         for (const [id, card] of cards) if (card.key === key) cards.delete(id);
       });
       return true;

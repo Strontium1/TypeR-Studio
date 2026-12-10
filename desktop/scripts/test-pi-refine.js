@@ -303,6 +303,55 @@ test("failed replacements preserve the prior mode, active session and validation
   await assert.rejects(service.run("pi-locate", request), /changed/);
 });
 
+test("chapter reset stays observable to old setups and reviews after a new session starts", async t => {
+  const fx = await fixture(t);
+  const { execute, calls, replies } = transport();
+  const create = () => createPiRefine(async () => fx, path.join(fx.temp, "profile"), execute);
+  const service = create();
+  const oldReview = fx.request("Morning!", "old-review");
+  const setup = { profile: oldReview.profile, source: "other-source", tab: "other-tab" };
+  const emptySetupStatus = await service.run("pi-status", setup);
+  assert.equal(emptySetupStatus.resetId, null);
+  assert.equal(emptySetupStatus.id, null);
+  await service.run("pi-new", setup);
+  const resetSetupStatus = await service.run("pi-status", setup);
+  assert.equal(resetSetupStatus.id, null);
+  assert.ok(resetSetupStatus.resetId);
+
+  replies.push(morning);
+  const old = await service.run("pi-review", oldReview);
+  const cachedReviewStatus = await service.run("pi-status", oldReview);
+  const cachedSetupStatus = await service.run("pi-status", setup);
+  assert.equal(cachedReviewStatus.resetId, resetSetupStatus.resetId);
+  assert.equal(cachedSetupStatus.resetId, cachedReviewStatus.resetId);
+
+  await service.run("pi-new", setup);
+  const replacement = { ...fx.request("Morning!", "new-review"), ...setup };
+  replies.push(morning);
+  const fresh = await service.run("pi-review", replacement);
+  const after = await service.run("pi-status", setup);
+  assert.equal(after.id, fresh.sessionId);
+  assert.notEqual(after.id, old.sessionId);
+  assert.ok(after.resetId);
+  assert.notEqual(after.resetId, cachedSetupStatus.resetId);
+  assert.notEqual((await service.run("pi-status", oldReview)).resetId, cachedReviewStatus.resetId);
+  await assert.rejects(service.run("pi-locate", oldReview), /changed/);
+  await assert.rejects(service.run("pi-validate", { ...oldReview, selection: [old.line.options[0].token] }), /changed/);
+  assert.deepEqual(await service.run("pi-locate", replacement), { start: replacement.start, end: replacement.end });
+  assert.equal(calls.length, 2);
+
+  replies.push({ options: [line("looser", ["Hello, bright and early!"])], recommended: "looser" });
+  await service.run("pi-line", { ...replacement, entry: fresh.line.entry, focus: "looser", question: "Make it brighter." });
+  assert.deepEqual(await service.run("pi-status", setup), after);
+  replies.push(morning);
+  const switched = await service.run("pi-review", { ...replacement, route: { ...route, provider: "fixture-two" } });
+  const resumed = create();
+  assert.deepEqual(await resumed.run("pi-status", setup), { provider: "fixture-two", id: switched.sessionId, resetId: after.resetId });
+  assert.equal((await resumed.run("pi-status", { ...setup, profile: "other-profile" })).resetId, null);
+  await fs.unlink(path.join(calls.at(-1).sessionDir, switched.sessionId));
+  assert.deepEqual(await resumed.run("pi-status", setup), { provider: "fixture-two", id: null, resetId: after.resetId });
+});
+
 test("page and line calls resume one session, apply exact scoped proposals, and record one batch", async t => {
   const fx = await fixture(t);
   await fs.writeFile(path.join(fx.root, "AGENTS.md"), "Review wording against the Japanese. ROOT ONE");
