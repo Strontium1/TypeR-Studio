@@ -11870,6 +11870,20 @@
 
   const BLEND_NAMES = [["normal", "Normal"], ["multiply", "Multiply"], ["screen", "Screen"], ["overlay", "Overlay"], ["darken", "Darken"], ["lighten", "Lighten"], ["color dodge", "Colour Dodge"], ["color burn", "Colour Burn"], ["linear dodge", "Linear Dodge"], ["hard light", "Hard Light"], ["soft light", "Soft Light"], ["difference", "Difference"], ["exclusion", "Exclusion"], ["hue", "Hue"], ["saturation", "Saturation"], ["color", "Colour", "Color"], ["luminosity", "Luminosity"]];
 
+  let refineFooter, refinePanel;
+  const updateRefineFooter = () => {
+    if (refineFooter) refineFooter.disabled = !refinePanel?.canReopen();
+  };
+  const connectRefineFooter = (panel) => {
+    refinePanel = panel;
+    updateRefineFooter();
+    return () => {
+      if (refinePanel !== panel) return;
+      refinePanel = null;
+      updateRefineFooter();
+    };
+  };
+
   const buildLayerTools = () => {
     const host = $("layers-tools");
     host.textContent = "";
@@ -11952,6 +11966,18 @@
     findUi = { row, words, button: find };
     const foot = $("layers-foot");
     foot.textContent = "";
+    if (window.TypeRDesktop?.refine) {
+      refineFooter = iconButton("reshape", T("Reopen review"), false, () => refinePanel?.reopen());
+      refineFooter.id = "reopen-review";
+      refineFooter.removeAttribute("aria-pressed");
+      refineFooter.style.marginInlineEnd = "auto";
+      // Keep Space and Enter on this button instead of the workspace shortcuts.
+      for (const type of ["keydown", "keyup"]) refineFooter.addEventListener(type, (event) => {
+        if (event.key === " " || event.key === "Enter") event.stopPropagation();
+      });
+      foot.append(refineFooter);
+      updateRefineFooter();
+    }
     // Photoshop's Add Layer Mask button: from the selection if there is one, Alt hides instead.
     // On a layer that has a mask already, it adds a vector mask.
     const maskButton = iconButton("mask", T("Add layer mask (Alt: hide)"), false, () => {});
@@ -25775,6 +25801,8 @@
 
   window.TypeRApp = {
     whereIs,
+    connectRefineFooter,
+    updateRefineFooter,
     // For the setup assistant (onboarding.js), and the tutorial (guide.js)
     setup: {
       lang,

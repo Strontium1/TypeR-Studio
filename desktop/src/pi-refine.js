@@ -1,19 +1,28 @@
-const fs = require("node:fs/promises");
+const fileSystem = require("node:fs");
+const fs = fileSystem.promises;
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
+const { setTimeout: delay } = require("node:timers/promises");
 const { runPi } = require("./pi-client");
 const { mapPassage, remapPassage, validateReplacement } = require("./refine-passage");
-const { SYSTEM, normalizeReviewFocus, IncompleteLineOptions, display, formatReply, lineReply, makeReplacement, pageReply, reviewEntries, reviewPrompt, sameWording, scopedSources, hash } = require("./pi-review");
+const { SYSTEM, normalizeReviewFocus, IncompleteLineOptions, display, formatReply, lineReply, makeReplacement, pageReply, reviewEntries, reviewPrompt, repairPrompt, sameWording, scopedSources, hash } = require("./pi-review");
+
+const sessionPublishBackoff = [10, 25, 50, 100, 200];
+const windowsSharingErrors = new Set(["EPERM", "EACCES", "EBUSY"]);
 
 function createPiRefine(chapterChats, userData, execute = runPi) {
   const cards = new Map();
+  const pending = new Map();
   const busyChapters = new Set();
+  const sessionPublications = new Map();
   const stale = () => new Error("The chapter, selection, sources, or rules changed. Run Refine again.");
   const chapterKey = ({ directory, root }, profile) => hash(JSON.stringify([profile, directory, root]));
   const chatPath = key => path.join(userData, "pi-refine", key);
   const statePath = key => path.join(chatPath(key), "active.json");
 
   async function activeSession(key) {
+    // Continuous status reads can otherwise keep the Windows rename locked.
+    while (sessionPublications.has(key)) await sessionPublications.get(key);
     const sessions = chatPath(key);
     try {
       const state = JSON.parse(await fs.readFile(statePath(key), "utf8"));
@@ -24,7 +33,7 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
         if (await fs.realpath(file) !== path.join(await fs.realpath(sessions), state.file)) throw stale();
         return { ...state, file };
       } catch (error) {
-        if (error.code === "ENOENT") return { provider: state.provider };
+        if (error.code === "ENOENT") return { provider: state.provider, resetId: state.resetId };
         throw error;
       }
     } catch (error) {
@@ -32,11 +41,35 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
       throw error;
     }
   }
-  async function saveSession(key, data) {
-    await fs.mkdir(chatPath(key), { recursive: true });
+  async function saveSession(key, data, signal) {
     const file = statePath(key);
-    await fs.writeFile(file + ".tmp", JSON.stringify({ ...data, file: data.file && path.basename(data.file) }), { mode: 0o600 });
-    await fs.rename(file + ".tmp", file);
+    const temp = file + ".tmp";
+    const publication = Promise.withResolvers();
+    sessionPublications.set(key, publication.promise);
+    try {
+      signal?.throwIfAborted();
+      await fs.mkdir(chatPath(key), { recursive: true });
+      await fs.writeFile(temp, JSON.stringify({ ...data, file: data.file && path.basename(data.file) }), { mode: 0o600 });
+      for (let attempt = 0; ; attempt++) {
+        // Keep the cancellation check and publication in one turn.
+        signal?.throwIfAborted();
+        try {
+          fileSystem.renameSync(temp, file);
+          return;
+        } catch (error) {
+          const wait = sessionPublishBackoff[attempt];
+          if (!wait || process.platform !== "win32" || !windowsSharingErrors.has(error.code)) throw error;
+          await delay(wait, undefined, { signal });
+        }
+      }
+    } catch (error) {
+      await fs.rm(temp, { force: true }).catch(() => {});
+      signal?.throwIfAborted();
+      throw error;
+    } finally {
+      sessionPublications.delete(key);
+      publication.resolve();
+    }
   }
   const location = passage => ({ script: passage.context.sourceName, pages: [...new Set(passage.context.entries.map(entry => entry.page))] });
   const owner = request => JSON.stringify([request.profile, request.tab, request.source]);
@@ -49,9 +82,8 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
     if (!link || (card && (card.key !== chapterKey(link, request.profile) || card.link.directory !== link.directory || card.link.root !== link.root))) throw stale();
     return link;
   }
-  function ensureCurrent(card, controller) {
-    controller?.signal.throwIfAborted();
-    if (cards.get(card.id) !== card) throw stale();
+  function ensureCurrent(card) {
+    if (cards.get(card.id) !== card || pending.has(card.id) || card.recording || card.applied) throw stale();
   }
   async function lock(key, task) {
     if (busyChapters.has(key)) throw new Error("Another Pi request is running in this chapter.");
@@ -59,8 +91,8 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
     try { return await task(); }
     finally { busyChapters.delete(key); }
   }
-  function remap(card, request) {
-    return remapPassage(card.passage, { directory: card.link.directory, sourceName: card.input.sourceName,
+  function remap(card, request, passage = card.passage) {
+    return remapPassage(passage, { directory: card.link.directory, sourceName: passage.context.sourceName,
       text: request.currentText ?? request.text });
   }
   function choices(card, selection) {
@@ -79,12 +111,12 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
     card.proposals.set(token, { entry, text: option.text });
     return { token, text: display(entry, option.text), reason: option.reason, label: option.label };
   }
-  function lines(card, entry, reply, focus) {
+  function lines(card, entry, reply, focus, freshSet) {
     const previous = card.lines.get(entry.id);
     const initial = card.initial.get(entry.id);
     const options = focus ? new Map([...previous.options, ...reply.options]) : reply.options;
     let recommended = focus ? (previous.recommended === focus ? reply.recommended : previous.recommended) : reply.recommended;
-    if (initial && !previous) {
+    if (initial && !previous && !freshSet) {
       const included = [...options.entries()].find(([, option]) => sameWording(option.text, initial.text));
       if (included) {
         recommended = included[0];
@@ -97,49 +129,63 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
       }
     }
     if (!options.has(recommended)) recommended = options.keys().next().value ?? null;
-    card.lines.set(entry.id, { options, recommended });
-    return { entry: entry.id, original: display(entry), recommended, options: [...options.values()].map(option => proposal(card, entry, option)) };
+    const displayed = focus ? new Map(previous.displayed) : new Map();
+    for (const [label, option] of options) {
+      if (!focus || label === focus) displayed.set(label, proposal(card, entry, option));
+    }
+    card.lines.set(entry.id, { options, recommended, displayed });
+    return { entry: entry.id, original: display(entry), recommended, options: [...displayed.values()] };
   }
 
-  async function review(card, request, progress, controller) {
-    const { action, route, question, focus, entry: target } = request;
-    if (!safeRoute(route) || (question != null && (typeof question !== "string" || question.length > 3000))) throw new Error("Choose an available Pi model and reasoning effort.");
-    if (action !== "pi-review" && !sameRoute(card.route, route)) throw new Error("Run the initial review again after changing the Pi model or effort.");
-    const passage = card.passage ? await remap(card, request) : await mapPassage({ ...card.input, directory: card.link.directory });
+  async function review(card, previousCard, request, progress, signal) {
+    const { action, question, focus, entry: target } = request;
+    const freshSet = request.freshSet === true;
+    const initialReview = action === "pi-review";
+    if (!safeRoute(request.route) || (question != null && (typeof question !== "string" || question.length > 3000))) throw new Error("Choose an available Pi model and reasoning effort.");
+    if (!initialReview && !sameRoute(card.route, request.route)) throw new Error("Run the initial review again after changing the Pi model or effort.");
+    if (!previousCard && request.currentText != null && request.currentText !== request.text) throw stale();
+    const route = freshSet ? card.route : request.route;
+    const oldPassage = previousCard && await remap(previousCard, request);
+    const passage = oldPassage && oldPassage.fixFormat === card.input.fixFormat ? oldPassage : await mapPassage({
+      ...card.input, ...oldPassage?.context.range, text: request.currentText ?? card.input.text, directory: card.link.directory,
+    });
     const entries = reviewEntries(passage);
     const scope = await scopedSources(card.link, passage);
     const multi = passage.context.entries.reduce((count, item) => count + item.editableOffsets.length, 0) > 1;
-    const entry = action === "pi-review" ? (multi ? null : entries[0]) : entries.find(item => item.id === target);
-    if (action !== "pi-review" && (!entry || !card.ready)) throw stale();
-    if (card.ready && (multi || focus) && action !== "pi-review" && scope.revision !== card.revision) throw stale();
+    const entry = initialReview ? (multi ? null : entries[0]) : entries.find(item => item.id === target);
+    if (!initialReview && (!entry || scope.revision !== card.revision || scope.applyAllowed !== card.applyAllowed)) throw stale();
     const previous = entry && card.lines.get(entry.id);
     if (focus && (!previous?.options.has(focus) || !question)) throw stale();
-    ensureCurrent(card, controller);
+    if (freshSet && (initialReview || !previous || focus || question)) throw stale();
+    signal.throwIfAborted();
     const session = await activeSession(card.key);
     let sessionFile = session.provider === route.provider ? session.file : null;
-    if (action !== "pi-review" && sessionFile !== card.sessionFile) throw stale();
-    if (session.provider !== route.provider) await saveSession(card.key, { provider: route.provider });
-    const staged = action === "pi-review" ? [] : choices(card, request.selection || []);
-    const nearbyDraft = entry && staged.filter(choice => choice.entry.page === entry.page && choice.entry.id !== entry.id)
+    if (!initialReview && sessionFile !== card.sessionFile) throw stale();
+    await fs.mkdir(chatPath(card.key), { recursive: true });
+    const staged = initialReview ? [] : choices(card, request.selection || []);
+    const nearbyDraft = entry && staged.filter(choice => choice.entry.page === entry.page && (freshSet || choice.entry.id !== entry.id))
       .map(choice => [choice.entry.id, display(choice.entry, choice.text)]);
     const selectedDraft = entry && staged.find(choice => choice.entry.id === entry.id);
     const sources = scope.sources;
     const otherWordings = focus ? [...previous.options.values()].filter(option => option.label !== focus).map(option => option.text) : [];
-    const reviewFocus = action === "pi-review" ? normalizeReviewFocus(request.reviewFocus) : card.reviewFocus;
-    let prompt = reviewPrompt({ reviewFocus, entry, entries, question, focus, context: action === "pi-review" ? passage.context.contextEntries : null,
-      sources, livePages: passage.livePages, selected: passage.selected, fixFormat: passage.fixFormat, excerpt: nearbyDraft, otherWordings,
-      draft: focus ? previous.options.get(focus).text : selectedDraft?.text || (entry && card.initial.get(entry.id)?.text) });
-    let result, parsed;
+    const priorOptions = freshSet ? [...previous.options.values()].map(({ label, text }) => ({ label, text })) : undefined;
+    const reviewFocus = initialReview ? normalizeReviewFocus(request.reviewFocus) : card.reviewFocus;
+    const prompt = reviewPrompt({ reviewFocus, entry, entries, question, focus, context: initialReview || freshSet ? passage.context.contextEntries : null,
+      sources, livePages: passage.livePages, selected: passage.selected, fixFormat: passage.fixFormat, excerpt: nearbyDraft, otherWordings, priorOptions,
+      draft: focus ? previous.options.get(focus).text : !freshSet && (selectedDraft?.text || (entry && card.initial.get(entry.id)?.text)) });
+    const excluded = priorOptions ? priorOptions.map(option => option.text) : otherWordings;
+    let result, parsed, formatReason = card.formatReason;
     const usage = { calls: [], reads: [], requestBytes: 0, latencyMs: 0 };
     for (let attempt = 0; attempt < 2; attempt++) {
+      signal.throwIfAborted();
       result = await execute({ action: "review", route, directory: card.link.directory, sessionDir: chatPath(card.key), sessionFile,
-        fixFormat: passage.fixFormat, system: SYSTEM, rules: scope.rules, sources, prompt }, { signal: controller.signal, onProgress: progress });
-      ensureCurrent(card, controller);
+        fixFormat: passage.fixFormat, system: SYSTEM, rules: scope.rules, sources, prompt: attempt ? repairPrompt(prompt) : prompt }, { signal, onProgress: progress });
+      signal.throwIfAborted();
       if (typeof result.file !== "string" || path.dirname(result.file) !== chatPath(card.key) || path.extname(result.file) !== ".jsonl") throw new Error("Pi did not initialize TypeR's chapter history.");
+      if (sessionFile && result.file !== sessionFile) throw stale();
       sessionFile = result.file;
-      await saveSession(card.key, { provider: route.provider, file: sessionFile, id: result.sessionId });
       await checkLink(card, request);
-      ensureCurrent(card, controller);
+      signal.throwIfAborted();
       usage.calls.push(...(result.calls ?? []));
       usage.reads.push(...(result.reads ?? []));
       usage.requestBytes += result.requestBytes ?? 0;
@@ -148,30 +194,24 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
         if (passage.fixFormat && !entry) {
           const format = formatReply(result.text, entries[0], passage);
           parsed = format.changes;
-          card.formatReason = format.reason;
-        } else parsed = entry ? lineReply(result.text, entry, passage, focus, otherWordings) : pageReply(result.text, entries, passage);
+          formatReason = format.reason;
+        } else parsed = entry ? lineReply(result.text, entry, passage, focus, excluded, freshSet) : pageReply(result.text, entries, passage);
         break;
       } catch (error) {
         if (!(error instanceof IncompleteLineOptions) || attempt) throw error;
         progress("Retrying wording options…");
-        prompt = focus
-          ? `Retry the last request. Return JSON with only the ${focus} option, distinct from the original and the other two choices.`
-          : "Retry the last request. Return JSON with exactly three distinct alternatives, one each for minimal, natural, and shorter. None can repeat the original or another option.";
-        prompt += " Include label, text, and a brief reason for each option. Keep the original response schema.\n" + JSON.stringify({ reviewFocus });
       }
     }
-    if (action === "pi-review") {
-      card.initial = entry ? new Map() : parsed;
-      card.proposals.clear();
-      card.lines.clear();
-    } else if (scope.revision !== card.revision) {
-      card.proposals.clear();
-      card.lines.clear();
-    }
-    Object.assign(card, { reviewFocus, passage, entries, route, sessionFile, multi, ready: true, revision: scope.revision, applyAllowed: scope.applyAllowed });
+    const current = await remap(card, request, passage);
+    const currentScope = await scopedSources(card.link, current);
+    if (currentScope.revision !== scope.revision) throw stale();
+    await checkLink(card, request);
+    await saveSession(card.key, { provider: route.provider, file: sessionFile, id: result.sessionId, resetId: session.resetId }, signal);
+    if (initialReview && !entry) card.initial = parsed;
+    Object.assign(card, { reviewFocus, passage, entries, route: initialReview ? route : card.route, sessionFile, multi, formatReason, revision: scope.revision, applyAllowed: scope.applyAllowed });
     const response = { multi, fixFormat: passage.fixFormat, formatReason: card.formatReason, applyAllowed: scope.applyAllowed, location: location(passage), route: result.route,
       sessionId: result.sessionId, usage };
-    if (entry) return { ...response, line: lines(card, entry, parsed, focus) };
+    if (entry) return { ...response, line: lines(card, entry, parsed, focus, freshSet) };
     return { ...response, rows: entries.map(item => ({ id: item.id, page: item.page, original: display(item),
       recommendation: card.initial.has(item.id) ? proposal(card, item, card.initial.get(item.id)) : null })) };
   }
@@ -182,25 +222,29 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
       const link = await checkLink(null, request);
       const key = chapterKey(link, request.profile);
       if (action === "pi-status") {
-        const { provider, file, id } = await activeSession(key);
-        return { provider, id: file ? id : null };
+        const { provider, file, id, resetId = null } = await activeSession(key);
+        return { provider, id: file ? id : null, resetId };
       }
-      await lock(key, () => saveSession(key, {}));
+      await lock(key, async () => {
+        await saveSession(key, { resetId: randomUUID() });
+        for (const [id, card] of cards) if (card.key === key) cards.delete(id);
+      });
       return true;
     }
     const id = request.reviewId;
     if (typeof id !== "string" || !/^[a-z0-9-]{1,80}$/i.test(id)) throw new Error("Invalid Refine card.");
-    let card = cards.get(id);
-    if (card && (card.owner !== owner(request) || card.input.text !== request.text || card.input.start !== request.start || card.input.end !== request.end)) throw stale();
-    if (action === "pi-cancel") {
-      if (!card?.recording) {
-        card?.controller?.abort();
-        cards.delete(id);
+    const card = cards.get(id), job = pending.get(id);
+    const bound = card || job;
+    if (bound && (bound.owner !== owner(request) || bound.input.text !== request.text || bound.input.start !== request.start || bound.input.end !== request.end)) throw stale();
+    if (action === "pi-cancel" || action === "pi-abort") {
+      if (job && (action === "pi-cancel" || request.generation === undefined || request.generation === job.generation)) {
+        job.controller.abort(new Error("Pi review cancelled."));
       }
+      if (action === "pi-cancel") cards.delete(id);
       return true;
     }
     if (action === "pi-applied") {
-      if (!card?.validated || request.applyId !== card.validated.id) throw stale();
+      if (job || !card?.validated || request.applyId !== card.validated.id) throw stale();
       if (!card.recording) {
         const record = card.validated;
         card.recording = lock(card.key, () => execute({ action: "record", directory: card.link.directory,
@@ -217,45 +261,49 @@ function createPiRefine(chapterChats, userData, execute = runPi) {
       card.applied = null;
       return true;
     }
-    const link = await checkLink(card, request);
     if (action === "pi-review" || action === "pi-line") {
-      if (card && action === "pi-review" && card.input.fixFormat !== (request.fixFormat === true)) {
-        if (card.controller || card.applied || card.recording) throw stale();
-        cards.delete(id);
-        card = null;
-      }
-      if (card?.controller || card?.recording || card?.applied) throw stale();
-      if (!card) {
-        if (action !== "pi-review") throw stale();
-        const input = { fixFormat: request.fixFormat === true, text: request.text, start: request.start, end: request.end, sourceName: request.sourceName, baseline: request.baseline };
-        card = { id, input, link, key: chapterKey(link, request.profile), owner: owner(request),
-          proposals: new Map(), lines: new Map(), initial: new Map() };
-        cards.set(id, card);
-      }
+      if (job || card?.recording || card?.applied || (!card && action === "pi-line")) throw stale();
+      const input = { fixFormat: request.fixFormat === true, text: request.text, start: request.start, end: request.end, sourceName: request.sourceName, baseline: request.baseline };
       const controller = new AbortController();
-      card.validated = null;
-      card.controller = controller;
-      try { return await lock(card.key, () => review(card, { ...request, action }, message => tell?.({ reviewId: id, message }), controller)); }
-      finally { card.controller = null; }
+      const { signal } = controller, requestOwner = owner(request);
+      const requestJob = { controller, input, owner: requestOwner, generation: request.generation };
+      pending.set(id, requestJob);
+      const progress = message => {
+        if (!signal.aborted && pending.get(id) === requestJob) tell?.({ reviewId: id, generation: request.generation, message });
+      };
+      try {
+        const link = await checkLink(card, request);
+        signal.throwIfAborted();
+        if (cards.get(id) !== card) throw stale();
+        const next = action === "pi-line" ? card : { id, input, link, key: chapterKey(link, request.profile), owner: requestOwner,
+          proposals: new Map(), lines: new Map(), initial: new Map() };
+        return await lock(next.key, async () => {
+          const response = await review(next, card, { ...request, action }, progress, signal);
+          cards.set(id, next);
+          return response;
+        });
+      } finally { pending.delete(id); }
     }
-    if (!card?.ready || card.controller || card.recording) throw stale();
+    if (!card || job || card.recording) throw stale();
     if (!["pi-locate", "pi-validate"].includes(action) || card.applied) throw stale();
+    const link = await checkLink(card, request);
     const current = await remap(card, request);
-    if (action === "pi-locate") return current.context.range;
     const scope = await scopedSources(link, current);
-    if (scope.revision !== card.revision || !scope.applyAllowed || (await activeSession(card.key)).file !== card.sessionFile) throw stale();
+    if (scope.revision !== card.revision || scope.applyAllowed !== card.applyAllowed || (await activeSession(card.key)).file !== card.sessionFile) throw stale();
+    await checkLink(card, request);
+    ensureCurrent(card);
+    if (action === "pi-locate") return current.context.range;
+    if (!scope.applyAllowed) throw stale();
     const selected = choices(card, request.selection);
     if (!selected.length) throw new Error("Choose a wording change first.");
     const candidate = makeReplacement(card.passage, selected);
     validateReplacement(current, candidate);
-    await checkLink(card, request);
-    ensureCurrent(card);
     card.validated = { id: randomUUID(), model: card.route, script: current.context.sourceName, time: new Date().toISOString(),
       changes: selected.map(({ entry, text }) => ({ entry: entry.id, before: display(entry), after: display(entry, text) })) };
     return { ...current.context.range, candidate, applyId: card.validated.id };
   }
 
-  return { run, close() { for (const card of cards.values()) card.controller?.abort(); cards.clear(); } };
+  return { run, close() { for (const job of pending.values()) job.controller.abort(); cards.clear(); } };
 }
 
 module.exports = { createPiRefine };

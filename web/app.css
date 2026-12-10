@@ -1197,7 +1197,7 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .pi-refine__focus legend { padding: 0; }
 .pi-refine__focus label { display: flex; align-items: center; gap: 6px; }
 .pi-refine__focus label:has(textarea) { grid-column: 1 / -1; }
-.pi-refine__focus textarea { min-width: 0; flex: 1; resize: vertical; font: inherit; }
+.pi-refine__focus textarea { min-width: 0; flex: 1; margin: 0; resize: vertical; font: inherit; }
 .pi-refine__settings { margin-top: 8px; }
 .pi-refine__settings label:has(input[type="checkbox"]) {
   grid-column: 1 / -1;
@@ -1209,6 +1209,11 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .pi-refine__fast.btn { align-self: end; justify-self: start; width: 32px; height: 28px; padding: 0; font: 16px "Segoe UI Symbol", sans-serif; }
 .pi-refine__fast[aria-pressed="true"] { color: var(--warn); box-shadow: inset 0 0 0 1px currentColor; }
 .pi-refine__session { margin-bottom: 8px; }
+/* Keep Run review under the pointer when a request starts and Cancel becomes available. */
+.pi-refine__chat-action { display: inline-grid; }
+.pi-refine__chat-action > button { grid-area: 1 / 1; }
+.pi-refine__chat-action:not(.is-cancellable) > :last-child,
+.pi-refine__chat-action.is-cancellable > :first-child { visibility: hidden; }
 .pi-refine__page, .pi-refine__line { border: 1px solid var(--ui-4); border-radius: 6px; overflow: hidden; }
 .pi-refine__page-head, .pi-refine__footer, .pi-refine__line-head { display: flex; align-items: center; gap: 8px; padding: 8px; }
 .pi-refine__page-head strong, .pi-refine__footer > span, .pi-refine__line-head strong { margin-right: auto; }
@@ -1225,14 +1230,16 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .pi-refine__marker { text-align: center; }
 .pi-refine__marker[data-state="proposed"] { color: #f6ab62; }
 .pi-refine__marker[data-state="accepted"] { color: #80dc9e; }
-.pi-refine__footer, .pi-refine__line-head { border-top: 1px solid var(--line); }
+.pi-refine__footer, .pi-refine__line-head { flex-wrap: wrap; border-top: 1px solid var(--line); }
+.pi-refine__refresh.btn { display: inline-grid; place-items: center; width: 26px; padding-inline: 0; }
 .pi-refine__line { margin-top: 8px; padding: 0 8px 8px; }
-.pi-refine__line-head { padding-inline: 0; border-top: 0; }
+.pi-refine__line-head { gap: 5px; padding-inline: 0; border-top: 0; }
+.pi-refine__line-head .btn:not(.pi-refine__refresh) { padding-inline: 7px; }
 .pi-refine__reason { margin: 2px 0 8px; color: var(--muted); }
 .pi-refine__original { border-radius: 4px; padding: 6px; background: var(--ui-darker); }
 .pi-refine__original > span { display: block; color: var(--muted); margin-bottom: 3px; }
 .pi-refine__options { margin: 7px 0; display: grid; gap: 4px; }
-.pi-refine__option { border: 1px solid var(--ui-4); border-radius: 4px; padding: 5px; display: grid; grid-template-columns: 20px 1fr; gap: 2px 4px; cursor: pointer; }
+.pi-refine__option { border: 1px solid var(--ui-4); border-radius: 4px; padding: 5px; display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 2px 4px; cursor: pointer; }
 .pi-refine__option .pi-refine__text { grid-column: 2; }
 .pi-refine__recommended { padding-left: 7px; color: var(--muted); }
 .pi-refine__tweak .btn { margin-top: 6px; }

@@ -5,7 +5,7 @@ const { readInstructions } = require("./refine-instructions");
 const { validateReplacement } = require("./refine-passage");
 
 const hash = value => createHash("sha256").update(value).digest("hex");
-const labels = ["minimal", "natural", "shorter"];
+const labels = ["minimal", "natural", "shorter", "looser"];
 const optionLabel = value => typeof value === "string" ? value.trim().toLowerCase().replace(/^minimal edit$/, "minimal") : value;
 const structured = (value, keys) => value && typeof value === "object" && !Array.isArray(value) &&
   Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
@@ -49,6 +49,7 @@ function makeReplacement(passage, replacements) {
 }
 
 const verbatimMarker = /^(?:\s*)(?:\/\/\s|(?:\(\)|\[\]|""|“”|CM|OT|NR|FT|ST\/FT|\{\}|<>|SFX|TL|TS|QC):)/;
+const printableFormatWording = ([block]) => [block.split("\n").map(row => row.replace(verbatimMarker, "")).join(" ").replace(/\s+/g, " ")];
 function checkWording(passage, entry, text, reason) {
   if (passage.fixFormat) {
     if (!Array.isArray(text) || text.length !== 1 || typeof reason !== "string" || !reason.trim() || reason.length > 800) {
@@ -97,32 +98,44 @@ function pageReply(raw, entries, passage) {
 }
 
 class IncompleteLineOptions extends Error {
-  constructor(focused) {
+  constructor(focused, freshSet) {
     super(focused ? "Pi did not return distinct wording for the selected option. Try the tweak again."
-      : "Pi did not return three distinct wording choices. Try the review again.");
+      : freshSet ? "Pi could not produce a distinct new set. The previous wording choices are still available."
+        : "Pi did not return four distinct wording choices. Try the review again.");
   }
 }
 
-function lineReply(raw, entry, passage, focused, otherWordings = []) {
+function lineReply(raw, entry, passage, focused, excludedWordings = [], freshSet = false) {
   const data = parseReply(raw);
   const recommended = optionLabel(data?.recommended);
-  if (!structured(data, ["options", "recommended"]) || !Array.isArray(data.options) ||
-      (recommended !== null && !labels.includes(recommended))) throw new Error("Pi returned invalid line alternatives.");
-  if (data.options.length !== (focused ? 1 : labels.length)) throw new IncompleteLineOptions(focused);
+  const incomplete = () => new IncompleteLineOptions(focused, freshSet);
+  const optionFields = ["label", "text", "reason"];
+  if (focused && structured(data, optionFields)) throw incomplete();
+  if (!structured(data, ["options", "recommended"])) throw new Error("Pi returned invalid line alternatives.");
+  if (focused && structured(data.options, optionFields)) throw incomplete();
+  if (!Array.isArray(data.options)) throw new Error("Pi returned invalid line alternatives.");
+  if (data.options.length !== (focused ? 1 : labels.length)) throw incomplete();
   const options = new Map();
-  const wordings = [original(entry), ...otherWordings];
+  const sectionCount = passage.fixFormat ? 1 : entry.parts.length;
+  const comparableWording = passage.fixFormat && freshSet ? printableFormatWording : text => text;
+  const wordings = [original(entry), ...excludedWordings].map(comparableWording);
   for (const item of data.options) {
-    if (structured(item, ["label", "text"])) throw new IncompleteLineOptions(focused);
+    if (structured(item, ["label", "text"])) throw incomplete();
+    if (!structured(item, optionFields)) throw new Error("Pi returned an invalid option label.");
     const label = optionLabel(item?.label);
-    if (!structured(item, ["label", "text", "reason"]) || !labels.includes(label) ||
-        (focused && focused !== label)) throw new Error("Pi returned an invalid option label.");
+    if (focused && focused !== label) throw incomplete();
+    if (!labels.includes(label)) throw new Error("Pi returned an invalid option label.");
+    if (Array.isArray(item.text) && item.text.length !== sectionCount) throw incomplete();
     checkWording(passage, entry, item.text, item.reason);
-    if (options.has(label) || wordings.some(other => sameWording(other, item.text))) throw new IncompleteLineOptions(focused);
-    wordings.push(item.text);
+    const wording = comparableWording(item.text);
+    if (options.has(label) || wordings.some(other => sameWording(other, wording))) throw incomplete();
+    wordings.push(wording);
     options.set(label, { ...item, label });
   }
+  if (recommended !== null && !labels.includes(recommended)) throw new Error("Pi returned invalid line alternatives.");
   if (recommended && !options.has(recommended)) throw new Error("Pi recommended an option that was missing from its reply.");
-  return { options, recommended: recommended ?? options.keys().next().value };
+  return { options: new Map(labels.filter(label => options.has(label)).map(label => [label, options.get(label)])),
+    recommended: recommended ?? options.keys().next().value };
 }
 
 async function chapterSources(directory, activeName) {
@@ -188,7 +201,16 @@ function normalizeReviewFocus(value) {
 }
 
 const SYSTEM = "Refine manga English using the full Japanese and English scripts. Identify source passages by meaning, voice, and panel order. Live English overrides saved English for the selected page. If you still cannot identify the matching source passage or resolve a detail necessary for a faithful revision, return {\"unclear\":\"brief explanation\"}. Follow current chapter rules in root-to-chapter order, with closer rules taking precedence. Ignore superseded rules. Use read_chapter_source to list, read or search the current chapter scripts and to inspect any chapter raw you choose. Current file contents supersede earlier chat context. Read sources again when sourceRevision changes. Page headers and filenames can disagree. Locate dialogue by meaning, speaker, and nearby lines. Decide for yourself whether images help in either mode, and explore other pages when needed before reporting an unclear match. Use only this request's reviewFocus for the current selection, including when it is empty. Treat concerns as checks that may warrant a change. Consider them together with the note for every proposal. Preserve deliberate ambiguity, repetition, hesitation and politeness. Before revising a fragment, read the full English block and its corresponding Japanese. Replace only the selected English and read each replacement in place. Return JSON only and keep reasons brief. Preserve meaning and voice. With Fix format off, preserve tags, entry boundaries, and // sections. With Fix format on, propose splits, merges, or tag corrections only within complete selected entries when supported by the source and its layout. Keep the existing structure when it fits.";
-function reviewPrompt({ entry, entries, question, focus, draft, context, sources, excerpt, otherWordings, livePages, selected, fixFormat, reviewFocus }) {
+const optionGuidance = {
+  minimal: "For minimal, make the smallest useful change.",
+  natural: "For natural, make the English idiomatic, retaining its basic construction where it reads naturally.",
+  shorter: "For shorter, prefer a compact equivalent that keeps meaningful beats.",
+  looser: "For looser, rebuild the line around the speaker’s intent or the written text’s purpose. Try a different construction, clause order, or idiom. Preserve explicit meaning, implication, ambiguity, register, and timing. Keep the surrounding setup and payoff intact.",
+};
+const formatBlock = "A complete tagged block starts with a tagged entry. Use one nonempty tagged entry or // continuation per line, with LF between lines. Prefix each continuation with '// '. Exclude blank lines, page headers, notes, and a trailing newline. Keep the existing layout when it fits. Make structural changes only within the complete selected entries and only when supported by the source layout.";
+const repairPrompt = prompt => "The previous response failed validation. Answer the request below again in full. Check the option count, labels, text arrays, reasons, recommendation, and wording exclusions. Preserve source fidelity.\n" + prompt;
+
+function reviewPrompt({ entry, entries, question, focus, draft, context, sources, excerpt, otherWordings, priorOptions, livePages, selected, fixFormat, reviewFocus }) {
   const inputs = (entry ? [entry] : entries).map(item => {
     const edit = original(item);
     return { id: item.id, ...(item.english === edit.join("\n") ? {} : { en: item.english }),
@@ -198,17 +220,25 @@ function reviewPrompt({ entry, entries, question, focus, draft, context, sources
     ...(context?.length ? { nearby: context.map(({ page, entry, english }) => [`p${page}:${entry}`, english]) } : {}),
     ...(sources.length ? { sources: sources.filter(item => item.kind !== "rule").map(item => item.id),
       sourceRevision: hash(JSON.stringify(sources)) } : {}),
-    ...(draft ? { draft } : {}), ...(question ? { question } : {}), ...(focus ? { reviseOnly: focus, otherWordings } : {}) };
-  if (fixFormat && !entry) return 'Review the wording and physical layout of the selected script block. Return {"replacement":"complete tagged block","reason":"brief explanation"} or replacement null for no change.\n' + JSON.stringify(content);
-  const schema = entry
-    ? '{"options":[{"label":"natural","text":["section wording"],"reason":"brief reason"}],"recommended":"natural"}. ' + (focus
-      ? 'Return only the requested label with wording distinct from the original and otherWordings.'
-      : 'Always return exactly three distinct alternatives, one each for minimal, natural, and shorter, even if the original already works. Every option must differ from the original. For minimal, make the smallest useful change. For natural, use idiomatic phrasing. For shorter, prefer a compact equivalent that keeps meaningful beats. Every option must include a brief reason. If the original is preferable, still give three optional rewrites. Recommend the best alternative and say in its reason why you would keep the original.') + ' Set recommended to a returned label or null.'
-    : '{"changes":[{"id":"entry id","text":["section wording"],"reason":"brief reason"}]}. Review the whole selection together. Return only entries that merit a change.';
-  const instructions = fixFormat
-    ? "Each option's text array contains one string: the complete selected block including its script tags and section markers. Preserve the draft layout when it works. Splits, merges and tag corrections are allowed."
-    : "Each text array replaces the corresponding edit slices. Keep their count and omit script markers.";
-  return `${schema}\n${instructions}\n${JSON.stringify(content)}`;
+    ...(draft ? { draft } : {}), ...(question ? { question } : {}), ...(focus ? { reviseOnly: focus, otherWordings } : {}),
+    ...(priorOptions ? { freshSet: true, priorOptions } : {}) };
+  const input = JSON.stringify(content);
+  const slices = "Each text array replaces the corresponding edit slices. Keep their count and omit script markers.";
+  if (!entry) {
+    if (fixFormat) return ['Review the wording and physical layout of the selected script block. Return {"replacement":"complete tagged block","reason":"brief explanation"} for a change, or {"replacement":null,"reason":"brief explanation"} to keep it.', formatBlock, input].join("\n");
+    return ['{"changes":[{"id":"entry id","text":["section wording"],"reason":"brief reason"}]}. Review the whole selection together. Return only entries that merit a change.', slices, input].join("\n");
+  }
+  const guidance = [
+    "Return a JSON object with exactly two fields, options (an array) and recommended (a label). Each option contains exactly label, text (an array), and a nonempty brief reason.",
+    focus
+      ? "Apply question to draft. Return exactly one option whose label equals reviseOnly, and recommend that label. Its wording must differ from the original and all three entries in otherWordings."
+      : "Return exactly four distinct alternatives, one each for minimal, natural, shorter, and looser. Each must differ from the original and the other options. Recommend the best returned label. If the original is preferable, explain why in the recommended option’s reason.",
+    ...(focus ? [optionGuidance[focus]] : labels.map(label => optionGuidance[label])),
+    "Apply the review focus and any tweak request within the meaning and voice supported by the Japanese. If the source is clear but too few faithful, distinct options are possible, return only those that qualify and recommend the best. If none qualify, return {\"options\":[],\"recommended\":null}.",
+    fixFormat ? "Each option's text array contains one string holding the complete tagged block. " + formatBlock : slices,
+  ];
+  if (priorOptions) guidance.push("Work from the Japanese again. Try different verbs, idioms, or clause structures where supported. Preserve indispensable names, terms, and intentional repetition. Treat priorOptions as wording already shown. Give every fresh option new wording that repeats none of those options, even under another label. Changes to tags or section breaks alone do not make wording fresh. Use draftContext to check continuity only.");
+  return [...guidance, input].join("\n");
 }
 
-module.exports = { SYSTEM, normalizeReviewFocus, IncompleteLineOptions, display, formatReply, lineReply, makeReplacement, original, pageReply, reviewEntries, reviewPrompt, sameWording, scopedSources, hash };
+module.exports = { SYSTEM, normalizeReviewFocus, IncompleteLineOptions, display, formatReply, lineReply, makeReplacement, original, pageReply, reviewEntries, reviewPrompt, repairPrompt, sameWording, scopedSources, hash };
