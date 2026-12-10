@@ -1,9 +1,9 @@
 // This view owns the page draft and its accepted choices until Apply.
 (function () {
   "use strict";
-  const labels = { minimal: "Minimal edit", natural: "Natural", shorter: "Shorter" };
+  const labels = { minimal: "Minimal edit", natural: "Natural", shorter: "Shorter", looser: "Looser" };
 
-  function create({ host, root, action, field, changeRoute, changeFormat, run, commit, undo, reset, go, close }) {
+  function create({ host, root, action, field, changeRoute, changeFormat, run, commit, undo, reset, go, close, cancel }) {
     const make = (tag, className, text) => {
       const element = host.createElement(tag);
       if (className) element.className = className;
@@ -20,7 +20,7 @@
     format.type = "checkbox";
     const formatField = field("Fix format", format);
     formatField.title = "Let Pi suggest splits, merges, and tag changes within the selected text.";
-    format.onchange = () => { clear(); changeFormat(); };
+    format.onchange = changeFormat;
     settings.append(field("Provider", provider), field("Pi model", model), field("Pi reasoning effort", effort), fast, formatField);
     const focusGroup = make("fieldset", "pi-refine__focus");
     focusGroup.append(make("legend", "", "Review focus"));
@@ -42,12 +42,14 @@
     const newChat = action("Start new chat", reset);
     const before = action("Run review", () => run("review"));
     const navigate = action("Go to selection", go);
-    session.append(newChat, navigate, before, action("Dismiss", close));
+    const cancelRequest = action("Cancel request", cancel);
+    cancelRequest.hidden = true;
+    session.append(newChat, navigate, before, cancelRequest, action("Dismiss", close));
     const reviewed = make("div", "pi-refine__results");
     root.append(settings, focusGroup, session, reviewed);
     let catalog, response, state, row, line, chosen, draft = new Map(), results = new Map(), history = [];
     let fastMode = false;
-    let apply, undoEdit, undoApply, accept, send, question, options, lineCard, list, changes;
+    let apply, undoEdit, undoApply, accept, refresh, send, question, options, lineCard, list, changes;
     const rowControls = new Map();
     const select = (select, label, values, saved) => {
       select.replaceChildren(new Option(label, ""), ...values.map(([id, name]) => new Option(name, id)));
@@ -95,10 +97,12 @@
       newChat.disabled = busy || !ready || applied;
       before.disabled = busy || !ready || !origin || !available() || applied;
       before.textContent = response ? "Review again" : "Run review";
+      cancelRequest.hidden = !next.cancellable;
+      if (refresh) refresh.disabled = busy || !origin || !located || applied;
       navigate.disabled = busy || !response || applied;
       for (const { arrow } of rowControls.values()) arrow.disabled = busy || !origin || applied;
       if (accept) {
-        accept.disabled = busy || (!auditPending && (!chosen || applied || (!response?.multi && (!located || !response.applyAllowed))));
+        accept.disabled = busy || (!auditPending && (!chosen || applied || !located || (!response?.multi && !response.applyAllowed)));
         accept.textContent = !response?.multi && auditPending ? "Retry chapter log" : "Accept";
       }
       if (send) send.disabled = busy || !origin || applied || !question?.value.trim();
@@ -126,7 +130,7 @@
       const current = row;
       row = null; line = null; chosen = null;
       if (lineCard) lineCard.remove();
-      lineCard = null; accept = null; send = null; question = null;
+      lineCard = null; accept = null; refresh = null; send = null; question = null;
       if (current && rowControls.has(current)) {
         refreshRow(current);
         if (focusRow) rowControls.get(current).arrow.focus();
@@ -167,7 +171,11 @@
       title.tabIndex = -1;
       const dismiss = action("Dismiss", response.multi ? () => dismissLine() : close);
       accept = action("Accept", stage); accept.classList.add("btn--main");
-      heading.append(title, ...(response.multi ? [dismiss] : []), accept);
+      refresh = action("", () => run("line", { entry: data.entry, freshSet: true, selection: tokens() }),
+        { title: "Try other wording", "aria-label": "Try other wording" });
+      refresh.classList.add("pi-refine__refresh");
+      refresh.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10a9 9 0 0 1 15-5l3 3m0-5v5h-5M21 14a9 9 0 0 1-15 5l-3-3m0 5v-5h5"/></svg>';
+      heading.append(title, refresh, ...(response.multi ? [dismiss] : []), accept);
       const reason = data.options.find(option => option.label === data.recommended)?.reason;
       const original = make("div", "pi-refine__original");
       original.append(make("span", "", "Original"), make("div", "pi-refine__text", data.original));
@@ -214,7 +222,7 @@
       box.setAttribute("aria-label", "Page Review");
       const header = make("header", "pi-refine__page-head");
       const count = data.rows.reduce((sum, entry) => sum + entry.original.split("\n").length, 0);
-      header.append(make("strong", "", "Page Review"), make("span", "", `${count} lines reviewed`));
+      header.append(make("strong", "", "Page Review"), make("span", "", `${count} ${count === 1 ? "line" : "lines"} reviewed`));
       list = make("ol", "pi-refine__script");
       let lastPage;
       for (const entry of data.rows) {
@@ -263,7 +271,8 @@
       else pageReview(data);
       update(state);
     }
-    return { setCatalog, route, reviewFocus, fixFormat: () => format.checked, available, update, clear, show };
+    return { setCatalog, route, reviewFocus, fixFormat: () => format.checked, hasStagedEdits: () => history.length > 0,
+      available, update, clear, show };
   }
   window.TypeRPiRefine = { create };
 })();
