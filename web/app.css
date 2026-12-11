@@ -1150,6 +1150,7 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .character__seg button.is-on { background: var(--ui-3); color: var(--text); cursor: default; }
 .character__seg svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .character__face input[type="color"] { width: 28px; height: 24px; flex: none; }
+.character__row:has(.obar__group) { flex-wrap: wrap; }
 .character__row .obar__group + .obar__group { margin-left: 6px; }
 /* What only a box or a vertical text has, set apart */
 .character__box { display: grid; gap: 3px; padding: 6px 8px 7px; background: var(--ui-dark); border: 1px solid var(--line); border-radius: 3px; }

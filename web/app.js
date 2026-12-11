@@ -14337,6 +14337,8 @@
     letters.className = "obar__group";
     letters.append(boldToggle(style),
       iconTextToggle("I", T("Faux italic"), style.syntheticItalic, () => applyTextPatch({ syntheticItalic: !style.syntheticItalic })),
+      decorationToggle("U", T("Underline"), style, "underline", "underlineOnLeftInVertical"),
+      decorationToggle("S", T("Strikethrough"), style, "strikethrough", "xHeightStrikethroughOn"),
       // In capitals by the text's language, as in Photoshop: the letters typed stay as they are
       iconTextToggle("TT", T("All Caps"), style.fontCaps === "allCaps", () => patchTypography({ fontCaps: style.fontCaps === "allCaps" ? "normal" : "allCaps" })));
     const lines = document.createElement("span");
@@ -14664,6 +14666,14 @@
       button.style.fontWeight = "900";
       button.style.webkitTextStroke = "0.06em currentColor";
     }
+    return button;
+  };
+  const decorationToggle = (letter, title, style, field, value) => {
+    const off = field + "Off";
+    const active = Boolean(style[field]) && style[field] !== off;
+    const button = iconTextToggle(letter, title, active, () => applyTextPatch({ [field]: active ? off : value }));
+    button.style.textDecoration = field === "underline" ? "underline" : "line-through";
+    button.addEventListener("pointerdown", event => event.preventDefault());
     return button;
   };
   const iconTextToggle = (letter, title, on, action) => {

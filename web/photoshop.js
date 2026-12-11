@@ -497,6 +497,27 @@
     });
     return out;
   };
+  function measureDecorations(metrics) {
+    for (const item of metrics.placed) {
+      const { underline, strikethrough } = item.run.style;
+      const under = underline && underline !== "underlineOff";
+      const strike = strikethrough && strikethrough !== "strikethroughOff";
+      if (!under && !strike) continue;
+      const em = item.size * (item.upright ? item.scaleX : item.scaleY);
+      const axis = item.upright ? (item.upright.base - 0.5) * item.size : em * 0.3;
+      const thickness = em / 16;
+      const tops = [];
+      if (under) tops.push((item.upright ? em / 2 - axis : em * 0.09) - item.shift);
+      if (strike) tops.push(-axis - thickness / 2 - item.shift);
+      item.decoration = { tops, thickness };
+      metrics.inkLeft = Math.min(metrics.inkLeft, item.x);
+      metrics.inkRight = Math.max(metrics.inkRight, item.x + item.width);
+      metrics.ascent = Math.max(metrics.ascent, -Math.min(...tops));
+      metrics.descent = Math.max(metrics.descent, Math.max(...tops) + thickness);
+    }
+    return metrics;
+  }
+
   // A vertical line, measured along it as a horizontal one is: `advance` is how long it is,
   // `ascent` and `descent` how far its ink goes to its right and to its left on the page
   // `stops`: filled with how far along the line the caret is after each character of its
@@ -546,7 +567,7 @@
             });
           }
           const lifted = shift + (piece.lift || 0) * size;
-          placed.push({ run, shown, x: advance, size, scaleX, scaleY, shift: lifted });
+          placed.push({ run, shown, x: advance, size, scaleX, scaleY, shift: lifted, width: m.width * scaleX });
           inkLeft = Math.min(inkLeft, advance - m.actualBoundingBoxLeft * scaleX);
           inkRight = Math.max(inkRight, advance + m.actualBoundingBoxRight * scaleX);
           advance += m.width * scaleX;
@@ -560,7 +581,7 @@
         const glyph = uprightGlyph(run.style, shown);
         // How far above the line's baseline the middle of the square is
         const axis = (glyph.base - 0.5) * size;
-        placed.push({ run, shown, x: advance, size, scaleX, scaleY, shift, upright: glyph });
+        placed.push({ run, shown, x: advance, size, scaleX, scaleY, shift, upright: glyph, width: size * scaleY + spacing });
         inkLeft = Math.min(inkLeft, advance + (glyph.base + glyph.dy - glyph.rise) * size * scaleY);
         inkRight = Math.max(inkRight, advance + (glyph.base + glyph.dy + glyph.fall) * size * scaleY);
         ascent = Math.max(ascent, shift + axis + (glyph.dx + glyph.right - glyph.w / 2) * size * scaleX);
@@ -572,7 +593,7 @@
       });
     });
     if (!placed.length) return { advance, ascent: 0, descent: 0, inkLeft: 0, inkRight: 0, fontAscent, fontDescent, placed };
-    return { advance, ascent, descent, inkLeft, inkRight, fontAscent, fontDescent, placed };
+    return measureDecorations({ advance, ascent, descent, inkLeft, inkRight, fontAscent, fontDescent, placed });
   };
 
   const measureRuns = (runs, resolution) => {
@@ -611,7 +632,7 @@
         }
         const shown = shownText({ text, style: run.style });
         const m = measureCtx.measureText(shown);
-        placed.push({ run, shown, text, x: advance, size, scaleX, scaleY, shift });
+        placed.push({ run, shown, text, x: advance, size, scaleX, scaleY, shift, width: m.width * scaleX });
         inkLeft = Math.min(inkLeft, advance - m.actualBoundingBoxLeft * scaleX);
         inkRight = Math.max(inkRight, advance + m.actualBoundingBoxRight * scaleX);
         advance += m.width * scaleX;
@@ -622,7 +643,7 @@
       });
     });
     if (!runs.length) return { advance: 0, ascent: 0, descent: 0, inkLeft: 0, inkRight: 0, fontAscent: 0, fontDescent: 0, placed };
-    return { advance, ascent, descent, inkLeft, inkRight, fontAscent, fontDescent, placed };
+    return measureDecorations({ advance, ascent, descent, inkLeft, inkRight, fontAscent, fontDescent, placed });
   };
   // The tracking after a line's last letter, which Photoshop leaves out of the line's width,
   // both to fit it and to align it: n letters take n - 1 trackings (measured in Photoshop 2026)
@@ -2306,6 +2327,16 @@
     };
     // The outline a run's letters are given, in its own units, which its width and height scale
     const outlineOf = (weight, item) => (weight.right || weight.down ? 0 : weight.around + weight.page / Math.max(item.scaleX, item.scaleY));
+    const drawDecoration = (g, line, item, reach) => {
+      if (!item.decoration) return;
+      for (const top of item.decoration.tops) {
+        const rect = [line.x + item.x, line.baseline + top, item.width, item.decoration.thickness];
+        if (reach) {
+          g.lineWidth = reach * 2;
+          g.strokeRect(...rect);
+        } else g.fillRect(...rect);
+      }
+    };
     // Every letter's outline, `reach` pixels each side of it. Letters outlined to be heavier
     // end half their own outline further out: a stroke outside them reaches that much further,
     // the part of a stroke `inside` them that much less.
@@ -2313,6 +2344,7 @@
       g.strokeStyle = colorCss(color);
       lines.forEach((line) => {
         line.m.placed.forEach((item) => {
+          drawDecoration(g, line, item, reach);
           place(g, line, item, () => {
             const weight = weightOf(item.run.style, item.size, antiAlias);
             const bold = outlineOf(weight, item);
@@ -2340,8 +2372,9 @@
     };
     const letters = (g, hollow) => lines.forEach((line) => {
       line.m.placed.forEach((item) => {
+        g.fillStyle = hollow ? "#000" : rgbCss(item.run.style.color);
+        drawDecoration(g, line, item, 0);
         place(g, line, item, () => {
-          g.fillStyle = hollow ? "#000" : rgbCss(item.run.style.color);
           // Faux Bold, Extra Bold and the anti-aliasing method's own weight, as Photoshop
           // draws them (see weightOf)
           const weight = weightOf(item.run.style, item.size, antiAlias);

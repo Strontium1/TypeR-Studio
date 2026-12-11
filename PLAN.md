@@ -1,3 +1,10 @@
+## Selected-text underline and strikethrough
+
+1. Add underlined U and struck S toggles alongside italic in the Character panel, using its existing selection, layer-style, and undo paths.
+2. Add matching selection shortcuts after italic and before Refine in the script toolbar. Carry marked ranges through the editor preview and normal typesetting path while preserving existing bold and italic behavior.
+3. Draw the decorations on the page and use the existing Photoshop style fields so editable PSD text retains its formatting.
+4. Exercise both controls, mixed formatting, toggling, and save/reopen with disposable text. Commit the feature separately on feat/underline-strikethrough.
+
 # Refine a translation in TypeR Desktop
 
 **Status, 2026-11-28.** The regular Windows installation uses Pi for Refine. The user's Accept or Apply authorizes the checked edit under ordinary chapter instructions. Step 22 records the manga rule updates, Windows build, and live verification.
