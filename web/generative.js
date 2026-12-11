@@ -53,6 +53,78 @@
     adobeStatus().catch(() => {});
   }
 
+  // The Gemini app with the person's Google account (desktop app): the images come out of the
+  // Google AI Pro or Ultra plan they already pay for, without an API key
+  const geminiApp = window.TypeRDesktop && window.TypeRDesktop.gemini;
+  let geminiState = { connected: false, connecting: false };
+  const setGeminiState = (state) => {
+    geminiState = state || { connected: false, connecting: false };
+    window.dispatchEvent(new CustomEvent("typer-gemini-state", { detail: geminiState }));
+    return geminiState;
+  };
+  const geminiStatus = async () => setGeminiState(geminiApp ? await geminiApp.status() : null);
+  const geminiConnect = async () => {
+    const result = geminiApp && await geminiApp.connect();
+    await geminiStatus();
+    return result;
+  };
+  const geminiDisconnect = async () => setGeminiState(geminiApp ? await geminiApp.disconnect() : null);
+  // What is left of the plan's limits: credits for the current 5 hours and for the week. Asked
+  // again when a minute old, or after a picture.
+  let geminiBalance = { status: "signedout" };
+  let geminiPending = null;
+  const geminiUsage = (force = false) => {
+    if (!geminiState.connected || !geminiApp?.usage) return Promise.resolve(geminiBalance);
+    if (geminiPending) return geminiPending;
+    if (!force && geminiBalance.status === "ready" && Date.now() - geminiBalance.updatedAt < 60000) return Promise.resolve(geminiBalance);
+    const pending = Promise.resolve().then(() => geminiApp.usage()).catch(() => ({ status: "unavailable" })).then((value) => {
+      geminiBalance = value || { status: "unavailable" };
+      window.dispatchEvent(new CustomEvent("typer-gemini-usage", { detail: geminiBalance }));
+      return geminiBalance;
+    }).finally(() => { geminiPending = null; });
+    geminiPending = pending;
+    return pending;
+  };
+  // What a picture costs of those credits, per model: learnt from each picture made (the credits
+  // before and after it), from what one cost on a Google AI Pro account on 2026-12-10 until then
+  const STORE_GEMINI_COSTS = "typer.web.gemini-costs";
+  const GEMINI_COSTS = { "nano-banana": 27, "nano-banana-pro": 58 };
+  const geminiCost = (model) => {
+    try {
+      const learnt = JSON.parse(window.localStorage.getItem(STORE_GEMINI_COSTS) || "{}")[model];
+      if (Number.isFinite(learnt) && learnt > 0) return learnt;
+    } catch (error) {
+      // Nothing learnt yet
+    }
+    return GEMINI_COSTS[model] || 0;
+  };
+  const learnGeminiCost = (model, before, after) => {
+    const spent = (one, two) => one && two && one.resetAt === two.resetAt ? one.remaining - two.remaining : NaN;
+    const cost = Number.isFinite(spent(before.hours, after.hours)) ? spent(before.hours, after.hours) : spent(before.week, after.week);
+    // Other use of Gemini at the same time shows as a cost out of proportion: not kept
+    if (!Number.isFinite(cost) || cost < 3 || cost > 20 * (GEMINI_COSTS[model] || 50)) return;
+    try {
+      const costs = JSON.parse(window.localStorage.getItem(STORE_GEMINI_COSTS) || "{}");
+      costs[model] = Math.round(Number.isFinite(costs[model]) ? (costs[model] * 3 + cost) / 4 : cost);
+      window.localStorage.setItem(STORE_GEMINI_COSTS, JSON.stringify(costs));
+    } catch (error) {
+      // Kept for this time only
+    }
+  };
+  if (geminiApp) {
+    geminiApp.onState(setGeminiState);
+    geminiStatus().catch(() => {});
+  }
+  // Which account service a choice is, if one: they connect instead of taking a key
+  const accountState = (service) => service === "adobe" ? adobeState : service === "gemini" ? geminiState : null;
+  window.addEventListener("typer-gemini-state", () => {
+    if (geminiState.connected) void geminiUsage();
+    else {
+      geminiBalance = { status: "signedout" };
+      window.dispatchEvent(new CustomEvent("typer-gemini-usage", { detail: geminiBalance }));
+    }
+  });
+
   // What an empty prompt asks: a page cleaned for lettering, the art behind the letters redrawn.
   // It names the sound effects drawn by hand, however large, with their white outline: without
   // it, Nano Banana 2 and Pro kept a big letter over a crowd as if it were a sign, and Nano
@@ -112,6 +184,12 @@
     ["gemini-nano-banana-2.1", "Gemini Nano Banana 2.1"],
     ["gemini-3.1-flash-image", "Gemini 3.1 (Nano Banana 2)"],
     ["gemini-3-pro-image", "Gemini 3.0 (Nano Banana Pro)"],
+  ] };
+  // The Gemini app draws with the model behind the chat's mode: Fast with Nano Banana, Pro with
+  // Nano Banana Pro (the plan's limits of each apply)
+  if (geminiApp) SERVICES.gemini = { name: "Gemini app", account: true, models: [
+    ["nano-banana", "Nano Banana"],
+    ["nano-banana-pro", "Nano Banana Pro"],
   ] };
   const LOCAL_SIZE = 512;
   // LaMa Manga's download, in bytes: its three files, as lama-worker.js fetches them
@@ -186,7 +264,7 @@
   // A model as people find it: fal.ai's page address or its slug ("fal-ai/flux-pro/kontext"),
   // Google's id ("gemini-3-pro-image", or "models/…"). Null when it can't be one.
   const slugOf = (service, text) => {
-    if (isLocal(service) || service === "adobe") return null;
+    if (isLocal(service) || SERVICES[service]?.account) return null;
     let slug = String(text || "").trim();
     if (service === "fal") {
       slug = slug.replace(/^https?:\/\/(www\.)?fal\.ai\/models\//, "").replace(/^https?:\/\/(queue\.)?fal\.run\//, "").replace(/[?#].*$/, "").replace(/\/(api|playground|llms\.txt)\/?$/, "").replace(/^\/+|\/+$/g, "");
@@ -309,7 +387,7 @@
       // Nothing kept anyway
     }
   };
-  const ready = (settings) => settings.service === "adobe" ? adobeState.connected : isLocal(settings.service) || Boolean((settings.keys[settings.service] || "").trim());
+  const ready = (settings) => accountState(settings.service) ? accountState(settings.service).connected : isLocal(settings.service) || Boolean((settings.keys[settings.service] || "").trim());
   // A local model takes no prompt: it redraws the selection from what surrounds it
   const takesPrompt = (settings) => !isLocal(settings.service) || isFlux(modelOf(settings));
   // The size a model draws at, when it's a fixed square: the area sent is chosen for it
@@ -330,6 +408,13 @@
   // it shrunk to 768 and its screentone came back grey; with 15 it fits nearly whole, and three
   // sound effects came back sharper and joined the page better, a fifth faster
   const contextFor = (settings) => (isLocal(settings.service) && isFlux(modelOf(settings)) ? 15 : 40);
+  // The Gemini app draws about four megapixels at the very shape it is sent, and keeps the detail
+  // of what it is sent: a page sent at 1,024 pixels came back 2.3 times further from it than the
+  // same page sent at 2,048. So it gets the area as is, up to that many pixels, never grown to a
+  // preset shape (which only adds page around the selection)
+  const GEMINI_PIXELS = 4e6;
+  const pixelsFor = (settings) => (settings.service === "gemini" ? GEMINI_PIXELS : 0);
+  const shapesFor = (settings) => (settings.service === "gemini" ? null : ratiosFor(modelOf(settings)));
 
   // The shapes the models draw: the area sent grows to the nearest one, so nothing is squeezed
   const RATIOS = ["1:1", "4:5", "5:4", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "21:9"];
@@ -564,6 +649,7 @@
       const asked = model !== "firefly-fill" ? askedFor(prompt, model.startsWith("gpt-image-") ? MASK_PROMPT : DEFAULT_PROMPT, run) : words;
       return viaAdobe({ model, canvas, mask, prompt: asked, size, signal });
     }
+    if (service === "gemini") return viaGeminiApp({ model: modelOf(settings), canvas, prompt: askedFor(prompt, DEFAULT_PROMPT, run), signal });
     if (isLocal(service)) {
       const model = modelOf(settings);
       if (!isFlux(model)) return viaLocal({ canvas, mask, signal, onProgress });
@@ -802,7 +888,60 @@
     return now && now.models[model] && !now.models[model].installed ? now.models[model].download : 0;
   };
   const localStatus = () => (desktopAI ? desktopAI.status() : Promise.resolve(null));
-  const localRemove = (model) => (desktopAI ? desktopAI.remove(model) : Promise.resolve(null));
+
+  /* ------------- on this device: a model downloaded or let go from the settings ------------- */
+
+  // A task for LaMa Manga's worker other than a fill: { task: "download" } or { task: "remove" }
+  const askWorker = async (message, onProgress) => {
+    const thread = startWorker();
+    workerJobs += 1;
+    try {
+      const id = ++nextId;
+      return await new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject, onProgress: onProgress || (() => {}) });
+        thread.postMessage(Object.assign({ id }, message));
+      });
+    } finally {
+      releaseWorker();
+    }
+  };
+  // A model on this device as the settings show it: whether it runs here (`memory` false when the
+  // computer has too little), whether it's downloaded, the room it takes and what is left to fetch
+  const localModelStatus = async (model) => {
+    if (!isFlux(model)) {
+      const installed = await localReady();
+      return { available: true, memory: true, installed, size: LAMA_SIZE, download: installed ? 0 : LAMA_SIZE };
+    }
+    const now = await localStatus();
+    const here = now && now.models && now.models[model];
+    return here ? { available: now.available, memory: now.memory, installed: here.installed, size: here.size, download: here.download } : null;
+  };
+  // The downloads under way, one per model, kept while the settings are closed and opened again:
+  // { loaded, total, cancellable, stop(), promise, listeners }
+  const downloads = new Map();
+  const localDownloading = (model) => downloads.get(model) || null;
+  const localInstall = (model) => {
+    const under = downloads.get(model);
+    if (under) return under;
+    const stop = new AbortController();
+    const job = { loaded: 0, total: 0, cancellable: isFlux(model), stop: () => stop.abort(), listeners: new Set() };
+    const tell = (step) => {
+      if (!step || step.phase !== "download") return;
+      job.loaded = step.loaded;
+      job.total = step.total;
+      job.listeners.forEach((listener) => listener(job));
+    };
+    // LaMa Manga's download can't be stopped halfway: it's short, and its worker keeps it whole
+    const run = isFlux(model)
+      ? (desktopAI ? askApp((id) => desktopAI.install(id, model), stop.signal, tell) : Promise.reject(new GenerativeError("local", "FLUX runs only in the desktop app.")))
+      : askWorker({ task: "download" }, tell);
+    job.promise = run.finally(() => downloads.delete(model));
+    // Nobody may be left to hear how it ended (the settings closed): that's no error to report
+    job.promise.catch(() => {});
+    downloads.set(model, job);
+    return job;
+  };
+  const localRemove = (model) => (isFlux(model) ? (desktopAI ? desktopAI.remove(model) : Promise.resolve(null)) : askWorker({ task: "remove" }));
   const viaFlux = async ({ model, canvas, mask, prompt, signal, onProgress }) => {
     if (!desktopAI) throw new GenerativeError("local", "FLUX runs only in the desktop app.");
     // At the model's sizes, in steps of 16 pixels: pad with edge pixels instead of stretching so
@@ -921,5 +1060,54 @@
     }
   };
 
-  window.TypeRGenerative = { SERVICES, DEFAULT_PROMPT, LOCAL_SIZE, LAMA_SIZE, load, save, modelOf, modelsOf, slugOf, ready, isLocal, isFlux, takesPrompt, fixedSize, drawsInPlace, longestFor, contextFor, localReady, localDownload, localStatus, localRemove, ratiosFor, generate, GenerativeError, qualitiesOf, qualityOf, priceOf, costOf, refreshPrices, spent, resetSpent, adobeStatus, adobeConnect, adobeDisconnect, adobeCredits };
+  // The Gemini app edits the picture as a chat would: asked plainly for a picture back, or it may
+  // answer in words. Like Firefly Image 5, the editor then aligns it and keeps it to the selection.
+  // One picture at a time, as a person asks them: the others wait their turn here
+  let geminiJob = 0;
+  let geminiLast = 0;
+  let geminiTurn = Promise.resolve();
+  const viaGeminiApp = (request) => {
+    const turn = geminiTurn.then(() => askGeminiApp(request));
+    geminiTurn = turn.catch(() => {});
+    return turn;
+  };
+  const askGeminiApp = async ({ model, canvas, prompt, signal }) => {
+    if (!geminiApp) throw new GenerativeError("googleauth");
+    if (signal) signal.throwIfAborted();
+    const scale = Math.min(1, Math.sqrt(GEMINI_PIXELS / (canvas.width * canvas.height)), 4096 / Math.max(canvas.width, canvas.height));
+    const picture = document.createElement("canvas");
+    picture.width = Math.max(1, Math.round(canvas.width * scale));
+    picture.height = Math.max(1, Math.round(canvas.height * scale));
+    const ctx = picture.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, picture.width, picture.height);
+    ctx.drawImage(canvas, 0, 0, picture.width, picture.height);
+    const image = await pngOf(picture);
+    if (signal) signal.throwIfAborted();
+    const id = `gemini-${++geminiJob}`;
+    const stop = () => geminiApp.cancel(id);
+    signal?.addEventListener("abort", stop, { once: true });
+    // A picture's cost is learnt only on its own: Google counts one a few seconds after it, so
+    // one just before or just after would be counted with it
+    const alone = Date.now() - geminiLast > 10000;
+    const before = alone ? await geminiUsage(true) : null;
+    try {
+      const answer = await geminiApp.generate(id, { model, image, prompt: `Edit the attached image and send back the edited image, at the same size and framing. ${prompt}` });
+      if (signal?.aborted || answer?.kind === "cancelled") throw new DOMException("Aborted", "AbortError");
+      if (!answer?.ok) {
+        if (answer?.kind === "googleauth") setGeminiState(null);
+        throw new GenerativeError(answer?.kind || "other", answer?.message || "");
+      }
+      geminiLast = Date.now();
+      const job = geminiJob;
+      setTimeout(() => geminiUsage(true).then((after) => {
+        if (before?.status === "ready" && after.status === "ready" && job === geminiJob && Date.now() - geminiLast >= 4000) learnGeminiCost(model, before, after);
+      }), 5000);
+      return await toBitmap(new Blob([answer.value]));
+    } finally {
+      signal?.removeEventListener("abort", stop);
+    }
+  };
+
+  window.TypeRGenerative = { SERVICES, DEFAULT_PROMPT, LOCAL_SIZE, LAMA_SIZE, load, save, modelOf, modelsOf, slugOf, ready, isLocal, isFlux, takesPrompt, fixedSize, drawsInPlace, longestFor, contextFor, pixelsFor, shapesFor, localReady, localDownload, localStatus, localRemove, localModelStatus, localInstall, localDownloading, ratiosFor, generate, GenerativeError, qualitiesOf, qualityOf, priceOf, costOf, refreshPrices, spent, resetSpent, adobeStatus, adobeConnect, adobeDisconnect, adobeCredits, geminiStatus, geminiConnect, geminiDisconnect, geminiUsage, geminiCost };
 })();

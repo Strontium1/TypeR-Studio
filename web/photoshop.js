@@ -17376,13 +17376,14 @@
     // in it, and the picture needs no aligning. `inPlace`: the picture needs no aligning either
     // (FLUX on this computer, which redraws only the selection); `longest`: its largest side.
     // `context`: how much of the page around the selection the model sees, in percent of the
-    // selection's larger side (40 unless said).
+    // selection's larger side (40 unless said). `pixels`: the most pixels the area is sent at, in
+    // place of the 2,048-pixel side (the Gemini app, which draws about four megapixels).
     // `folder`: { name, id }, for Remove Text: the layer goes in that folder, made under the
     // texts the first time (its id kept in `folder.id`) and made again if it was deleted.
     // `matchTones`: the inside then brought to the brightness of the page that borders it.
     // `align`: off skips both registration methods. With tones off too, keep the returned
     // colors and contrast while fitting the result to the crop and clipping it to the selection.
-    async generativeFill({ draw, ratios, name, settle, doc: wanted, selection: chosen, activeIds, hide, fixed, inPlace: drawnInPlace, longest, context, folder, align: shouldAlign = true, matchTones: tones }, progress = () => {}) {
+    async generativeFill({ draw, ratios, name, settle, doc: wanted, selection: chosen, activeIds, hide, fixed, inPlace: drawnInPlace, longest, pixels: most, context, folder, align: shouldAlign = true, matchTones: tones }, progress = () => {}) {
       const doc = wanted || app.doc;
       if (!doc || !app.docs.includes(doc)) return { outcome: "gone" };
       const selection = chosen || doc.state.selection;
@@ -17451,9 +17452,9 @@
       actx.drawImage(drawn, 0, 0);
       // A big area goes smaller, a small one bigger: the models draw at one to four megapixels
       // anyway, and some refuse a picture under 256 pixels a side
-      const LONGEST = longest || 2048;
+      const LONGEST = longest || (most ? 4096 : 2048);
       const SHORTEST = 512;
-      const scale = fixed ? 1 : Math.min(LONGEST / Math.max(width, height), Math.max(1, SHORTEST / Math.min(width, height), tuned && tuned.least ? Math.sqrt((tuned.least * 1e6) / (width * height)) : 0));
+      const scale = fixed ? 1 : Math.min(LONGEST / Math.max(width, height), most ? Math.sqrt(most / (width * height)) : Infinity, Math.max(1, SHORTEST / Math.min(width, height), tuned && tuned.least ? Math.sqrt((tuned.least * 1e6) / (width * height)) : 0));
       let sent = area;
       if (scale !== 1) {
         sent = newCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));

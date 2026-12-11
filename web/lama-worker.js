@@ -8,7 +8,8 @@
 //
 // Messages in: { id, image: ArrayBuffer (RGBA, SIZE × SIZE), mask: ArrayBuffer (one byte a pixel,
 // 1 where to draw) }. Out: { id, progress: { phase, loaded, total } }, then { id, image } (RGBA)
-// or { id, error: { kind, message } }.
+// or { id, error: { kind, message } }. { id, task: "download" } only fetches the files, ahead of
+// the first fill, and { id, task: "remove" } lets them go; both answer { id, done: true }.
 
 "use strict";
 
@@ -102,22 +103,31 @@ const fetchFile = async (file, onBytes) => {
 // Everything at once, its progress as one: { phase: "download", loaded, total }
 let progressOf = () => {};
 let loading = null;
+const fetchAll = () => {
+  const total = FILES.model.size + FILES.wasm.size + FILES.runtime.size;
+  const done = { model: 0, wasm: 0, runtime: 0 };
+  let shown = 0;
+  const tell = (name) => (loaded) => {
+    done[name] = loaded;
+    const sum = done.model + done.wasm + done.runtime;
+    // Not on every chunk: a few hundred messages for the whole download
+    if (sum === total || sum - shown > total / 400) {
+      shown = sum;
+      progressOf({ phase: "download", loaded: sum, total });
+    }
+  };
+  return Promise.all([fetchFile(FILES.model, tell("model")), fetchFile(FILES.wasm, tell("wasm")), fetchFile(FILES.runtime, tell("runtime"))]);
+};
+// The files let go: the next fill downloads them again
+const removeAll = async () => {
+  loading = null;
+  const cache = await openCache();
+  if (cache) await Promise.all(Object.values(FILES).map((file) => cache.delete(file.url)));
+};
 const load = () => {
   if (loading) return loading;
   loading = (async () => {
-    const total = FILES.model.size + FILES.wasm.size + FILES.runtime.size;
-    const done = { model: 0, wasm: 0, runtime: 0 };
-    let shown = 0;
-    const tell = (name) => (loaded) => {
-      done[name] = loaded;
-      const sum = done.model + done.wasm + done.runtime;
-      // Not on every chunk: a few hundred messages for the whole download
-      if (sum === total || sum - shown > total / 400) {
-        shown = sum;
-        progressOf({ phase: "download", loaded: sum, total });
-      }
-    };
-    const [model, wasm, runtime] = await Promise.all([fetchFile(FILES.model, tell("model")), fetchFile(FILES.wasm, tell("wasm")), fetchFile(FILES.runtime, tell("runtime"))]);
+    const [model, wasm, runtime] = await fetchAll();
     progressOf({ phase: "start" });
     const script = URL.createObjectURL(new Blob([runtime], { type: "text/javascript" }));
     let ort;
@@ -193,11 +203,16 @@ const run = async ({ image, mask }) => {
 };
 
 self.onmessage = (event) => {
-  const { id, image, mask } = event.data || {};
-  if (!image || !mask) return;
+  const { id, task, image, mask } = event.data || {};
+  if (task !== "download" && task !== "remove" && (!image || !mask)) return;
   const job = queue.then(async () => {
     progressOf = (progress) => self.postMessage({ id, progress });
     try {
+      if (task) {
+        await (task === "download" ? fetchAll() : removeAll());
+        self.postMessage({ id, done: true });
+        return;
+      }
       const done = await run({ image, mask });
       self.postMessage({ id, image: done.image, device: done.device, ms: done.ms }, [done.image]);
     } catch (error) {

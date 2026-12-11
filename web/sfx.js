@@ -3126,11 +3126,11 @@
     iconButton(bar, BACK, T("Done with the shape"), false, leaveShape);
     const name = el("span", "obar__hint sfx__letter-name", bar, fill(T("Shape of {letter}"), { letter: `“${letter.ch}”` }));
     name.title = shapeTool === "points"
-      ? T("Drag a point, a handle or the outline. Drag on the letter: the brush pulls it ([ and ] size it). Double-click the outline: a new point. Alt + click a point: corner or smooth. Delete: the points picked go. Shift: straight. Tab: the next letter. Esc: done.")
-      : T("Drag a point of the grid, or any part of the letter. Shift: straight across or up and down. Alt: both sides alike. Tab: the next letter. Esc: done.");
+      ? T("Drag points, handles or outline · Brush: drag on letter ([ ]: size) · Alt + click: corner/smooth · Tab: next · Esc: done.")
+      : T("Drag grid points or letter · Shift: straight · Alt: symmetric · Tab: next · Esc: done.");
     // Its points, or a grid over it
     const tools = el("span", "obar__group sfx__grids", bar);
-    [["points", T("Points"), T("The letter's own outline: pull its points, their handles, its curves, or brush over it")], ["grid", T("Grid"), T("A grid over the letter, that bends it whole")]].forEach(([tool, label, title]) => {
+    [["points", T("Points"), T("Edit outline points, curves or brush over the letter")], ["grid", T("Grid"), T("Bend the whole letter with a grid")]].forEach(([tool, label, title]) => {
       const node = button(tools, label, () => setShapeTool(tool), shapeTool === tool ? "is-on" : "");
       node.setAttribute("aria-pressed", String(shapeTool === tool));
       node.title = title;
@@ -3262,7 +3262,7 @@
       });
       wordField(bar, recipe, group, 120);
       const name = el("span", "obar__hint sfx__letter-name", bar, fill(T("Letter {letter}"), { letter: `“${letter.ch}”` }));
-      name.title = T("Arrows move it, [ and ] turn it, + and − resize it, Tab goes to the next letter, Enter or a double-click retypes it.");
+      name.title = T("Arrows: move · [ ]: rotate · + / −: resize · Tab: next · Enter / double-click: retype.");
       const turn = A.numberInput(round(pose.rot - recipe.angle, 10), -360, 360, (value) => turnLetterTo(key, value, `sfx-bar-turn-${gid}`), 0.5);
       turn.title = T("Turn");
       bar.appendChild(A.scrubbed(T("Turn"), turn));
@@ -3271,7 +3271,7 @@
       bar.appendChild(A.scrubbed(T("Size"), size));
       const actions = el("span", "sfx__acts", bar);
       const shape = button(actions, T("Shape"), enterShape, letter.shape || letter.outline ? "is-on" : "");
-      shape.title = T("Give this letter a shape of its own: pull its points and curves one by one, or brush over it (or click its ◆)");
+      shape.title = T("Reshape this letter's outline or brush over it (or click ◆)");
       const pin = button(actions, letter.lock ? T("Unpin") : T("Pin"), () => pinLetter(key, !letter.lock), letter.lock ? "is-on" : "");
       pin.title = T("A pinned letter stays as it is when the dice are thrown again");
       button(actions, T("Longer"), () => elongate(key)).title = T("Repeat this letter: BOM, BOOM, BOOOM");
@@ -3303,7 +3303,7 @@
     const [family, faces] = fontControls(recipe);
     bar.append(family, faces);
     const size = A.numberInput(shownSize(recipe, group), 1, 2000, (value) => { if (value > 0) edit(sizeTo(value), `sfx-bar-size-${gid}`, "SFX"); }, 0.5);
-    size.title = recipe.path.kind === "free" || recipe.path.length > 0 ? T("The letters fill their path: drag an end of the path, or set a size here to stop that.") : T("Size");
+    size.title = recipe.path.kind === "free" || recipe.path.length > 0 ? T("Auto-fitted to the path (set a size here to override).") : T("Size");
     bar.appendChild(A.scrubbed(T("Size"), size));
     colour(bar, recipe.color, (c, coalesce) => edit((r) => { r.color = { red: c.r, green: c.g, blue: c.b }; }, coalesce, "SFX"), T("Text colour"), `sfx-bar-colour-${gid}`);
     shapeButtons(bar, recipe, group);
@@ -3619,7 +3619,7 @@
     }
     if (recipe.path.kind === "stairs") slider(path, T("Step"), recipe.path.step, -100, 100, 1, (value, coalesce) => edit((r) => { r.path.step = value; }, coalesce, "SFX"), "%");
     slider(path, T("Angle"), round(recipe.angle, 10), -180, 180, 0.5, (value, coalesce) => edit((r) => { r.angle = value; }, coalesce, "SFX"), "°");
-    slider(path, T("Letter turn"), round(Number(recipe.turn) || 0, 10), -180, 180, 0.5, (value, coalesce) => edit((r) => { r.turn = value; }, coalesce, "SFX"), "°").title = T("Every letter turned on itself, the path staying as it is (Alt + drag an end of the path)");
+    slider(path, T("Letter turn"), round(Number(recipe.turn) || 0, 10), -180, 180, 0.5, (value, coalesce) => edit((r) => { r.turn = value; }, coalesce, "SFX"), "°").title = T("Rotate each letter in place (Alt + drag path end)");
     slider(path, T("Spacing"), recipe.spacing, -80, 120, 1, (value, coalesce) => edit((r) => { r.spacing = value; }, coalesce, "SFX"), "%");
     choice(path, T("Size"), recipe.curve.kind, [["flat", T("Even")], ["grow", T("Growing")], ["shrink", T("Shrinking")], ["peak", T("Loudest letter")]], (value) => edit((r) => { r.curve.kind = value; }, null, "SFX")).title = T("Size along the word");
     if (recipe.curve.kind !== "flat") slider(path, T("Amount"), recipe.curve.amount, 0, 150, 1, (value, coalesce) => edit((r) => { r.curve.amount = value; }, coalesce, "SFX"), "%");
@@ -3648,8 +3648,8 @@
 
     // The letters' shapes: by chance, and one by one
     const shapes = section(host, T("Letter shapes"), true, "shapes");
-    slider(shapes, T("By chance"), Number(recipe.jitter.warp) || 0, 0, 100, 1, (value, coalesce) => edit((r) => { r.jitter.warp = value; }, coalesce, "SFX"), "%").title = T("Every letter pulled a little out of shape, as if drawn by hand. The dice throw it again.");
-    el("p", "sfx__hint", shapes, T("One letter: click it, then Shape. Pull its points and curves, or brush over it."));
+    slider(shapes, T("By chance"), Number(recipe.jitter.warp) || 0, 0, 100, 1, (value, coalesce) => edit((r) => { r.jitter.warp = value; }, coalesce, "SFX"), "%").title = T("Subtle hand-drawn variation (rerolls with the dice).");
+    el("p", "sfx__hint", shapes, T("Click a letter, then Shape to edit it individually."));
     if (group && recipe.letters.some((letter) => letter.shape || letter.outline)) {
       const row = el("div", "sfx__row", shapes);
       button(row, T("Reset every shape"), () => edit((r) => r.letters.forEach((letter) => { letter.shape = null; letter.outline = null; }), null, "SFX Letter Shape"));

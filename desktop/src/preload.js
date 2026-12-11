@@ -97,6 +97,8 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
   readImage: (file) => ipcRenderer.invoke("read-image", file),
   // Help > Show Log File: the app's log, shown in the Finder or the Explorer
   showLog: () => ipcRenderer.invoke("show-log"),
+  // The app's crashes since the last time, given once: [{ at, crash }] (stats.js counts them)
+  takeCrashes: () => ipcRenderer.invoke("take-crashes"),
   // What Discord friends see while TypeR Studio is open (Settings > Discord activity): the
   // page says which page it is on, or null for nothing
   discord: {
@@ -115,6 +117,20 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
       const receive = (_event, state) => listener(state);
       ipcRenderer.on("firefly-state", receive);
       return () => ipcRenderer.removeListener("firefly-state", receive);
+    },
+  },
+  // The Gemini app's account (Google AI Pro or Ultra), also in its own session in the main process
+  gemini: {
+    status: () => ipcRenderer.invoke("gemini-status"),
+    connect: () => ipcRenderer.invoke("gemini-connect"),
+    usage: () => ipcRenderer.invoke("gemini-usage"),
+    disconnect: () => ipcRenderer.invoke("gemini-disconnect"),
+    generate: (id, request) => ipcRenderer.invoke("gemini-generate", id, request),
+    cancel: (id) => ipcRenderer.send("gemini-cancel", id),
+    onState: (listener) => {
+      const receive = (_event, state) => listener(state);
+      ipcRenderer.on("gemini-state", receive);
+      return () => ipcRenderer.removeListener("gemini-state", receive);
     },
   },
   // Generative Fill with FLUX on this computer: nothing is downloaded until a model is installed
