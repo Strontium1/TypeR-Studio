@@ -92,6 +92,9 @@ const missing = (model) => {
   filesOf(model).forEach((key) => { if (!isChecked(filePath(key), FILES[key])) bytes += FILES[key].size; });
   return bytes;
 };
+// Reply with the same revisioned snapshot used by state events. A renderer
+// can receive an invoke result before the final busy=false event.
+const state = () => runtime;
 const status = () => ({
   runtime,
   available: Boolean(engine) && enoughMemory,
@@ -259,8 +262,8 @@ const remove = (model) => {
   const previous = installing;
   const run = queue(async () => {
     await previous;
-    return removeNow(model);
-  });
+    await removeNow(model);
+  }).then(status);
   installing = run.catch(() => {});
   return run;
 };
@@ -275,7 +278,6 @@ const removeNow = async (model) => {
     await stopServer();
     await fs.promises.rm(engineDir(), { recursive: true, force: true });
   }
-  return status();
 };
 
 /* -------------------------------------- the server ---------------------------------- */
@@ -540,15 +542,14 @@ const unload = (model) => {
   if (jobs) return Promise.reject(new LocalError("local", "Local model busy."));
   return queue(async () => {
     if (server?.model === model) await stopServer();
-    return runtime;
-  });
+  }).then(state);
 };
 const runModel = (model, request, signal, onProgress = () => {}) => queue(async () => {
   if (!validModel(model)) throw new LocalError("other", "Unknown model.");
   if (!engine || !enoughMemory) throw new LocalError("unsupported");
   if (!installed(model)) throw new LocalError("notinstalled");
   if (signal?.aborted) throw new LocalError("cancelled");
-  if (!request && server?.model === model && runtime.phase === "ready") return runtime;
+  if (!request && server?.model === model && runtime.phase === "ready") return;
   const start = Date.now();
   onProgress({ phase: "start" });
   try {
@@ -558,7 +559,7 @@ const runModel = (model, request, signal, onProgress = () => {}) => queue(async 
     const result = await draw(current, request, signal, onProgress);
     if (current !== server || current.stopping || !alive(current)) throw new LocalError("local", "The local engine stopped.");
     report("ready", model, current.device);
-    return request ? result : runtime;
+    if (request) return result;
   } catch (error) {
     const cancelled = error.kind === "cancelled";
     if (!closing && !(cancelled && runtime.phase === "ready")) {
@@ -569,7 +570,7 @@ const runModel = (model, request, signal, onProgress = () => {}) => queue(async 
   }
 });
 const generate = (request, signal, onProgress) => runModel(request.model, request, signal, onProgress);
-const load = (model, signal, onProgress) => runModel(model, null, signal, onProgress);
+const load = (model, signal, onProgress) => runModel(model, null, signal, onProgress).then(state);
 
 // will-quit runs only after the editor has accepted the unsaved-work decision.
 app.on("will-quit", (event) => {
@@ -585,4 +586,4 @@ process.on("exit", () => {
 let recovery = app.whenReady().then(recover);
 recovery.catch((error) => console.warn("FLUX recovery:", error.message));
 
-module.exports = { status, install, remove, generate, load, unload, onState, stopServer, LocalError, download, isChecked };
+module.exports = { state, status, install, remove, generate, load, unload, onState, stopServer, LocalError, download, isChecked };

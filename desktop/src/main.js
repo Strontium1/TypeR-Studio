@@ -804,10 +804,11 @@ const localJob = async (event, id, run) => {
   localJobs.set(key, controller);
   const tell = (progress) => { if (!event.sender.isDestroyed()) event.sender.send("local-ai-progress", Object.assign({ id: key }, progress)); };
   try {
-    return { ok: true, value: await run(controller.signal, tell) };
+    const value = await run(controller.signal, tell);
+    return { ok: true, value, runtime: localAI.state() };
   } catch (error) {
     if (!(error instanceof localAI.LocalError)) console.warn("Local Generative Fill:", error);
-    return { ok: false, kind: error.kind || "other", message: String(error.message || error).slice(0, 500) };
+    return { ok: false, kind: error.kind || "other", message: String(error.message || error).slice(0, 500), runtime: localAI.state() };
   } finally {
     localJobs.delete(key);
   }

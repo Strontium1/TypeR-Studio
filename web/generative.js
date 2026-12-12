@@ -894,6 +894,7 @@
     if (signal) signal.addEventListener("abort", stop, { once: true });
     try {
       const answer = await call(id);
+      syncNative(answer?.runtime);
       if (answer && answer.ok) return answer.value;
       const kind = answer && answer.kind;
       if (kind === "cancelled" || (signal && signal.aborted)) throw new DOMException("Aborted", "AbortError");
@@ -1153,7 +1154,7 @@
   };
   const localRemove = (model) => manage(model, "remove", async () => {
     if (runtime.model === model) await releaseLocal();
-    if (isFlux(model)) await desktopAI.remove(model);
+    if (isFlux(model)) syncNative((await desktopAI.remove(model))?.runtime);
     else await askWorker({ task: "remove" });
     if (runtime.failedModel === model) publish("idle");
     window.dispatchEvent(new CustomEvent("typer-local-files", { detail: model }));

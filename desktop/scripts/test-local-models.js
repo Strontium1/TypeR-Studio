@@ -284,3 +284,28 @@ test("a server busy notification cannot reverse a pending unload", async () => {
   await gen.localUnload(flux);
   assert.deepEqual(trace, ["ready", "unloading", "idle"]);
 });
+
+test("the completed native call settles busy state even when IPC events are late", async () => {
+  const { bridge, emit, late } = native();
+  const { gen, fill } = workspace(bridge);
+  await gen.localLoad(flux);
+  const stale = { model: flux, phase: "ready", revision: 3, busy: true, device: "Vulkan0" };
+  bridge.generate = async () => {
+    emit(stale);
+    return { ok: true, value: new Uint8Array(), runtime: { ...stale, revision: 4, busy: false } };
+  };
+  await fill(flux);
+  late(stale);
+  assert.equal(gen.localState().busy, false);
+  bridge.unload = async () => {
+    const during = { model: null, phase: "idle", revision: 6, busy: true };
+    emit(during);
+    return { ok: true, value: during, runtime: { ...during, revision: 7, busy: false } };
+  };
+  await gen.localUnload(flux);
+  assert.equal(gen.localState().model, null);
+  assert.equal(gen.localState().busy, false);
+  late({ model: null, phase: "idle", revision: 6, busy: true });
+  await gen.localLoad(lama);
+  assert.equal(gen.localState().model, lama);
+});

@@ -26,6 +26,9 @@ async function main() {
     assert.equal(state.invalid.ok, false);
     assert.equal(state.invalidFill.ok, false);
     assert.equal(state.unloaded.ok, true);
+    assert.equal(state.unloaded.value.busy, false, "unload response must reflect the drained queue");
+    assert.deepEqual(state.unloaded.runtime, state.last.runtime);
+    assert.equal(state.missing.runtime.busy, false);
     assert.equal(state.last.runtime.model, null);
     assert.deepEqual(run.errors, []);
     console.log("ok local IPC starts idle, rejects unknown models, does not download on load, and permits repeat unload");
