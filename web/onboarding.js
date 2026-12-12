@@ -180,11 +180,11 @@
   const workspaceChoice = (parent, value, way, onPick, more) => {
     const flowPicture = workspaceExample(way);
     const cards = choices(parent, [
-      { id: "solo", title: T("Solo mode"), text: T("One page at a time, as in Photoshop. The other pages wait in the tabs."), extra: (words) => words.prepend(workspaceExample("solo")) },
+      { id: "solo", title: T("Solo mode"), text: T("One page per tab, like Photoshop."), extra: (words) => words.prepend(workspaceExample("solo")) },
       {
         id: "flow",
         title: T("Flow mode"),
-        text: T("Every page of the chapter on one surface, side by side. Move over it freely: the page in the middle of the screen is the one you work on, and the script follows it."),
+        text: T("All chapter pages on one canvas; the script follows the page in view."),
         extra: (words) => {
           words.prepend(flowPicture);
           if (more) more(words);
@@ -518,8 +518,6 @@
           cards.show(direction.value);
           if (mode !== "flow") cards.pick("flow", false);
         });
-        const keys = setup.shortcut("Flow Mode");
-        el("p", "onboard__meta", pane, fill(T("You can switch at any time with {menu}."), { menu: `${T("View")} → ${T("Flow Mode")}${keys ? ` (${keys})` : ""}` }));
         return {
           leave: () => {
             setup.setPreferences({ workspace: mode, flowDirection: direction.value });
@@ -538,9 +536,9 @@
         el("p", "onboard__lead", pane, T("Pick what the wheel does, then try it on the page below."));
         let way = setup.preferences().wheel;
         const HINTS = {
-          pan: T("The wheel scrolls up and down. Alt + wheel zooms, Ctrl or Cmd + wheel scrolls sideways. On a trackpad, two fingers scroll and a pinch zooms."),
-          zoom: T("The wheel zooms. Alt + wheel scrolls up and down, Shift + wheel sideways. On a trackpad, two fingers zoom too, and so does a pinch."),
-          auto: T("A mouse's wheel zooms. Alt + wheel scrolls up and down, Shift + wheel sideways. On a trackpad, two fingers scroll and a pinch zooms."),
+          pan: T("Alt + wheel: zoom · Ctrl + wheel: sideways · Trackpad: 2 fingers scroll, pinch zooms.").replace(/\bCtrl\b/g, setup.IS_MAC ? "Cmd" : "Ctrl"),
+          zoom: T("Alt + wheel: scroll · Shift + wheel: sideways · Trackpad: 2 fingers or pinch to zoom."),
+          auto: T("Alt + wheel: scroll · Shift + wheel: sideways · Trackpad: 2 fingers scroll, pinch zooms."),
         };
         const list = [{ id: "pan", title: T("Like Photoshop") }, { id: "zoom", title: T("Wheel zooms, wheel click moves") }];
         if (!setup.IS_MAC) list.push({ id: "auto", title: T("Mouse zooms, trackpad scrolls") });
@@ -649,10 +647,9 @@
         const keys = setup.shortcut("Free Transform");
         const menu = `${T("Edit")} → ${T("Free Transform")}${keys ? ` (${keys})` : ""}`;
         choices(pane, [
-          { id: "on", title: T("With Transform Controls"), text: T("Drag a handle to resize it, or just outside a corner to rotate it."), extra: example(true) },
-          { id: "off", title: T("Without Transform Controls"), text: fill(T("Nothing covers the lettering: drag to move it. {menu} still resizes and rotates it."), { menu }), extra: example(false) },
+          { id: "on", title: T("With Transform Controls"), text: T("Drag a handle to resize, or outside a corner to rotate."), extra: example(true) },
+          { id: "off", title: T("Without Transform Controls"), text: fill(T("Cleaner view: drag to move, use {menu} to resize or rotate."), { menu }), extra: example(false) },
         ], on ? "on" : "off", (id) => { on = id === "on"; }).box.classList.add("onboard__choices--row");
-        el("p", "onboard__meta", pane, fill(T("You can change this at any time with the “{name}” box, in the Move tool's options."), { name: T("Show Transform Controls") }));
         return {
           leave: () => {
             setup.setPreferences({ transformControls: on });
@@ -666,7 +663,7 @@
       when: () => true,
       title: () => T("Smart Paste"),
       build(pane, state) {
-        el("p", "onboard__lead", pane, T("When you paste a line into a bubble, TypeR sets it to the bubble's shape. Choose what happens to your style's size."));
+        el("p", "onboard__lead", pane, T("Choose how TypeR sizes pasted lines inside bubbles."));
         const was = pasteSettingsOf(state);
         const wasWay = !was.on ? "classic" : was.min >= 1 ? "keep" : "shrink";
         let way = wasWay;
@@ -686,7 +683,7 @@
           {
             id: "shrink",
             title: T("Fit the bubble"),
-            text: T("The text keeps your style's size when it fits, and gets smaller in a small bubble."),
+            text: T("Follows the bubble and shrinks if needed."),
             extra: (words) => {
               pasteExample("shrink")(words);
               const row = el("div", "onboard__row onboard__row--tight", words);
@@ -695,15 +692,12 @@
               el("span", "onboard__meta", row, "%");
             },
           },
-          { id: "keep", title: T("Keep the style's size"), text: T("The lines still follow the bubble's shape, but the text never gets smaller: it can go past the edge of a small bubble."), extra: pasteExample("keep") },
-          { id: "classic", title: T("Classic paste"), text: T("The text goes in at your style's size, without following the bubble's shape."), extra: pasteExample("classic") },
+          { id: "keep", title: T("Keep the style's size"), text: T("Follows the bubble without shrinking the text."), extra: pasteExample("keep") },
+          { id: "classic", title: T("Classic paste"), text: T("Uses your style's size without shaping to the bubble."), extra: pasteExample("classic") },
         ], way, (id) => { way = id; });
         cards.box.classList.add("onboard__choices--row");
         smallest.addEventListener("input", () => { if (way !== "shrink") cards.pick("shrink", false); });
         smallest.addEventListener("change", () => { smallest.value = String(percent()); });
-        el("p", "onboard__meta", pane, touch()
-          ? fill(T("You can change this at any time in {menu}, under “{name}”."), { menu: inMore(T("TypeR Settings")), name: T("Smart Paste") })
-          : fill(T("You can change this at any time in the settings of the TypeR panel (the gear at its bottom), under “{name}”."), { name: T("Smart Paste") }));
         return {
           leave: () => {
             const min = way === "keep" ? 1 : way === "shrink" ? percent() / 100 : was.min;
@@ -720,7 +714,7 @@
       when: () => true,
       title: () => T("Point or paragraph text"),
       build(pane, state) {
-        el("p", "onboard__lead", pane, T("TypeR can paste your lines as point text or as paragraph text. Both look the same at first. The difference shows when words are added:"));
+        el("p", "onboard__lead", pane, T("Both look the same at first; the difference shows when you edit the text:"));
         const was = pasteSettingsOf(state).point;
         let point = was;
         const demo = textKindDemo();
@@ -738,7 +732,6 @@
           {
             id: "point",
             title: T("Point text"),
-            text: T("Each line stays as it is. You choose where it breaks: click, then press Enter."),
             extra: both(demo.point, sides(
               [T("You choose where each line breaks"), T("Lines never move on their own")],
               [T("No hyphenation")],
@@ -747,21 +740,12 @@
           {
             id: "paragraph",
             title: T("Paragraph text"),
-            text: T("The text sits in a box: a line too long breaks by itself at its edge, and the box grows."),
             extra: both(demo.paragraph, sides(
-              [T("Long lines go to the next line by themselves"), T("Allows hyphenation")],
-              [T("A line can break in the wrong spot, leaving one word alone")],
+              [T("Long lines wrap automatically"), T("Allows hyphenation")],
+              [T("A line can break awkwardly")],
             )),
           },
         ], point ? "point" : "paragraph", (id) => { point = id === "point"; }).box.classList.add("onboard__choices--row");
-        // The default chosen here first, then what to do with a text already on a page
-        const where = { tab: T("Insertion"), name: T("Type of pasted text layer"), menu: inMore(T("TypeR Settings")) };
-        const later = touch()
-          ? fill(T("You can change this default at any time in {menu}, under {tab} → “{name}”."), where)
-          : fill(T("You can change this default at any time in the TypeR panel settings (the gear at its bottom), under {tab} → “{name}”."), where);
-        const toPoint = `${T("Layer")} → ${T("Convert to Point Text")}`;
-        const convert = fill(T("To convert text already on a page, use {toPoint} or {toParagraph}."), { toPoint: touch() ? inMore(toPoint) : toPoint, toParagraph: T("Convert to Paragraph Text") });
-        el("p", "onboard__meta", pane, `${later} ${convert}`);
         return {
           leave: () => {
             // Only when changed here: what came with the styles stays otherwise
@@ -867,7 +851,7 @@
             const name = (models.find(([id]) => id === model) || [model, model])[1];
             const mine = ++turn;
             if (!Gen.isFlux(model)) {
-              about.textContent = T("LaMa Manga, without a key. It downloads once (234 MB) the first time it's used, then works offline. It takes no prompt: it redraws the selection from what surrounds it.");
+              about.textContent = T("Free, offline, no prompt. Downloads once (234 MB).");
               return;
             }
             about.textContent = "";
@@ -876,9 +860,8 @@
               const here = now && now.models && now.models[model];
               if (now && !now.available) about.textContent = setup.cantRunText(now, name);
               else {
-                about.textContent = fill(T("{model}, without a key. It downloads once ({size}) the first time it's used, then works offline. It follows your prompt if you write one; without one, it takes the text out."), { model: name, size: setup.sizeText(here ? (here.installed ? here.size : here.download) : 6e9) });
+                about.textContent = fill(T("Free, offline, follows prompts ({size}). Needs 16 GB RAM and a fast GPU or recent Mac."), { size: setup.sizeText(here ? (here.installed ? here.size : here.download) : 6e9) });
                 if (here && here.installed) about.textContent += ` ${T("Already downloaded on this device.")}`;
-                about.textContent += ` ${T("It needs a powerful computer: at least 16 GB of memory, and a good graphics card or a recent Mac. A fill then takes about a minute; without them, much longer.")}`;
               }
             });
           };
@@ -936,11 +919,39 @@
             finally { button.disabled = false; }
           });
         };
-        const list = services.map((service) => (Gen.SERVICES[service].account
-          ? { id: service, title: Gen.SERVICES[service].name, text: T("Uses your Adobe plan's generative credits. Photoshop can stay closed. Experimental connection to Firefly web."), extra: adobeAccount }
+        // The Gemini app's account, signed in the same way
+        const googleAccount = (words) => {
+          const status = el("p", "onboard__meta", words, T("Connect your Google account to use the Gemini app."));
+          const button = el("button", "btn btn--small", words, T("Connect to Google"));
+          button.type = "button";
+          if (Gen.geminiStatus) {
+            Gen.geminiStatus().then((info) => {
+              if (info && info.connected) {
+                status.textContent = T("Connected to the Gemini app");
+                button.hidden = true;
+              }
+            }).catch(() => {});
+          }
+          button.addEventListener("click", async (event) => {
+            event.preventDefault();
+            button.disabled = true;
+            try {
+              const result = await Gen.geminiConnect();
+              if (result?.ok) {
+                status.textContent = T("Connected to the Gemini app");
+                button.hidden = true;
+              } else status.textContent = T("Google connection could not be completed. Try again.");
+            } catch { status.textContent = T("Google connection could not be completed. Try again."); }
+            finally { button.disabled = false; }
+          });
+        };
+        const list = services.map((service) => (service === "gemini"
+          ? { id: service, title: T("Gemini app"), text: T("Uses your Google AI image limits · experimental."), extra: googleAccount }
+          : Gen.SERVICES[service].account
+          ? { id: service, title: Gen.SERVICES[service].name, text: T("Uses Adobe generative credits · experimental."), extra: adobeAccount }
           : Gen.isLocal(service)
           ? { id: service, title: `${setup.serviceName(service)} · ${T("Free of charge")}`, extra: localModel(service) }
-          : { id: service, title: Gen.SERVICES[service].name, text: fill(T("Follows a prompt. Your key stays on this device and goes only to {service}, which bills you."), { service: Gen.SERVICES[service].name }), extra: keyed(service) }));
+          : { id: service, title: Gen.SERVICES[service].name, text: fill(T("Follows prompts. Key stays on this device; billed by {service}."), { service: Gen.SERVICES[service].name }), extra: keyed(service) }));
         list.push({ id: "later", title: T("Later"), text: T("Generative Fill asks for it the first time you use it.") });
         let choice = Gen.ready(saved) ? saved.service : "later";
         const cards = choices(pane, list, choice, (id) => {

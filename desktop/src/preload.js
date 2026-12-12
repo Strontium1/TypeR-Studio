@@ -1,7 +1,8 @@
 // All the page can ask of the app. There's no file access here on purpose: the page goes through
 // the same pickers and handles as in a browser, so a download from the site can do no more here.
 // The exceptions: reading, never writing, the Photoshop plugin's settings files, at fixed places,
-// installing a font file in the user's own font folder, as the plugin's Font FindeR does, and
+// installing a font file in the user's own font folder, as the plugin's Font FindeR does, reading
+// the font files added to the computer's font folders while the app is open, and
 // opening in Photoshop the PSD files the page already holds, in the Photoshop found or the one the
 // user picked in the system's own dialog.
 
@@ -14,6 +15,8 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
   alive: () => ipcRenderer.send("page-alive"),
   ready: () => ipcRenderer.send("page-ready"),
   setMenu: (model) => ipcRenderer.send("set-menu", model),
+  // The menu bar takes submenus (main.js)
+  menuSubmenus: true,
   setStrings: (strings) => ipcRenderer.send("set-strings", strings),
   // The theme's colors for the window's own buttons on Windows and Linux (web/theme.js)
   setTitleBar: (color, symbolColor) => ipcRenderer.send("set-title-bar", color, symbolColor),
@@ -40,11 +43,23 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
       ipcRenderer.removeListener("update-downloading", tell);
     }
   },
+  // Settings > Automatic updates: whether the app looks for new versions on its own
+  autoUpdates: {
+    get: () => ipcRenderer.invoke("auto-updates"),
+    set: (on) => ipcRenderer.invoke("set-auto-updates", on === true),
+  },
   // The Photoshop plugin's storage files on this computer, read only, or null
   findPhotoshopSettings: () => ipcRenderer.invoke("photoshop-settings"),
   // Installs the Font FindeR's fonts for this user, as the Photoshop plugin does: font files
   // only, written in the user's own font folder
+  fixedFontInstall: true,
   installFonts: (fonts) => ipcRenderer.invoke("install-fonts", fonts),
+  // Fonts installed while the app is open, which the page can't see until the app starts again:
+  // the font files added to the computer's font folders since it started ({ file, key }), the
+  // bytes of one of them, read only, and a word when a font folder changes
+  newFonts: () => ipcRenderer.invoke("new-fonts"),
+  readFont: (file) => ipcRenderer.invoke("read-font", file),
+  onFontsChanged: (listener) => ipcRenderer.on("fonts-changed", () => listener()),
   // A question as the window closes (web/feedback.js): said when there is one, then answered
   setFarewell: (on) => ipcRenderer.send("set-farewell", on),
   onFarewell: (listener) => ipcRenderer.on("farewell", () => listener()),
@@ -74,6 +89,8 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
   readImage: (file) => ipcRenderer.invoke("read-image", file),
   // Help > Show Log File: the app's log, shown in the Finder or the Explorer
   showLog: () => ipcRenderer.invoke("show-log"),
+  // The app's crashes since the last time, given once: [{ at, crash }] (stats.js counts them)
+  takeCrashes: () => ipcRenderer.invoke("take-crashes"),
   // What Discord friends see while TypeR Studio is open (Settings > Discord activity): the
   // page says which page it is on, or null for nothing
   discord: {
@@ -92,6 +109,48 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
       const receive = (_event, state) => listener(state);
       ipcRenderer.on("firefly-state", receive);
       return () => ipcRenderer.removeListener("firefly-state", receive);
+    },
+  },
+  // The Gemini app's account (Google AI Pro or Ultra), also in its own session in the main process
+  gemini: {
+    status: () => ipcRenderer.invoke("gemini-status"),
+    connect: () => ipcRenderer.invoke("gemini-connect"),
+    usage: () => ipcRenderer.invoke("gemini-usage"),
+    disconnect: () => ipcRenderer.invoke("gemini-disconnect"),
+    generate: (id, request) => ipcRenderer.invoke("gemini-generate", id, request),
+    cancel: (id) => ipcRenderer.send("gemini-cancel", id),
+    onState: (listener) => {
+      const receive = (_event, state) => listener(state);
+      ipcRenderer.on("gemini-state", receive);
+      return () => ipcRenderer.removeListener("gemini-state", receive);
+    },
+  },
+  upscale: {
+    status: () => ipcRenderer.invoke("upscale", "status"),
+    choose: () => ipcRenderer.invoke("upscale", "choose"),
+    install: () => ipcRenderer.invoke("upscale", "install"),
+    remove: () => ipcRenderer.invoke("upscale", "remove"),
+    read: (key) => ipcRenderer.invoke("upscale", "read", key),
+    installTorch: gpu => ipcRenderer.invoke("upscale", "torch-install", gpu),
+    removeTorch: gpu => ipcRenderer.invoke("upscale", "torch-remove", gpu),
+    loadTorch: (key, gpu) => ipcRenderer.invoke("upscale", gpu ? "torch-gpu-load" : "torch-load", key),
+    addModels: () => ipcRenderer.invoke("upscale", "model-add"),
+    removeModel: key => ipcRenderer.invoke("upscale", "model-remove", key),
+    readModel: key => ipcRenderer.invoke("upscale", "model-read", key),
+    installRuntime: () => ipcRenderer.invoke("upscale", "runtime"),
+    installTrt: () => ipcRenderer.invoke("upscale", "trt-install"),
+    removeTrt: () => ipcRenderer.invoke("upscale", "trt-remove"),
+    loadTrt: key => ipcRenderer.invoke("upscale", "trt-load", key),
+    installCuda: () => ipcRenderer.invoke("upscale", "cuda-install"),
+    removeCuda: () => ipcRenderer.invoke("upscale", "cuda-remove"),
+    loadCuda: key => ipcRenderer.invoke("upscale", "cuda-load", key),
+    cudaTile: tile => ipcRenderer.invoke("upscale", "cuda-tile", tile),
+    stopCuda: () => ipcRenderer.send("upscale-stop"),
+    cancel: () => ipcRenderer.send("upscale-cancel"),
+    onProgress: (listen) => {
+      const receive = (_, data) => listen(data);
+      ipcRenderer.on("upscale-progress", receive);
+      return () => ipcRenderer.removeListener("upscale-progress", receive);
     },
   },
   // Generative Fill with FLUX on this computer: nothing is downloaded until a model is installed

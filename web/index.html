@@ -29,6 +29,8 @@
   <meta name="twitter:image" content="https://typer.hayasaku.fr/og.png">
   <link rel="icon" type="image/png" href="../assets/brand/typer-studio-icon.png">
   <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="upscale.css">
+  <link rel="stylesheet" href="font-fixer.css">
   <link rel="stylesheet" href="sfx.css">
   <link rel="stylesheet" href="guide.css">
   <!-- The theme chosen in Settings > Appearance, before anything is drawn (see app.js) -->
@@ -201,7 +203,7 @@
   <div class="busy" id="busy" role="status" hidden></div>
   <div class="toast" id="toast" role="status" hidden></div>
   <dialog class="modal" id="modal"></dialog>
-  <input type="file" id="file-open" accept=".psd,.psb,.idml,.indd,.indt,.atn,.asl,.sut,.clip,image/png,image/jpeg,image/webp" multiple hidden>
+  <input type="file" id="file-open" accept=".psd,.psb,.idml,.indd,.indt,.atn,.asl,.sut,.clip,image/png,image/jpeg,image/webp,image/tiff,.tif,.tiff" multiple hidden>
   <input type="file" id="file-fonts" accept=".ttf,.otf,.ttc,.otc,.woff,.woff2" multiple hidden>
   <input type="file" id="file-kit" accept=".zip,.json" multiple hidden>
 
@@ -210,10 +212,12 @@
   <script>window.TYPER_I18N.apply()</script>
   <script src="keyclick.js"></script>
   <script src="fonts.js"></script>
+  <script src="font-fixer.js"></script>
   <script src="cjk.js"></script>
   <script src="fontfinder.js"></script>
   <script src="kit.js"></script>
   <script src="inpaint.js"></script>
+  <script src="patch-blend.js"></script>
   <script src="outline.js"></script>
   <script src="textwarp.js"></script>
   <script src="perspective.js"></script>
@@ -226,6 +230,7 @@
   <script src="session.js"></script>
   <script src="recent.js"></script>
   <script src="workspace.js"></script>
+  <script src="upscale.js"></script>
   <script src="generative.js"></script>
   <script>
     // Generative Fill's debug mode (generative-debug.js) is fetched only when asked for, with
@@ -263,6 +268,7 @@
   <script src="onboarding.js"></script>
   <script src="flow.js"></script>
   <script src="across.js"></script>
+  <script src="harmonize.js"></script>
   <script src="app.js"></script>
   <script src="actions.js"></script>
   <script src="styles.js"></script>
@@ -270,6 +276,7 @@
   <script src="swatches.js"></script>
   <script src="sfx.js"></script>
   <script src="retouch.js"></script>
+  <script src="patch-tool.js"></script>
   <script src="quick-select.js"></script>
   <script src="reshape.js"></script>
   <script src="reshape-tool.js"></script>

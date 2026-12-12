@@ -99,8 +99,9 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .menu__item--sub[aria-expanded="true"] { background: rgb(var(--blue-rgb) / 0.3); color: var(--strong); }
 .menu__more { color: var(--muted); font-size: 10px; }
 .menu__item--sub:hover .menu__more, .menu__item--sub[aria-expanded="true"] .menu__more { color: var(--strong); }
-.menu__list--sub { left: 100%; top: -5px; min-width: 210px; }
-.menu__list--sub.is-left { left: auto; right: 100%; }
+/* A menu taller than the window scrolls; its submenus are placed on the window, so it does not cut them */
+.menu > .menu__list, .menu__list--sub { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+.menu__list--sub { position: fixed; min-width: 210px; }
 .mbar__title { position: absolute; left: 50%; transform: translateX(-50%); color: var(--muted); pointer-events: none; white-space: nowrap; }
 .mbar__end { margin-left: auto; display: flex; align-items: center; gap: 22px; padding-right: 2px; }
 .mbar__language { height: 22px; max-width: 130px; background: transparent; border-color: transparent; color: var(--muted); }
@@ -125,6 +126,8 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .obar label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
 .obar label > * { color: var(--text); }
 .obar input[type="number"] { width: 52px; }
+/* A colour's square keeps its size when the bar has more than fits: squeezed, it was a thin line or nothing */
+.obar input[type="color"] { flex: none; }
 .obar__tool { display: flex; align-items: center; gap: 6px; padding-right: 12px; margin-right: 0; border-right: 1px solid var(--line); height: 22px; color: var(--muted); }
 .obar__tool svg { width: 18px; height: 18px; }
 .obar__group { display: inline-flex; gap: 1px; }
@@ -140,7 +143,8 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .font-field[aria-expanded="true"] { outline: 1px solid var(--blue); outline-offset: -1px; }
 .font-menu { position: fixed; z-index: 45; display: flex; flex-direction: column; background: var(--ui); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
 .font-menu__search { flex: none; height: 26px; margin: 6px; }
-.font-menu__list { flex: 1; min-height: 0; margin: 0; padding: 0 0 4px; overflow-y: auto; list-style: none; }
+.font-menu__list { position: relative; flex: 1; min-height: 0; margin: 0; padding: 0 0 4px; overflow-y: auto; list-style: none; }
+.font-menu__spacer { pointer-events: none; }
 .font-menu__head { flex: none; display: flex; align-items: center; gap: 4px; margin: 6px; }
 .font-menu__head .font-menu__search { flex: 1; min-width: 0; margin: 0; }
 .font-menu__filter, .font-menu__star { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 3px; background: none; color: var(--muted); cursor: pointer; }
@@ -148,7 +152,7 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .font-menu__filter:hover, .font-menu__star:hover { background: var(--ui-3); color: var(--text); }
 .font-menu__filter.is-on, .font-menu__star.is-on { color: #f5c542; }
 .font-menu__filter.is-on svg, .font-menu__star.is-on svg { fill: currentColor; }
-.font-menu__item { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 4px 0 10px; color: var(--text); content-visibility: auto; contain-intrinsic-size: auto 30px; }
+.font-menu__item { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 4px 0 10px; color: var(--text); contain: layout style; }
 .font-menu__name { flex: 1; min-width: 0; overflow: hidden; font-size: 16px; line-height: 30px; text-overflow: ellipsis; white-space: nowrap; }
 /* The star shows on the row pointed at, and always on a favourite */
 .font-menu__item .font-menu__star:not(.is-on) { visibility: hidden; }
@@ -285,7 +289,7 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .status.is-under { position: relative; z-index: 1; }
 /* Two fingers zooming on a touch screen: the page alone, to see the text as it will be */
 .stage.is-pinching #over-screen { visibility: hidden; }
-.stage[data-tool="wand"], .stage[data-tool="magicEraser"], .stage[data-tool="clean"], .stage[data-tool="rectangle"], .stage[data-tool="ellipse"], .stage[data-tool="lasso"], .stage[data-tool="polygon"], .stage[data-tool="crop"] { cursor: crosshair; }
+.stage[data-tool="wand"], .stage[data-tool="magicEraser"], .stage[data-tool="clean"], .stage[data-tool="rectangle"], .stage[data-tool="ellipse"], .stage[data-tool="lasso"], .stage[data-tool="polygon"], .stage[data-tool="patch"], .stage[data-tool="crop"] { cursor: crosshair; }
 /* A selection tool that adds, takes away or intersects says so beside its cross, as Photoshop does */
 .stage[data-sel="add"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32' fill='none'%3E%3Cpath stroke='%23fff' stroke-width='3' stroke-linecap='square' d='M12.5 3v6.500m0 6v6.500M3 12.500h6.500m6 0h6.500M18 23.500h7M21.500 20v7'/%3E%3Cpath stroke='%23000' stroke-width='1' d='M12.5 3v6.500m0 6v6.500M3 12.500h6.500m6 0h6.500M18 23.500h7M21.500 20v7'/%3E%3C/svg%3E") 12 12, crosshair; }
 .stage[data-sel="subtract"] { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32' fill='none'%3E%3Cpath stroke='%23fff' stroke-width='3' stroke-linecap='square' d='M12.5 3v6.500m0 6v6.500M3 12.500h6.500m6 0h6.500M18 23.500h7'/%3E%3Cpath stroke='%23000' stroke-width='1' d='M12.5 3v6.500m0 6v6.500M3 12.500h6.500m6 0h6.500M18 23.500h7'/%3E%3C/svg%3E") 12 12, crosshair; }
@@ -333,6 +337,16 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .room__gap { fill: var(--blue-dark); font-size: 9px; font-variant-numeric: tabular-nums; stroke: rgb(255 255 255 / 0.85); stroke-width: 2.5px; stroke-linejoin: round; paint-order: stroke; }
 .room.is-even .room__line { stroke: #12a150; stroke-opacity: 0.8; }
 .room.is-even .room__gap { fill: #0b7a3b; }
+/* What Harmonize Text Sizes did to the texts of the page: a frame around each text changed, with
+   its size before and now; a red broken one and a "!" where a text is still close to its
+   bubble's edge; a grey dotted one and a "?" around a text it couldn't read */
+.harmonized { pointer-events: none; }
+.harmonized__frame { fill: rgb(var(--blue-rgb) / 0.06); stroke: var(--blue); stroke-width: 1.5px; }
+.harmonized__size { fill: var(--blue-dark); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; stroke: rgb(255 255 255 / 0.9); stroke-width: 3px; stroke-linejoin: round; paint-order: stroke; }
+.harmonized.is-tight .harmonized__frame { fill: rgb(208 0 0 / 0.06); stroke: #d00000; stroke-dasharray: 5 3; }
+.harmonized.is-tight .harmonized__size { fill: #b00000; }
+.harmonized.is-unread .harmonized__frame { fill: none; stroke: #777; stroke-dasharray: 1.5 3; }
+.harmonized.is-unread .harmonized__size { fill: #555; }
 .crop-shade { fill: rgba(0, 0, 0, 0.55); fill-rule: evenodd; }
 .crop-grid { fill: none; stroke: rgba(255, 255, 255, 0.45); stroke-width: 1px; shape-rendering: crispEdges; }
 .crop-frame { fill: none; stroke: #fff; stroke-width: 1px; shape-rendering: crispEdges; }
@@ -366,6 +380,17 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .brush-ring { fill: none; stroke: #fff; stroke-width: 1px; }
 .brush-ring--shade { stroke: rgb(0 0 0 / 0.75); }
 .stamp-preview { position: absolute; z-index: 5; border-radius: 50%; transform: translate(-50%, -50%); opacity: 0.85; pointer-events: none; }
+/* The Patch Tool's patch, shown where it goes while it is dragged and until it is done */
+.patch-preview { position: absolute; pointer-events: none; }
+.patch-direction { gap: 0; }
+.patch-direction .btn { border-radius: 0; }
+.patch-direction .btn:first-child { border-radius: 3px 0 0 3px; }
+.patch-direction .btn:last-child { border-radius: 0 3px 3px 0; }
+.patch-direction .btn.is-on { background: var(--blue-dark); color: var(--strong); }
+.patch-preview.is-pixelated { image-rendering: pixelated; }
+.patch-preview.is-working { animation: patch-working 0.8s ease-in-out infinite alternate; }
+@keyframes patch-working { from { opacity: 1; } to { opacity: 0.7; } }
+@media (prefers-reduced-motion: reduce) { .patch-preview.is-working { animation: none; } }
 .stamp-mark { fill: none; stroke: #fff; stroke-width: 1px; shape-rendering: crispEdges; }
 .stamp-mark--shade { stroke: rgb(0 0 0 / 0.75); stroke-width: 3px; stroke-linecap: square; }
 /* The Spot Healing Brush's strokes, dark until healed; the one healing glows */
@@ -444,7 +469,7 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .hud { position: absolute; z-index: 6; padding: 2px 6px; background: rgba(20, 19, 19, 0.92); border-radius: 2px; color: #fff; font-variant-numeric: tabular-nums; pointer-events: none; white-space: pre; }
 
 /* The contextual task bar: a text's main controls, just under it (Window > Contextual Task Bar) */
-.ctxbar { position: absolute; z-index: 7; display: flex; align-items: center; gap: 6px; padding: 4px 5px; background: var(--ui); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); white-space: nowrap; animation: ctxbar-in 0.12s ease-out; }
+.ctxbar { position: absolute; z-index: 7; cursor: default; display: flex; align-items: center; gap: 6px; padding: 4px 5px; background: var(--ui); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); white-space: nowrap; animation: ctxbar-in 0.12s ease-out; }
 .ctxbar[hidden] { display: none; }
 .ctxbar label { display: inline-flex; align-items: center; gap: 3px; }
 .ctxbar .font-field { width: 150px; }
@@ -542,7 +567,7 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 @media (prefers-reduced-motion: reduce) { .ctxbar { animation: none; } }
 
 /* no document yet */
-.start { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; background: var(--ui-darker); }
+.start { position: absolute; inset: 0; z-index: 4; cursor: default; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; background: var(--ui-darker); }
 .start h1 { margin: 0; font-size: 24px; font-weight: 600; line-height: 1.15; letter-spacing: -0.01em; color: var(--text); }
 .start__badge { display: inline-block; margin-left: 8px; padding: 1px 6px; border: 1px solid var(--ui-3); border-radius: 3px; color: var(--muted); font-size: 10px; font-weight: 600; letter-spacing: 0.06em; line-height: 1.4; text-transform: uppercase; vertical-align: middle; }
 .start p { max-width: 46ch; margin: 0; color: var(--muted); font-size: 13px; }
@@ -792,7 +817,13 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 
 /* history */
 .history { flex: 1; min-height: 40px; margin: 0; padding: 0; overflow-y: auto; list-style: none; background: var(--ui-dark); }
-.history li { height: 22px; line-height: 22px; padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; contain: layout style paint; }
+.history li { display: flex; align-items: center; height: 22px; line-height: 22px; padding: 0 10px 0 0; white-space: nowrap; cursor: default; contain: layout style paint; }
+.history__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The History Brush's source, as Photoshop marks it: a box at the left of each step, its brush on the one chosen */
+.history__source { flex: none; display: flex; align-items: center; justify-content: center; width: 22px; height: 100%; margin-right: 4px; border-right: 1px solid var(--ui-2); }
+.history__source svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; visibility: hidden; }
+.history li.is-source .history__source svg { visibility: visible; }
+.history li:not(.is-source) .history__source:hover svg { visibility: visible; opacity: 0.4; }
 .history li:hover { background: var(--ui-2); }
 .history li.is-on { background: var(--blue-dark); color: var(--on-blue); }
 .history li.is-after { color: var(--disabled); }
@@ -914,6 +945,8 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 /* the Library panel (library.js): the brushes, each a stroke of it, and the materials, a grid
    of pictures. Both sit on the light grey of the Styles panel: black ink and white paint show. */
 .pane--library { flex: 0 1 34%; }
+.library__tones { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 6px 4px; }
+.library__search { flex: none; min-width: 0; margin: 4px 6px; }
 .library__tabs { flex: none; display: flex; gap: 1px; padding: 4px 6px 0; background: var(--ui-dark); }
 .library__tab { flex: 1; min-width: 0; padding: 4px 6px; overflow: hidden; border-radius: 3px 3px 0 0; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .library__tab:hover { color: var(--text); }
@@ -1101,6 +1134,12 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .combo > .combo__open:focus-visible, .combo > .combo__open[aria-expanded="true"] { outline: 1px solid var(--blue); outline-offset: -1px; }
 .combo::after { content: ""; position: absolute; right: 5px; top: 50%; margin-top: -2px; border: 4px solid transparent; border-top-color: var(--muted); border-bottom-width: 0; pointer-events: none; }
 .character__row { display: flex; align-items: center; gap: 6px; }
+/* Size and Leading, with the chain that links them between the two */
+.character__sizes { gap: 2px; }
+.character__sizes > label { flex: 1; min-width: 0; }
+.character__sizes > .character__link { flex: none; width: 18px; margin: 0 3px; color: var(--muted); }
+.character__sizes > .character__link.is-on { color: var(--blue-text); }
+.character__sizes > .character__link svg { width: 13px; height: 13px; }
 .character__end { margin-left: auto; }
 .character__sub { padding-left: 22px; }
 .character__label { color: var(--muted); }
@@ -1138,7 +1177,11 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .scrub { cursor: ew-resize; touch-action: none; user-select: none; }
 
 /* notices */
-.busy { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.45); font-size: 14px; }
+.busy { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.45); font-size: 14px; animation: busy-in 0.12s ease-out 0.3s both; }
+/* It holds the clicks at once, but shows only for work that lasts: a short one (joining two
+   pages) doesn't flash the window dark. Opacity, so it still comes while a long task holds the
+   page. */
+@keyframes busy-in { from { opacity: 0; } to { opacity: 1; } }
 .toast { position: fixed; left: 50%; bottom: 40px; z-index: 60; max-width: 80vw; padding: 8px 14px; transform: translateX(-50%); background: var(--ui-darker); border: 1px solid var(--line); border-radius: 3px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); }
 .modal { width: min(440px, calc(100vw - 32px)); max-height: 80vh; padding: 0; background: var(--ui); color: var(--text); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6); }
 .modal::backdrop { background: rgba(0, 0, 0, 0.45); }
@@ -1181,6 +1224,8 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .ff-chip--done { color: #6fcf7f; }
 .ff-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px; background: var(--ui-dark); border: 1px solid var(--line); border-radius: 3px; font-size: 12px; }
 .ff-banner[hidden] { display: none; }
+.ff-reload { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+.ff-reload .ff-btn { flex: none; }
 .ff-search { display: grid; gap: 6px; margin: 6px 0 4px; }
 .modal__body .ff-search input { width: 100%; height: 26px; padding: 0 8px; background: var(--ui-dark); border: 1px solid var(--line); border-radius: 3px; color: var(--text); }
 .ff-search input:focus { outline: 1px solid var(--blue); outline-offset: -1px; }
@@ -1220,6 +1265,10 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .bsave__format.is-on { border-color: var(--blue-dark); }
 .bsave__format.is-off { opacity: 0.55; }
 .modal__body .bsave__name { font-weight: 700; letter-spacing: 0.03em; }
+/* The format, and the name of its subfolder on the same line */
+.bsave__top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-height: 24px; }
+.modal__body .bsave__sub { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
+.modal__body .bsave__sub input { width: 130px; height: 24px; color: var(--text); }
 .bsave__options { display: grid; gap: 8px; padding-left: 21px; }
 .bsave__options:empty { display: none; }
 .bsave__format:not(.is-on) .bsave__options { opacity: 0.4; pointer-events: none; }
@@ -1262,6 +1311,8 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .modal--settings .modal__body .set__row select { width: 240px; }
 .set__folder { display: flex; align-items: center; gap: 4px; }
 .set__folder .btn { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set__unit { display: flex; align-items: center; gap: 6px; }
+.set__unit span { color: var(--muted); font-size: 12px; }
 .modal--settings .modal__body .set__path { overflow-wrap: anywhere; color: var(--text); }
 .modal--settings .modal__body .set__row input.set__switch { position: relative; flex: none; width: 34px; height: 20px; margin: 0; border-radius: 10px; background: var(--ui-3); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25); cursor: pointer; transition: background-color 0.15s ease; -webkit-appearance: none; appearance: none; }
 .set__switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45); transition: transform 0.15s ease; }
@@ -1269,6 +1320,12 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .set__switch:checked::before { transform: translateX(14px); }
 .set__switch:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .set__row:has(.set__switch) { cursor: pointer; }
+/* Under a switch, what turning it off means */
+/* Yellow, and a sign before it so it doesn't hang on the colour alone; the text mixes with the
+   theme's own so it stays readable on a light one */
+.modal--settings .modal__body .set__warning { display: flex; gap: 8px; margin: -2px 0 12px; padding: 8px 10px; border-left: 3px solid #f5c542; border-radius: 4px; background: rgb(245 197 66 / 0.12); color: color-mix(in srgb, #f5c542 50%, var(--text)); }
+.set__warning::before { content: "⚠"; flex: none; color: #f5c542; }
+.set__warning[hidden] { display: none; }
 .modal--settings .modal__body .set__card--fields { gap: 10px; padding: 14px 16px; }
 .modal--settings .modal__body .set__card--fields label { grid-template-columns: 130px minmax(0, 1fr); gap: 12px; }
 .gensettings__heading { margin: 10px 0 0 !important; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
@@ -1287,6 +1344,13 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .gensettings label[hidden] { display: none; }
 .modal__body .gensettings .gensettings__spent { display: flex; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid rgba(0, 0, 0, 0.28); }
 .gensettings__spent span { flex: 1; min-width: 0; }
+.gensettings__local { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 1.4; color: var(--muted); }
+.gensettings__local[hidden] { display: none; }
+.gensettings__local span { flex: 1; min-width: 0; }
+.gensettings__local.is-ready span { color: #81c995; }
+.gensettings__local progress { flex: none; width: 90px; height: 6px; appearance: none; border: 0; border-radius: 3px; overflow: hidden; background: var(--ui-dark); accent-color: var(--blue); }
+.gensettings__local progress::-webkit-progress-bar { background: var(--ui-dark); }
+.gensettings__local progress::-webkit-progress-value { background: var(--blue); }
 .gensettings__credits { display: grid; gap: 8px; padding: 12px; border-radius: 6px; background: var(--ui-dark); }
 .gensettings__credits[hidden], .gensettings__credits [hidden] { display: none; }
 .gensettings__credits progress { width: 100%; height: 8px; appearance: none; border: 0; border-radius: 4px; overflow: hidden; background: var(--ui); accent-color: var(--blue); }
@@ -1523,6 +1587,14 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .levels__values input { width: 62px; height: 24px; text-align: center; font-variant-numeric: tabular-nums; }
 .levels__foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
 .levels__where { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+/* Image > Brightness/Contrast: its two sliders on one grid, however long their names */
+.bc-props { display: grid; grid-template-columns: max-content minmax(0, 1fr) 64px; align-items: center; gap: 10px 8px; }
+.modal__body .bc-props__row { display: contents; }
+.modal__body .bc-props__row input[type="range"] { width: 100%; height: auto; }
+.bc-props > :not(.bc-props__row) { grid-column: 1 / -1; }
+.bc-props__line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.bc-props__line .btn { min-height: 26px; padding: 0 10px; }
+.bc-props__line .btn:disabled { opacity: 0.4; cursor: default; }
 /* Layer > Blending Options: a rail of the effects, each with its switch, and the chosen one's
    settings beside it. The page shows as it is around the window, which moves by its title. */
 .modal.fxdlg { --fx-label: 100px; --fx-hole: var(--ui-dark); width: min(632px, calc(100vw - 16px)); max-width: none; max-height: calc(100dvh - 16px); overflow: hidden; border-radius: 8px; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px rgb(var(--tint-rgb) / 0.04); }

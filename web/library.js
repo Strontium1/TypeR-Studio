@@ -1,4 +1,4 @@
-// The Library panel (Window > Library): brushes and materials brought in from Clip Studio Paint,
+// The Library panel (Window > Library): pictures, brushes and materials,
 // kept from one session to the next.
 //
 //   importing   Import… in the panel, or the files dropped on it or on the page: brushes (.sut),
@@ -31,7 +31,10 @@
   const pane = $("pane-library");
   if (!pane) return;
   const STORE = "typer.web.library";
-  const ACCEPT = ".sut,.clip,.zip,.7z";
+  // Pictures dropped outside the panel still go to Open / Place Embedded.
+  const ACCEPT = ".sut,.clip,.zip,.7z,.png,.jpg,.jpeg,.webp,.tif,.tiff,.psd,.psb";
+  const PICTURE = /\.(png|jpe?g|webp|tiff?|ps[db])$/i;
+  const accepted = (name) => KINDS.test(name) || PICTURE.test(name);
   const KINDS = /\.(sut|clip|zip|7z)$/i;
 
   const make = (tag, className, parent, text) => {
@@ -184,7 +187,7 @@
     return brush;
   };
   const clampSize = (value) => Math.max(1, Math.min(2000, Math.round(value) || 1));
-  const keepBrush = (record) => put("brushes", record).catch(() => {});
+  const keepBrush = (record) => put(record.tone ? "materials" : "brushes", record).catch(() => {});
   const choose = async (record) => {
     const turn = ++choosing;
     if (!record) {
@@ -198,7 +201,7 @@
     }
     let brush;
     try {
-      brush = await brushOf(record);
+      brush = record.tone ? toneBrush(record) : await brushOf(record);
     } catch (error) {
       A.toast(fill(T("{name} can't be read."), { name: record.name }), true);
       return;
@@ -206,7 +209,7 @@
     if (turn !== choosing) return;
     if (!chosen) roundSize = app.brush.size;
     chosen = { record, brush };
-    app.brush.size = clampSize(record.mySize || record.size);
+    app.brush.size = clampSize(record.mySize || record.size || brush.settings.size);
     render();
     A.setTool("brush");
     A.renderOptions();
@@ -255,19 +258,204 @@
     if (!(material.pageWidth > 0 && material.pageHeight > 0)) return 1;
     return Math.min(1, Math.max(doc.width / material.pageWidth, doc.height / material.pageHeight));
   };
+  const pngOf = (canvas) => new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("PNG")));
+  });
+  const savePicture = async (canvas, name, fields = {}) => {
+    const { width, height } = canvas;
+    const ratio = Math.min(1, 96 / Math.max(width, height));
+    const small = PS.newCanvas(Math.max(1, Math.round(width * ratio)), Math.max(1, Math.round(height * ratio)));
+    small.getContext("2d").drawImage(canvas, 0, 0, small.width, small.height);
+    const record = { id: newId(), name, width, height, picture: true, order: Date.now(), thumb: await pngOf(small), ...fields };
+    const png = await pngOf(canvas);
+    await tx(["materials", "pictures"], "readwrite", (t) => {
+      t.objectStore("materials").put(record);
+      t.objectStore("pictures").put({ id: record.id, png });
+    });
+    lib.materials.push(record);
+    return record;
+  };
+  const reveal = (record) => {
+    picked = record;
+    search.value = "";
+    show();
+    setTab("materials");
+    list.querySelector(".is-on")?.scrollIntoView({ block: "nearest" });
+  };
+  const capture = async () => {
+    const doc = app.doc;
+    if (!doc) return A.toast(T("Open a page first."));
+    const { layers, activeIds, selection } = doc.state;
+    const ids = new Set(activeIds.flatMap((id) => Array.from(PS.familyOf(layers, id))));
+    // Keep parent groups for masks and compositing, without their other children.
+    for (const layer of layers.slice().reverse()) if (ids.has(layer.id) && layer.group) ids.add(layer.group);
+    const b = selection ? selection.bounds : { left: 0, top: 0, width: doc.width, height: doc.height };
+    const canvas = PS.newCanvas(b.width, b.height);
+    const ctx = canvas.getContext("2d");
+    ctx.translate(-b.left, -b.top);
+    PS.paintDoc(doc, ctx, { keep: true, x: -b.left, y: -b.top, skip: selection ? null : (layer) => !ids.has(layer.id) });
+    if (selection) {
+      const clip = PS.clipOf(selection, 0, 0);
+      if (clip.canvas) {
+        ctx.globalCompositeOperation = "destination-in";
+        ctx.drawImage(clip.canvas, clip.x, clip.y);
+      }
+    }
+    const box = PS.alphaBounds(canvas);
+    const name = selection ? T("Selection") : layers.find((layer) => activeIds.includes(layer.id))?.name || T("Layers");
+    if (!box) return A.toast(fill(T("{name} is empty: there is nothing to place."), { name }), true);
+    const cropped = PS.newCanvas(box.right - box.left, box.bottom - box.top);
+    cropped.getContext("2d").drawImage(canvas, -box.left, -box.top);
+    const x = (b.left + box.left + cropped.width / 2) / doc.width;
+    const y = (b.top + box.top + cropped.height / 2) / doc.height;
+    try {
+      reveal(await savePicture(cropped, name, { last: { x, y, width: doc.width, sx: 1, sy: 1 } }));
+    } catch (error) {
+      A.toast(fill(T("{name} can't be read."), { name }), true);
+    }
+  };
+  const placePicture = (record, bitmap, doc, at) => {
+    const last = record.last;
+    const fit = Math.min(1, doc.width / bitmap.width, doc.height / bitmap.height);
+    const scale = (record.myScale || 100) / 100;
+    const ratio = last ? doc.width / last.width : fit;
+    const centre = at || (last && [last.x * doc.width, last.y * doc.height]);
+    A.beginPlace(bitmap, record.name, null, centre, {
+      sx: scale * ratio * (last ? last.sx : 1),
+      sy: scale * ratio * (last ? last.sy : 1),
+      remember(x, y, sx, sy) {
+        if (!lib.materials.includes(record)) return;
+        record.last = { x, y, width: doc.width, sx: sx / scale, sy: sy / scale };
+        put("materials", record).catch(() => {});
+      },
+    });
+  };
+  // Page coordinates throughout, including when a stroke is on a shifted layer.
+  const drawTone = (tone, canvas, left, top, color, gradient) => {
+    const { width, height } = canvas;
+    const ctx = canvas.getContext("2d");
+    const { toneAt } = window.TypeRInpaint;
+    let dx, dy, start;
+    if (gradient) {
+      start = gradient.start;
+      dx = gradient.end[0] - start[0];
+      dy = gradient.end[1] - start[1];
+      const length2 = dx * dx + dy * dy;
+      dx /= length2;
+      dy /= length2;
+    }
+    // Bound the temporary pixel buffer even for a full-resolution scan.
+    for (let row = 0; row < height; row += 128) {
+      const strip = ctx.createImageData(width, Math.min(128, height - row));
+      const pixels = strip.data;
+      for (let y = row, i = 0; y < row + strip.height; y++) {
+        for (let x = 0; x < width; x++, i += 4) {
+          const density = gradient ? (left + x - start[0]) * dx + (top + y - start[1]) * dy : undefined;
+          pixels[i] = color.r;
+          pixels[i + 1] = color.g;
+          pixels[i + 2] = color.b;
+          pixels[i + 3] = 255 * toneAt(tone, left + x, top + y, density);
+        }
+      }
+      ctx.putImageData(strip, 0, row);
+    }
+  };
+  const analyse = (payload) => new Promise((resolve, reject) => {
+    const worker = new Worker("inpaint.js");
+    worker.onmessage = ({ data }) => {
+      if (data.ready) return;
+      worker.terminate();
+      if (data.error) reject(new Error(data.error));
+      else resolve(data.result);
+    };
+    worker.onerror = (error) => {
+      worker.terminate();
+      reject(error);
+    };
+    worker.postMessage({ op: "copyTone", payload }, [payload.data.buffer]);
+  });
+  let copying = false;
+  const copyTone = async () => {
+    const doc = app.doc;
+    const selection = doc?.state.selection;
+    if (!selection) return A.toast(T("Make a selection first."));
+    if (copying) return;
+    copying = true;
+    const task = A.actions.background(T("Copy Screentone"));
+    try {
+      const b = selection.bounds;
+      const width = Math.min(320, b.width), height = Math.min(320, b.height);
+      const left = Math.floor(b.xMid - width / 2), top = Math.floor(b.yMid - height / 2);
+      const canvas = PS.newCanvas(width, height);
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, width, height);
+      PS.paintDoc(doc, ctx, { keep: true, x: -left, y: -top });
+      if (selection.mask) {
+        const clip = PS.clipOf(selection, left, top);
+        ctx.globalCompositeOperation = "destination-in";
+        ctx.drawImage(clip.canvas, clip.x, clip.y);
+      }
+      const { data } = ctx.getImageData(0, 0, width, height);
+      const tone = await analyse({ data, width, height, left, top });
+      if (!tone) return A.toast(T("No dot screentone found. Select a clear area with repeating dots."), true);
+      const preview = PS.newCanvas(96, 96);
+      drawTone(tone, preview, 0, 0, { r: 0, g: 0, b: 0 });
+      reveal(await savePicture(preview, T("Screentone") + " " + tone.pitch.toFixed(2) + " px", { tone, tiling: true }));
+    } catch (error) {
+      console.error(error);
+      A.toast(fill(T("{name} can't be read."), { name: T("Screentone") }), true);
+    } finally {
+      copying = false;
+      task.done();
+    }
+  };
+  const fillTone = (record, gradient) => {
+    const doc = app.doc;
+    if (!doc) return A.toast(T("Open a page first."));
+    const selection = doc.state.selection;
+    const b = selection ? selection.bounds : { left: 0, top: 0, width: doc.width, height: doc.height };
+    if (b.width * b.height > MAX_PATTERN) return A.toast(T("This area is too large for a pattern."), true);
+    const bitmap = PS.newCanvas(b.width, b.height);
+    drawTone(record.tone, bitmap, b.left, b.top, app.fg, gradient);
+    if (selection) {
+      const clip = PS.clipOf(selection, b.left, b.top);
+      if (clip.canvas) {
+        const ctx = bitmap.getContext("2d");
+        ctx.globalCompositeOperation = "destination-in";
+        ctx.drawImage(clip.canvas, clip.x, clip.y);
+      }
+    }
+    ops.newLayer(record.name, undefined, { bitmap, left: b.left, top: b.top });
+  };
+  const toneBrush = (record) => ({
+    settings: { blend: "compare", size: 40, hardness: 1, opacity: 1, flow: 1, thickness: 1, gap: 0.1, angle: 0, angleBy: {}, antialias: 1 },
+    paperAt: (x, y) => window.TypeRInpaint.toneAt(record.tone, x, y),
+  });
+
   const place = async (material, at) => {
     const doc = app.doc;
     if (!doc) {
       A.toast(T("Open a page first."));
       return;
     }
+    if (material.tone) return fillTone(material);
     const kept = await one("pictures", material.id);
+    if (app.doc !== doc) return;
     if (!kept) {
       A.toast(fill(T("{name} can't be read."), { name: material.name }), true);
       return;
     }
     A.working(fill(T("Placing {name}…"), { name: material.name }));
     try {
+      if (material.picture) {
+        const picture = await createImageBitmap(kept.png);
+        const bitmap = PS.newCanvas(picture.width, picture.height);
+        bitmap.getContext("2d").drawImage(picture, 0, 0);
+        picture.close();
+        if (app.doc === doc) placePicture(material, bitmap, doc, at);
+        return;
+      }
       const scale = pageScale(material, doc) * ((material.myScale || 100) / 100);
       const w = Math.max(1, Math.round(material.width * scale));
       const h = Math.max(1, Math.round(material.height * scale));
@@ -324,7 +512,7 @@
 
   let importing = false;
   const importFiles = async (list) => {
-    const files = Array.from(list || []).map((entry) => entry.file || entry).filter((file) => file && KINDS.test(file.name));
+    const files = Array.from(list || []).map((entry) => entry.file || entry).filter((file) => file && accepted(file.name));
     if (!files.length) return false;
     if (importing) {
       A.toast(T("An import is already running."));
@@ -342,9 +530,24 @@
     };
     try {
       const payload = [];
-      for (const file of files) payload.push({ name: file.name, bytes: await file.arrayBuffer() });
-      await ask({ op: "import", files: payload }, payload.map((item) => item.bytes), (data) => {
+      const picture = async (file, group = "") => {
+        try {
+          const canvas = await A.pictureOfFile(file);
+          if (!canvas) throw new Error("picture");
+          await savePicture(canvas, file.name.replace(/\.[^.]+$/, ""), { group, order: order++ });
+          counts.materials++;
+          renderSoon();
+        } catch (error) {
+          counts.skipped.push({ name: file.name, why: "unread" });
+        }
+      };
+      for (const file of files) {
+        if (PICTURE.test(file.name)) await picture(file);
+        else payload.push({ name: file.name, bytes: await file.arrayBuffer() });
+      }
+      if (payload.length) await ask({ op: "import", files: payload }, payload.map((item) => item.bytes), (data) => {
         if (data.type === "progress") task.say(fill(T("Importing {name}…"), { name: data.name }));
+        else if (data.type === "picture") later(() => picture(data.file, data.group));
         else if (data.type === "skipped") counts.skipped.push(data);
         else if (data.type === "brush") {
           if (data.file) {
@@ -406,6 +609,25 @@
     button.addEventListener("click", () => setTab(id));
     tabButtons[id] = { button, label };
   });
+  const search = make("input", "library__search", pane);
+  search.type = "search";
+  search.placeholder = T("Search…");
+  search.addEventListener("input", () => render());
+  const toneTools = make("div", "library__tones", pane);
+  const toneAction = (label, run) => {
+    const button = make("button", "btn btn--small", toneTools, T(label));
+    button.type = "button";
+    button.title = T(label);
+    button.addEventListener("click", run);
+    return button;
+  };
+  const copyButton = toneAction("Copy Screentone", copyTone);
+  const paintButton = toneAction("Brush", () => choose(picked));
+  const gradientButton = toneAction("Gradient", () => {
+    if (!app.doc) return A.toast(T("Open a page first."));
+    const record = picked;
+    window.TypeRRetouch.toneGradient(record.name, (drag) => fillTone(record, drag));
+  });
   const list = make("div", "library", pane);
   list.setAttribute("role", "listbox");
   const foot = make("div", "layers__foot library__foot", pane);
@@ -428,6 +650,8 @@
     return button;
   };
   const importButton = footButton("import", "Import Brushes and Materials…", () => input.click());
+  const captureButton = footButton("place", "Add Layers or Selection to Library", capture);
+  captureButton.innerHTML = SVG('<path d="M2 5l6-3 6 3-6 3zM2 8l6 3 2-1M2 11l6 3M12 9v6M9 12h6"/>');
   const placeButton = footButton("place", "Place on the Page", () => {
     if (picked) place(picked);
   });
@@ -468,7 +692,7 @@
     const materials = records.filter((record) => lib.materials.includes(record));
     lib.brushes = lib.brushes.filter((record) => !brushes.includes(record));
     lib.materials = lib.materials.filter((record) => !materials.includes(record));
-    if (chosen && brushes.includes(chosen.record)) choose(null);
+    if (chosen && records.includes(chosen.record)) choose(null);
     if (picked && materials.includes(picked)) picked = null;
     records.forEach((record) => forget(record.id));
     // A brush's file goes when no brush of the library is read from it any more
@@ -484,7 +708,7 @@
     render();
   };
   const removePicked = () => {
-    if (prefs.tab === "brushes" && chosen) remove([chosen.record]);
+    if (prefs.tab === "brushes" && chosen && !chosen.record.tone) remove([chosen.record]);
     else if (prefs.tab === "materials" && picked) remove([picked]);
   };
   const menuFor = (event, items) => {
@@ -513,13 +737,33 @@
     if (record) row.addEventListener("contextmenu", (event) => menuFor(event, [{ label: "Delete", action: () => remove([record]) }]));
     return row;
   };
+  const rename = (record) => {
+    const input = make("input", "library__search");
+    search.after(input);
+    search.hidden = true;
+    input.value = record.name;
+    input.focus();
+    input.select();
+    input.onkeydown = (event) => {
+      if (event.key === "Escape") input.value = record.name;
+      if (event.key === "Enter" || event.key === "Escape") input.blur();
+    };
+    input.onblur = () => {
+      search.hidden = false;
+      input.remove();
+      if (!input.value.trim() || !lib.materials.includes(record)) return;
+      record.name = input.value.trim();
+      put("materials", record).catch(() => {});
+      reveal(record);
+    };
+  };
   const materialTile = (record, parent) => {
     const tile = make("button", "library__tile", parent);
     tile.type = "button";
     tile.setAttribute("role", "option");
     tile.classList.toggle("is-on", picked === record);
     tile.classList.toggle("is-pattern", Boolean(record.tiling));
-    tile.title = `${record.name} (${record.width} × ${record.height} px)`;
+    tile.title = record.tone ? record.name + " · " + T("Fill") : `${record.name} (${record.width} × ${record.height} px)`;
     const img = make("img", "", tile);
     img.alt = record.name;
     img.src = urlOf(record);
@@ -534,16 +778,18 @@
     });
     tile.addEventListener("click", () => {
       picked = record;
-      render();
+      list.querySelector(".is-on")?.classList.remove("is-on");
+      tile.classList.add("is-on");
+      updateFoot();
     });
     tile.addEventListener("dblclick", () => place(record));
-    tile.addEventListener("contextmenu", (event) => menuFor(event, [{ label: "Place on the Page", action: () => place(record) }, null, { label: "Delete", action: () => remove([record]) }]));
+    tile.addEventListener("contextmenu", (event) => menuFor(event, [{ label: "Place on the Page", action: () => place(record) }, { label: "Rename", action: () => rename(record) }, null, { label: "Delete", action: () => remove([record]) }]));
     return tile;
   };
   let dragged = null;
   const groupHead = (name, records, parent) => {
     const key = `${prefs.tab}:${name}`;
-    const open = !prefs.closed[key];
+    const open = !prefs.closed[key] || (prefs.tab === "materials" && search.value.trim());
     const headEl = make("button", "library__ghead", parent);
     headEl.type = "button";
     headEl.setAttribute("aria-expanded", open ? "true" : "false");
@@ -578,23 +824,33 @@
     if (brushes) brushRow(null, list);
     if (!records.length && lib.ready) {
       const empty = make("div", "library__empty", list);
-      make("p", "", empty, T(brushes ? "Bring in your Clip Studio Paint brushes (.sut), alone or in a .zip: they paint with the Brush (B)." : "Bring in Clip Studio Paint materials (.clip), alone or in a .zip: bubbles, pictures and screentones to place on the page."));
+      make("p", "", empty, T(brushes ? "Bring in your Clip Studio Paint brushes (.sut), alone or in a .zip: they paint with the Brush (B)." : "Bring in Clip Studio Paint materials (.clip), alone or in a .zip: bubbles, pictures and screentones to place on the page.") + (brushes ? "" : " PNG, JPEG, WebP, PSD, PSB."));
       const button = make("button", "btn", empty, T("Import…"));
       button.type = "button";
       button.addEventListener("click", () => input.click());
     }
-    groupsOf(records).forEach((items, name) => {
+    search.hidden = brushes;
+    const query = brushes ? "" : search.value.trim().toLocaleLowerCase();
+    groupsOf(records.filter((item) => !query || item.name.toLocaleLowerCase().includes(query))).forEach((items, name) => {
       const open = name ? groupHead(name, items, list) : true;
       if (!open) return;
       const body = make("div", brushes ? "library__body" : "library__body library__grid", list);
       items.forEach((record) => (brushes ? brushRow(record, body) : materialTile(record, body)));
     });
     list.scrollTop = at;
+    updateFoot();
+  };
+  const updateFoot = () => {
+    const brushes = prefs.tab === "brushes";
+    toneTools.hidden = brushes;
+    copyButton.title = T("Copy Screentone") + " (" + A.setup.shortcut("Copy Screentone") + ")";
+    paintButton.hidden = gradientButton.hidden = !picked?.tone;
+    captureButton.hidden = brushes;
     placeButton.hidden = brushes;
     placeButton.disabled = !picked;
-    scaleBox.hidden = brushes || !picked;
+    scaleBox.hidden = brushes || !picked || Boolean(picked.tone);
     if (picked) scaleInput.value = picked.myScale || 100;
-    trashButton.disabled = brushes ? !chosen : !picked;
+    trashButton.disabled = brushes ? !chosen || Boolean(chosen.record.tone) : !picked;
     importButton.disabled = importing;
   };
   let renderTimer = 0;
@@ -625,7 +881,7 @@
     if (!event.dataTransfer.files || !event.dataTransfer.files.length) return;
     event.preventDefault();
     event.stopPropagation();
-    if (Array.from(event.dataTransfer.files).some((file) => KINDS.test(file.name))) importFiles(event.dataTransfer.files);
+    if (Array.from(event.dataTransfer.files).some((file) => accepted(file.name))) importFiles(event.dataTransfer.files);
     else A.toast(T("Nothing to import was found in these files."));
   });
   const stage = $("stage");
@@ -681,6 +937,7 @@
   };
 
   window.TypeRLibrary = {
+    copyTone,
     preset,
     rgbOf,
     options,
@@ -691,6 +948,13 @@
     show,
     chosen: () => (chosen ? chosen.record : null),
     choose,
+    // The number keys (app.js): the chosen brush's Opacity, 1 to 100
+    setOpacity(percent) {
+      if (!chosen) return;
+      chosen.record.myOpacity = Math.max(1, Math.min(100, Math.round(percent)));
+      keepBrush(chosen.record);
+      A.renderOptions();
+    },
   };
 
   let loadingLib = null;

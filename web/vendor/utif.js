@@ -650,15 +650,18 @@ UTIF.decode._decodeOldJPEG = function(img, data, off, len, tgt, toff)
 	if(img["t262"] && img["t262"][0] == 6)  img["t262"][0] = 2;
 }
 
+// TypeR: report decoded lengths and stop on truncated blocks (see tiff.js).
 UTIF.decode._decodePackBits = function(data, off, len, tgt, toff)
 {
-	var sa = new Int8Array(data.buffer), ta = new Int8Array(tgt.buffer), lim = off+len;
+	var sa = new Int8Array(data.buffer, data.byteOffset, data.byteLength), ta = new Int8Array(tgt.buffer), lim = off+len;
 	while(off<lim)
 	{
 		var n = sa[off];  off++;
+		if(off+(n>=0?n+1:n===-128?0:1)>lim) throw Error("PackBits");
 		if(n>=0  && n<128)    for(var i=0; i< n+1; i++) {  ta[toff]=sa[off];  toff++;  off++;   }
 		if(n>=-127 && n<0) {  for(var i=0; i<-n+1; i++) {  ta[toff]=sa[off];  toff++;           }  off++;  }
 	}
+	return toff;
 }
 
 UTIF.decode._decodeThunder = function(data, off, len, tgt, toff)
@@ -712,12 +715,18 @@ UTIF.decode._decodeG4 = function(data, off, slen, tgt, toff, w, fo)
 	var U = UTIF.decode, boff=off<<3, len=0, wrd="";	// previous starts with 1
 	var line=[], pline=[];  for(var i=0; i<w; i++) pline.push(0);  pline=U._makeDiff(pline);
 	var a0=0, a1=0, a2=0, b1=0, b2=0, clr=0;
-	var y=0, mode="", toRead=0;
+	var y=0, mode="", toRead=0, cursor=0;
 	var bipl = Math.ceil(w/8)*8;
 
 	while((boff>>>3)<off+slen)
 	{
-		b1 = U._findDiff(pline, a0+(a0==0?0:1), 1-clr), b2 = U._findDiff(pline, b1, clr);	// could be precomputed
+		// TypeR: advance through the reference row once, even on dense screentones.
+		if(mode=="" && wrd=="") {
+			if(a0==0) cursor=0;
+			while(pline[cursor] < a0+(a0==0?0:1)) cursor+=2;
+			var first = cursor + (pline[cursor+1]==clr ? 2 : 0);
+			b1 = pline[first];  b2 = Math.min(w, pline[first+2] || w);
+		}
 		var bit =0;
 		if(fo==1) bit = (data[boff>>>3]>>>(7-(boff&7)))&1;
 		if(fo==2) bit = (data[boff>>>3]>>>(  (boff&7)))&1;
@@ -742,8 +751,9 @@ UTIF.decode._decodeG4 = function(data, off, slen, tgt, toff, w, fo)
 			clr=0;  y++;  a0=0;
 			pline=U._makeDiff(line);  line=[];
 		}
-		//if(wrd.length>150) {  log(wrd);  break;  throw "e";  }
+		if(y*bipl/8>=tgt.length || wrd.length>24 || line.length>w) break;
 	}
+	return y*bipl/8;
 }
 
 UTIF.decode._findDiff = function(line, x, clr) {  for(var i=0; i<line.length; i+=2) if(line[i]>=x && line[i+1]==clr)  return line[i];  }
@@ -822,7 +832,8 @@ UTIF.decode._decodeLZW = function(data, off, tgt, toff)
 {
 	if(UTIF.decode._lzwTab==null)
 	{
-		var tb=new Uint32Array(0xffff), tn=new Uint16Array(0xffff), chr=new Uint8Array(2e6);
+		// TypeR: a uniform strip can build all 3838 strings, each a byte longer.
+		var tb=new Uint32Array(4096), tn=new Uint16Array(4096), chr=new Uint8Array(8*1024*1024);
 		for(var i=0; i<256; i++) { chr[i<<2]=i;  tb[i]=i<<2;  tn[i]=1;  }
 		UTIF.decode._lzwTab = [tb,tn,chr];
 	}
@@ -837,6 +848,7 @@ UTIF.decode._decodeLZW = function(data, off, tgt, toff)
 		v = (data[boff>>>3]<<16) | (data[(boff+8)>>>3]<<8) | data[(boff+16)>>>3];
 		Code = ( v>>(24-(boff&7)-bits) )    &   ((1<<bits)-1);  boff+=bits;
 
+		if(boff>data.length*8 || toff>tgt.length || Code>totl || totl>4096 || chrl>=chr.length) throw Error("LZW");
 		if(Code==EoiCode) break;
 		if(Code==ClearCode)
 		{
@@ -844,6 +856,7 @@ UTIF.decode._decodeLZW = function(data, off, tgt, toff)
 
 			v = (data[boff>>>3]<<16) | (data[(boff+8)>>>3]<<8) | data[(boff+16)>>>3];
 			Code = ( v>>(24-(boff&7)-bits) )    &   ((1<<bits)-1);  boff+=bits;
+			if(boff>data.length*8 || (Code>255 && Code!=EoiCode)) throw Error("LZW");
 			if(Code==EoiCode) break;
 			tgt[toff]=Code;  toff++;
 		}
@@ -883,6 +896,7 @@ UTIF.decode._decodeLZW = function(data, off, tgt, toff)
 		}
 		OldCode = Code;
 	}
+	return toff;
 }
 
 UTIF.decode._copyData = function(s,so,t,to,l) {  for(var i=0;i<l;i+=4) {  t[to+i]=s[so+i];  t[to+i+1]=s[so+i+1];  t[to+i+2]=s[so+i+2];  t[to+i+3]=s[so+i+3];  }  }

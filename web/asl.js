@@ -234,6 +234,8 @@
   const colorIn = (v) => {
     if (!isObject(v)) return null;
     const k = (key) => n(v, key, 0);
+    // Photoshop writes some RGB colours as unit floats, which may go a little past 0 and 1
+    if (same(v.classId, "RGBC") && get(v, "redFloat")) return { r: byte(k("redFloat") * 255), g: byte(k("greenFloat") * 255), b: byte(k("blueFloat") * 255) };
     if (same(v.classId, "RGBC")) return { r: byte(k("Rd  ")), g: byte(k("Grn ")), b: byte(k("Bl  ")) };
     if (same(v.classId, "Grsc")) {
       const g = byte(255 - (k("Gry ") / 100) * 255);

@@ -27,20 +27,6 @@
 
   /* ------------------------------- loading ------------------------------- */
 
-  const scripts = new Map();
-  const loadScript = (src) => {
-    if (!scripts.has(src)) {
-      scripts.set(src, new Promise((resolve, reject) => {
-        const script = document.createElement("script");
-        script.src = src;
-        script.onload = resolve;
-        script.onerror = () => reject(new Error(`${src} did not load.`));
-        document.head.appendChild(script);
-      }));
-    }
-    return scripts.get(src);
-  };
-
   // indd-utils: the .indd in, the .idml out, with InDesign's previews of the linked pictures
   let converter = null;
   const inddConverter = () => {
@@ -542,19 +528,6 @@
 
   const canvasOf = (width, height) => PS().newCanvas(Math.max(1, Math.round(width)), Math.max(1, Math.round(height)));
 
-  const decodeTiff = async (bytes) => {
-    if (!window.pako) await loadScript("vendor/pako_inflate.min.js");
-    if (!window.UTIF) await loadScript("vendor/utif.js");
-    const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-    const ifds = window.UTIF.decode(buffer);
-    const ifd = ifds.find((entry) => entry.t256 && entry.t257) || ifds[0];
-    window.UTIF.decodeImage(buffer, ifd, ifds);
-    const rgba = window.UTIF.toRGBA8(ifd);
-    const canvas = canvasOf(ifd.width, ifd.height);
-    canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, ifd.width * ifd.height * 4), ifd.width, ifd.height), 0, 0);
-    return canvas;
-  };
-
   const decodePsd = async (bytes) => {
     const lib = await window.TypeRPSD.library();
     const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
@@ -580,7 +553,7 @@
   const decodePicture = async (bytes) => {
     if (!bytes || bytes.length < 8) return null;
     if (bytes[0] === 0x38 && bytes[1] === 0x42 && bytes[2] === 0x50 && bytes[3] === 0x53) return decodePsd(bytes);
-    if ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 42) || (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[3] === 42)) return decodeTiff(bytes);
+    if ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 42) || (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[3] === 42)) return (await PS().decodeTiff(new Blob([bytes]))).bitmap;
     if (bytes[0] === 0x25 && bytes[1] === 0x50) return null; // %PDF, %!PS
     try {
       const bitmap = await createImageBitmap(new Blob([bytes]));

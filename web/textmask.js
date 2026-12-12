@@ -178,9 +178,144 @@
     const data = ctx.getImageData(0, 0, page.width, page.height).data;
     const mask = new Uint8Array(page.width * page.height);
     for (let i = 0; i < mask.length; i++) mask[i] = data[i * 4] >= 128 ? 1 : 0;
+    try {
+      ellipses(mask, page.data, page.width, page.height);
+    } catch (error) {
+      console.warn("TypeR web: the dots of the page could not be looked for", error);
+    }
     const count = response.headers.get("x-detections");
     const seconds = response.headers.get("x-seg-seconds");
     return { mask, count: count === null ? null : Number(count), seconds: seconds === null ? null : Number(seconds) };
+  };
+
+  /* --------------------------- the dots the model leaves --------------------------- */
+
+  // A balloon that only says "……" is often not seen as text by the model: its dots are found
+  // here, by what they are. Small dark marks about as wide as tall, three to twelve of the same
+  // size in a row or a column, evenly spaced, alone on a light background: nothing dark beside
+  // the row (a tone's dots have neighbours all around, a dotted line goes on). Their pixels are
+  // added to `mask` (one byte a pixel), which is returned; `rgba`, the page.
+  const DARK = 128;
+  const ellipses = (mask, rgba, w, h) => {
+    const size = w * h;
+    if (!rgba || rgba.length < size * 4 || mask.length !== size) return mask;
+    // A dot's size goes with the page's: its long side, but not a webtoon's strip, many screens
+    // long with letters no larger
+    const side = Math.min(Math.max(w, h), Math.min(w, h) * 1.5);
+    const least = Math.max(2, Math.round(side * 0.0012));
+    const most = Math.max(8, Math.round(side * 0.012));
+    const lum = (i) => rgba[i * 4] * 0.299 + rgba[i * 4 + 1] * 0.587 + rgba[i * 4 + 2] * 0.114;
+    const dark = new Uint8Array(size);
+    for (let i = 0; i < size; i++) dark[i] = lum(i) < DARK ? 1 : 0;
+    // The dark marks, each with its number; only the small ones are kept as dots
+    const label = new Int32Array(size);
+    const stack = new Int32Array(size);
+    const dots = [];
+    let next = 0;
+    for (let start = 0; start < size; start++) {
+      if (!dark[start] || label[start]) continue;
+      next += 1;
+      let top = 0;
+      let count = 0;
+      let x0 = w;
+      let y0 = h;
+      let x1 = -1;
+      let y1 = -1;
+      stack[top++] = start;
+      label[start] = next;
+      while (top) {
+        const i = stack[--top];
+        const x = i % w;
+        const y = (i - x) / w;
+        count++;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+        const ya = y > 0 ? y - 1 : 0;
+        const yb = y < h - 1 ? y + 1 : y;
+        const xa = x > 0 ? x - 1 : 0;
+        const xb = x < w - 1 ? x + 1 : x;
+        for (let ny = ya; ny <= yb; ny++) {
+          for (let nx = xa; nx <= xb; nx++) {
+            const n = ny * w + nx;
+            if (dark[n] && !label[n]) { label[n] = next; stack[top++] = n; }
+          }
+        }
+      }
+      const bw = x1 - x0 + 1;
+      const bh = y1 - y0 + 1;
+      if (bw < least || bh < least || bw > most || bh > most) continue;
+      if (bw > bh * 1.7 || bh > bw * 1.7 || count < bw * bh * 0.55) continue;
+      dots.push({ id: next, x0, y0, x1, y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, d: (bw + bh) / 2 });
+    }
+    if (dots.length < 3) return mask;
+    // Nothing dark just beside a dot, across the row it would be in: most of a tone's dots stop here
+    const clear = (dot, row) => {
+      const reach = Math.ceil(dot.d * 1.5);
+      const left = row ? dot.x0 : Math.max(0, dot.x0 - reach);
+      const right = row ? dot.x1 : Math.min(w - 1, dot.x1 + reach);
+      const up = row ? Math.max(0, dot.y0 - reach) : dot.y0;
+      const down = row ? Math.min(h - 1, dot.y1 + reach) : dot.y1;
+      for (let y = up; y <= down; y++) {
+        for (let x = left; x <= right; x++) {
+          const i = y * w + x;
+          if (dark[i] && label[i] !== dot.id && !mask[i]) return false;
+        }
+      }
+      return true;
+    };
+    // Rows first, then columns (`u` along, `v` across)
+    const found = [];
+    const used = new Set();
+    [["cx", "cy"], ["cy", "cx"]].forEach(([u, v]) => {
+      const sorted = dots.filter((dot) => !used.has(dot.id) && clear(dot, u === "cx")).sort((a, b) => a[u] - b[u]);
+      const taken = new Set();
+      sorted.forEach((first, at) => {
+        if (taken.has(first.id)) return;
+        const chain = [first];
+        let step = 0;
+        for (let k = at + 1; k < sorted.length; k++) {
+          const last = chain[chain.length - 1];
+          const dot = sorted[k];
+          const gap = dot[u] - last[u];
+          if (gap > last.d * 3.5 || (step && gap > step * 1.3)) break;
+          if (taken.has(dot.id) || Math.abs(dot[v] - last[v]) > last.d * 0.35 || Math.abs(dot.d - last.d) > last.d * 0.35) continue;
+          if (gap < last.d * 1.15 || (step && gap < step * 0.7)) continue;
+          if (!step) step = gap;
+          chain.push(dot);
+        }
+        if (chain.length < 3 || chain.length > 12) return;
+        // Alone: around the row, only the light background, the row's own dots and text already found
+        const d = Math.max(...chain.map((dot) => dot.d));
+        const mine = new Set(chain.map((dot) => dot.id));
+        const left = Math.max(0, Math.floor(Math.min(...chain.map((dot) => dot.x0)) - (u === "cx" ? d : d * 1.5)));
+        const right = Math.min(w - 1, Math.ceil(Math.max(...chain.map((dot) => dot.x1)) + (u === "cx" ? d : d * 1.5)));
+        const up = Math.max(0, Math.floor(Math.min(...chain.map((dot) => dot.y0)) - (u === "cx" ? d * 1.5 : d)));
+        const down = Math.min(h - 1, Math.ceil(Math.max(...chain.map((dot) => dot.y1)) + (u === "cx" ? d * 1.5 : d)));
+        let around = 0;
+        let light = 0;
+        for (let y = up; y <= down; y++) {
+          for (let x = left; x <= right; x++) {
+            const i = y * w + x;
+            if (mask[i] || mine.has(label[i])) continue;
+            if (dark[i]) return;
+            around++;
+            if (lum(i) >= LIGHT) light++;
+          }
+        }
+        if (!around || light < around * 0.9) return;
+        chain.forEach((dot) => { taken.add(dot.id); used.add(dot.id); });
+        found.push(chain);
+      });
+    });
+    if (!found.length) return mask;
+    found.forEach((chain) => chain.forEach((dot) => {
+      for (let y = dot.y0; y <= dot.y1; y++) {
+        for (let x = dot.x0; x <= dot.x1; x++) if (label[y * w + x] === dot.id) mask[y * w + x] = 1;
+      }
+    }));
+    return mask;
   };
 
   /* ------------------------------ the mask's areas ------------------------------ */
@@ -1140,5 +1275,5 @@
   // False only once the service has missed several times in a row
   const available = () => health !== "down";
 
-  window.TypeRTextMask = { API, load, enabled, available, watch, detect, dilate, split, textAreas, plainOf, areasOf, TextMaskError };
+  window.TypeRTextMask = { API, load, enabled, available, watch, detect, ellipses, dilate, split, textAreas, plainOf, areasOf, TextMaskError };
 })();

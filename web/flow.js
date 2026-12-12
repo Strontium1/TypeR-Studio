@@ -105,11 +105,16 @@
 
     /* ---- the pages and where they are ---- */
 
+    const dropHalves = (slot) => {
+      (slot.halves || []).forEach((half) => (half.width = half.height = 0));
+      slot.halves = [];
+    };
     const drop = (slot) => {
       const { picture } = slot;
       slot.picture = null;
       slot.long = 0;
       slot.shot = null;
+      dropHalves(slot);
       if (!picture) return;
       if (picture.close) picture.close();
       else picture.width = picture.height = 0;
@@ -429,19 +434,17 @@
       }).catch(() => {});
     };
 
-    const small = (source, width, height, longest) => {
+    // Made smaller in halves when its screentones would beat into a moiré (see PS.smaller)
+    const small = (source, width, height, longest, tones) => {
       const scale = Math.min(1, longest / Math.max(width, height));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(width * scale));
-      canvas.height = Math.max(1, Math.round(height * scale));
-      const ctx = canvas.getContext("2d");
-      ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-      return canvas;
+      return PS.smaller(source, width * scale, height * scale, tones);
     };
-    const setPicture = (slot, picture) => {
+    // `tones`: the page has screentones (PS.toned), and its picture, larger than it shows most
+    // of the time, is made smaller on screen with as much care (PS.drawSmall)
+    const setPicture = (slot, picture, tones) => {
       drop(slot);
       slot.picture = picture;
+      slot.tones = Boolean(tones);
       slot.long = Math.max(picture.width, picture.height);
       slot.shot = slot.doc ? slot.doc.state : null;
       slot.failed = 0;
@@ -459,29 +462,32 @@
         PS.paintDoc(doc, scratch.getContext("2d"), {});
         source = scratch;
       }
-      setPicture(slot, small(source, doc.width, doc.height, longest));
+      const tones = PS.toned(source);
+      setPicture(slot, small(source, doc.width, doc.height, longest, tones), tones);
       if (scratch) scratch.width = scratch.height = 1;
     };
     // A file the worker can't picture (a PSD without Photoshop's own picture): read as to open
     // it, drawn, and let go
     const readWhole = async (file, longest) => {
-      if (/\.ps[db]$/i.test(file.name)) {
+      if (/\.ps[db]$/i.test(file.name) || PS.isTiff(file)) {
         const doc = await ops.readDetached(file, file.name);
         try {
           const scratch = document.createElement("canvas");
           scratch.width = doc.width;
           scratch.height = doc.height;
           PS.paintDoc(doc, scratch.getContext("2d"), {});
-          const picture = small(scratch, doc.width, doc.height, longest);
+          const tones = PS.toned(scratch);
+          const picture = small(scratch, doc.width, doc.height, longest, tones);
           scratch.width = scratch.height = 1;
-          return { width: doc.width, height: doc.height, bitmap: picture };
+          return { width: doc.width, height: doc.height, bitmap: picture, tones };
         } finally {
           ops.dropDetached(doc);
         }
       }
       const full = await createImageBitmap(file);
-      const picture = small(full, full.width, full.height, longest);
-      const made = { width: full.width, height: full.height, bitmap: picture };
+      const tones = PS.toned(full);
+      const picture = small(full, full.width, full.height, longest, tones);
+      const made = { width: full.width, height: full.height, bitmap: picture, tones };
       full.close();
       return made;
     };
@@ -503,7 +509,7 @@
         if (made.bitmap.close) made.bitmap.close();
         return;
       }
-      setPicture(slot, made.bitmap);
+      setPicture(slot, made.bitmap, made.tones);
       if (made.width !== slot.w || made.height !== slot.h || !slot.sized) {
         slot.w = made.width;
         slot.h = made.height;
@@ -527,7 +533,8 @@
     const shrink = (slot) => {
       const { picture } = slot;
       if (!picture || slot.long <= BASE * 1.5) return false;
-      const made = small(picture, picture.width, picture.height, BASE);
+      const made = small(picture, picture.width, picture.height, BASE, slot.tones);
+      dropHalves(slot);
       if (picture.close) picture.close();
       else picture.width = picture.height = 0;
       slot.picture = made;
@@ -696,7 +703,8 @@
         }
         ctx.fillStyle = slot.picture ? "#fff" : colors.blank;
         ctx.fillRect(x, y, width, box.height);
-        if (slot.picture) ctx.drawImage(slot.picture, x, y, width, box.height);
+        if (slot.picture && slot.tones && width * host.dpr() < slot.picture.width) PS.drawSmall(ctx, slot.picture, slot.halves, x, y, width, box.height, 1 / host.dpr());
+        else if (slot.picture) ctx.drawImage(slot.picture, x, y, width, box.height);
         frame(ctx, x, y, width, box.height, seam && seam.side);
       });
       pump();

@@ -46,7 +46,7 @@
   // only keeps these three fields: they get their methods back as they come out (see below).
   const MARK = "typerNative";
   const TYPES = {
-    psd: "image/vnd.adobe.photoshop", psb: "image/vnd.adobe.photoshop", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif",
+    psd: "image/vnd.adobe.photoshop", psb: "image/vnd.adobe.photoshop", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", tif: "image/tiff", tiff: "image/tiff", gif: "image/gif",
     idml: "application/vnd.adobe.indesign-idml-package", indd: "application/x-indesign", indt: "application/x-indesign",
     ttf: "font/ttf", otf: "font/otf", ttc: "font/collection", otc: "font/collection", woff: "font/woff", woff2: "font/woff2",
     json: "application/json", zip: "application/zip", txt: "text/plain", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",

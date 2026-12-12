@@ -45,7 +45,13 @@ const psdHasPicture = async (file, parts) => {
 };
 
 // The size of a picture, from the start of its file: [width, height], or null
+const isTiff = (file) => {
+  if (!/\.tiff?$/i.test(file.name) && file.type !== "image/tiff") return false;
+  if (!self.TypeRTiff) importScripts("tiff.js");
+  return true;
+};
 const sizeOf = async (file) => {
+  if (isTiff(file)) return TypeRTiff.size(file);
   const name = file.name || "";
   if (/\.ps[db]$/i.test(name)) {
     const head = await view(file, 0, 26);
@@ -78,8 +84,40 @@ const sizeOf = async (file) => {
   return null;
 };
 
-// A PSD's own picture, each `step` pixels of it made one as it is read: the whole page never
-// exists here in full
+// A PSD is read no smaller than this: made smaller, its screentones are too faint to be seen
+// for what they are (toned), and still beat on screen
+const READ = 2048;
+// Pixels (four bytes each) made `by` times smaller, each the mean of those it stands for
+const averaged = (pixels, width, height, by) => {
+  const outW = Math.max(1, Math.floor(width / by));
+  const outH = Math.max(1, Math.floor(height / by));
+  const out = new Uint8ClampedArray(outW * outH * 4);
+  const area = by * by;
+  const sums = new Uint32Array(outW * 3);
+  for (let y = 0; y < outH; y++) {
+    sums.fill(0);
+    for (let j = 0; j < by; j++) {
+      let p = (y * by + j) * width * 4;
+      for (let x = 0; x < outW * 3; x += 3) {
+        for (let i = 0; i < by; i++, p += 4) {
+          sums[x] += pixels[p];
+          sums[x + 1] += pixels[p + 1];
+          sums[x + 2] += pixels[p + 2];
+        }
+      }
+    }
+    for (let x = 0, p = y * outW * 4; x < outW * 3; x += 3, p += 4) {
+      out[p] = sums[x] / area;
+      out[p + 1] = sums[x + 1] / area;
+      out[p + 2] = sums[x + 2] / area;
+      out[p + 3] = 255;
+    }
+  }
+  return new ImageData(out, outW, outH);
+};
+
+// A PSD's own picture, each `step` pixels of it made one as it is read: a large page never
+// exists here in full. Returns { bitmap, tones }.
 const psdPicture = async (file, parts, longest) => {
   const { big, channels, width, height, depth, mode } = parts;
   // Greyscale, RGB or CMYK, 8 or 16 bits: every page of a manga. The rest is read whole.
@@ -91,7 +129,8 @@ const psdPicture = async (file, parts, longest) => {
   if (packed !== 0 && packed !== 1) return null;
   const sample = depth / 8;
   const rowBytes = width * sample;
-  const step = Math.max(1, Math.floor(Math.max(width, height) / longest));
+  const long = Math.max(width, height);
+  const step = Math.max(1, Math.floor(long / Math.max(longest, READ)));
   const outW = Math.max(1, Math.floor(width / step));
   const outH = Math.max(1, Math.floor(height / step));
   // Where each channel's rows start
@@ -232,6 +271,8 @@ const psdPicture = async (file, parts, longest) => {
     pixels[p + 3] = 255;
   }
   const image = new ImageData(pixels, outW, outH);
+  // Then as small as asked
+  const by = Math.max(1, Math.floor(long / longest / step));
   // Through a canvas, the picture is held by the graphics card, as a PNG's or a JPEG's is:
   // made from the pixels alone it stays in memory, and several large ones drawn at every
   // frame of a zoom are sent to the card again and again, which holds the zoom up
@@ -240,30 +281,192 @@ const psdPicture = async (file, parts, longest) => {
     const ctx = canvas.getContext("2d");
     if (ctx) {
       ctx.putImageData(image, 0, 0);
-      return canvas.transferToImageBitmap();
+      const tones = toned(canvas);
+      if (by > 1) {
+        const small = averaged(pixels, outW, outH, by);
+        canvas.width = small.width;
+        canvas.height = small.height;
+        ctx.putImageData(small, 0, 0);
+      }
+      return { bitmap: canvas.transferToImageBitmap(), tones };
     }
   }
-  return createImageBitmap(image);
+  return { bitmap: await createImageBitmap(by > 1 ? averaged(pixels, outW, outH, by) : image), tones: false };
 };
 
-// A PNG, a JPEG or a WebP, made smaller
+// `from` drawn at half its size on `to` (half its size, rounded up), as PS.halve does in
+// photoshop.js: Chrome makes a picture smaller by reading the four pixels nearest each point,
+// and a screentone shown small beats into a moiré. Each pixel here is the weighted mean of the
+// sixteen around the four it stands for (1 3 3 1 each way, from four reads between pixels);
+// on the outer ring, where those would fall off the picture, the mean of the four.
+const halve = (from, to) => {
+  const W = to.width;
+  const H = to.height;
+  const ctx = to.getContext("2d");
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "low";
+  if (W > 2 && H > 2) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(1, 1, W - 2, H - 2);
+    ctx.clip();
+    let n = 0;
+    for (const dy of [-0.75, 0.75]) {
+      for (const dx of [-0.75, 0.75]) {
+        ctx.globalAlpha = 1 / ++n;
+        ctx.drawImage(from, -dx / 2, -dy / 2, from.width / 2, from.height / 2);
+      }
+    }
+    ctx.restore();
+  }
+  const pairsX = Math.floor(from.width / 2);
+  const pairsY = Math.floor(from.height / 2);
+  const part = (x0, x1, y0, y1) => {
+    if (x1 <= x0 || y1 <= y0) return;
+    ctx.drawImage(from, x0 * 2, y0 * 2, Math.min(from.width, x1 * 2) - x0 * 2, Math.min(from.height, y1 * 2) - y0 * 2, x0, y0, x1 - x0, y1 - y0);
+  };
+  // Two by two, and the last pixel of an odd side alone
+  const box = (x0, x1, y0, y1) => {
+    const midX = Math.max(x0, Math.min(x1, pairsX));
+    const midY = Math.max(y0, Math.min(y1, pairsY));
+    part(x0, midX, y0, midY);
+    part(midX, x1, y0, midY);
+    part(x0, midX, midY, y1);
+    part(midX, x1, midY, y1);
+  };
+  box(0, 1, 0, H);
+  if (W > 1) box(W - 1, W, 0, H);
+  box(1, W - 1, 0, 1);
+  if (H > 1) box(1, W - 1, H - 1, H);
+};
+
+// Whether a picture has screentones that beat when shown small, as beats in photoshop.js
+// tells: `small` made smaller in halves, `plain` drawn at once, both the same size
+const beats = (small, plain) => {
+  const w = small.width;
+  const h = small.height;
+  if (w < 12 || h < 12) return false;
+  const grey = (picture) => {
+    const data = picture.getContext("2d").getImageData(0, 0, w, h).data;
+    const out = new Float32Array(w * h);
+    for (let i = 0; i < out.length; i++) out[i] = 0.3 * data[i * 4] + 0.59 * data[i * 4 + 1] + 0.11 * data[i * 4 + 2];
+    return out;
+  };
+  const a = grey(small);
+  const b = grey(plain);
+  const T = 8;
+  let tiles = 0;
+  let toned = 0;
+  for (let ty = 2; ty + T <= h - 2; ty += T) {
+    for (let tx = 2; tx + T <= w - 2; tx += T) {
+      tiles++;
+      let count = 0;
+      for (let y = ty; y < ty + T; y++) {
+        for (let x = tx; x < tx + T; x++) {
+          let lo = 255;
+          let hi = 0;
+          for (let j = -2; j <= 2; j++) {
+            for (let i = -2; i <= 2; i++) {
+              const v = a[(y + j) * w + x + i];
+              if (v < lo) lo = v;
+              if (v > hi) hi = v;
+            }
+          }
+          if (hi - lo > 12) continue;
+          let sa = 0;
+          let sb = 0;
+          let blo = 255;
+          let bhi = 0;
+          for (let j = -1; j <= 1; j++) {
+            for (let i = -1; i <= 1; i++) {
+              const q = (y + j) * w + x + i;
+              sa += a[q];
+              sb += b[q];
+              if (b[q] < blo) blo = b[q];
+              if (b[q] > bhi) bhi = b[q];
+            }
+          }
+          if (Math.abs(sa - sb) > 12 * 9 || bhi - blo > 32) count++;
+        }
+      }
+      if (count >= (T * T) / 2) toned++;
+    }
+  }
+  return toned >= Math.max(3, tiles / 1000);
+};
+
+// Whether a picture has screentones, as toned in photoshop.js tells
+const toned = (source) => {
+  if (typeof OffscreenCanvas !== "function") return false;
+  let first = 2;
+  while ((source.width * source.height) / 4 ** first > 1.5e6) first++;
+  let from = source;
+  let found = false;
+  for (let k = 1; k <= first + 1 && !found && from.width >= 24 && from.height >= 24; k++) {
+    const half = new OffscreenCanvas(Math.ceil(from.width / 2), Math.ceil(from.height / 2));
+    halve(from, half);
+    if (from !== source) from.width = from.height = 0;
+    from = half;
+    if (k < first) continue;
+    const plain = new OffscreenCanvas(half.width, half.height);
+    const ctx = plain.getContext("2d");
+    ctx.imageSmoothingQuality = "low";
+    ctx.drawImage(source, 0, 0, half.width, half.height);
+    found = beats(half, plain);
+    plain.width = plain.height = 0;
+  }
+  if (from !== source) from.width = from.height = 0;
+  return found;
+};
+
+// A PNG, a JPEG or a WebP, made smaller: halved first, then drawn, if it has screentones;
+// otherwise drawn at once, a little sharper
 const imagePicture = async (file, longest) => {
-  const full = await createImageBitmap(file);
+  const full = await createImageBitmap(isTiff(file) ? (await TypeRTiff.decode(file)).image : file);
   const { width, height } = full;
   const scale = Math.min(1, longest / Math.max(width, height));
-  if (scale === 1) return { width, height, bitmap: full };
+  // Looked at on a canvas: a picture straight from its file is drawn small by other means here
+  // than on the app's screen, and its screentones don't beat
+  let tones = false;
+  if (typeof OffscreenCanvas === "function") {
+    const page = new OffscreenCanvas(width, height);
+    page.getContext("2d").drawImage(full, 0, 0);
+    tones = toned(page);
+    page.width = page.height = 0;
+  }
+  if (scale === 1) return { width, height, bitmap: full, tones };
   const outW = Math.max(1, Math.round(width * scale));
   const outH = Math.max(1, Math.round(height * scale));
   let bitmap;
   if (typeof OffscreenCanvas === "function") {
+    let from = full;
+    while (tones && from.width >= outW * 2 && from.height >= outH * 2) {
+      const half = new OffscreenCanvas(Math.ceil(from.width / 2), Math.ceil(from.height / 2));
+      halve(from, half);
+      if (from !== full) from.width = from.height = 0;
+      from = half;
+    }
     const canvas = new OffscreenCanvas(outW, outH);
     const ctx = canvas.getContext("2d");
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(full, 0, 0, outW, outH);
+    // Then read four times a little apart and averaged, as PS.drawReduced does
+    const r = outW / from.width;
+    const d = tones && r < 1 ? 0.75 * (1 - Math.max(0.5, r)) : 0;
+    if (!d) ctx.drawImage(from, 0, 0, outW, outH);
+    else {
+      let n = 0;
+      for (const dy of [-d, d]) {
+        for (const dx of [-d, d]) {
+          ctx.globalAlpha = 1 / ++n;
+          ctx.drawImage(from, dx, dy, outW, outH);
+        }
+      }
+    }
+    if (from !== full) from.width = from.height = 0;
     bitmap = canvas.transferToImageBitmap();
   } else bitmap = await createImageBitmap(full, { resizeWidth: outW, resizeHeight: outH, resizeQuality: "high" });
   full.close();
-  return { width, height, bitmap };
+  return { width, height, bitmap, tones };
 };
 
 const picture = async (file, longest) => {
@@ -272,8 +475,8 @@ const picture = async (file, longest) => {
   if (!parts) throw new Error("Not a PSD");
   const { width, height } = parts;
   if (!(await psdHasPicture(file, parts))) return { width, height, whole: true };
-  const bitmap = await psdPicture(file, parts, longest);
-  return bitmap ? { width, height, bitmap } : { width, height, whole: true };
+  const made = await psdPicture(file, parts, longest);
+  return made ? { width, height, bitmap: made.bitmap, tones: made.tones } : { width, height, whole: true };
 };
 
 // How far the drawing stands from each side of a page, left and right, in parts of its width:

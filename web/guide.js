@@ -680,7 +680,7 @@
           text: "Back to the whole page: {Cmd}{0}, or View → Fit on Screen.",
           targets: [{ el: () => menuButton("View") }],
           done: (ctx) => Boolean(ctx.view && ctx.view.fitted),
-          result: "{Tab} hides every panel, for the page alone. Window → Reset Workspace puts them all back in place.",
+          result: "{Tab} hides every panel, for the page alone. Window → Workspace → Reset Workspace puts them all back in place.",
         },
         {
           text: "The practice chapter has three pages: the pager, at the right of the tabs, says where you are. Go to the next page: {PageDown}, or its › arrow.",
@@ -1076,7 +1076,7 @@
           next: true,
         },
         {
-          text: "{Cmd}{S} saves over the file you opened, File → Save As… makes a copy, and File → Export for InDesign (IDML)… hands the page over to InDesign.",
+          text: "{Cmd}{S} saves over the file you opened, File → Save As… makes a copy, and File → Export → Export for InDesign (IDML)… hands the page over to InDesign.",
           targets: [{ el: () => menuButton("File") }],
           next: true,
         },

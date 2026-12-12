@@ -3,7 +3,8 @@
 // times counts once), web or desktop, the system, the desktop app's version and the interface
 // language. With it go the days before, each as totals: how many times each of TypeR Studio's
 // own tools and commands was used, and from where (keys, menu, toolbar…, app.js counts them), and
-// the errors the app ran into, without what they were about. Nothing about the person, their
+// the errors the app ran into, without what they were about, and the desktop app's crashes (why it
+// stopped, and how much memory the computer has, see noteCrash in desktop/src/main.js). Nothing about the person, their
 // documents or what's in them. Settings → Anonymous usage statistics turns it off and forgets
 // all of it. Never sent from a copy on this computer (localhost), by a browser driven by a script
 // (the demos, the tests), or one that asks sites not to share (Global Privacy Control, Do Not
@@ -26,6 +27,9 @@
   // A day's different errors, at most
   const MAX_ERRORS = 10;
   const VIA = new Set(["key", "menu", "context", "search", "toolbar"]);
+  // A crash of the desktop app, counted with the errors: always kept, and sent first, so that the
+  // limit of a day's errors never leaves it out
+  const CRASH = /^Crash: /;
 
   const load = (key) => {
     try {
@@ -95,7 +99,7 @@
         Object.entries(vias).forEach(([via, n]) => { counts[via] = (counts[via] || 0) + n; });
       });
       Object.entries(pending[day].e).forEach(([error, n]) => {
-        if (into.e[error] || Object.keys(into.e).length < MAX_ERRORS) into.e[error] = (into.e[error] || 0) + n;
+        if (into.e[error] || Object.keys(into.e).length < MAX_ERRORS || CRASH.test(error)) into.e[error] = (into.e[error] || 0) + n;
       });
     });
     pending = {};
@@ -171,7 +175,12 @@
     const oldest = dayOf(Date.now() - KEEP_DAYS * DAY);
     const past = Object.keys(stored).filter((day) => day < today()).sort().reverse();
     const days = {};
-    past.filter((day) => day >= oldest).slice(0, MAX_DAYS).forEach((day) => { days[day] = stored[day]; });
+    past.filter((day) => day >= oldest).slice(0, MAX_DAYS).forEach((day) => {
+      const errors = Object.entries(stored[day].e || {});
+      const crashes = errors.filter(([error]) => CRASH.test(error));
+      const others = errors.filter(([error]) => !CRASH.test(error));
+      days[day] = Object.assign({}, stored[day], { e: Object.fromEntries([...crashes, ...others].slice(0, MAX_ERRORS)) });
+    });
     const version = (ua.match(/TypeR[ -]?Studio\/(\d+\.\d+\.\d+)/i) || [])[1];
     const lang = (window.TYPER_I18N && window.TYPER_I18N.lang) || "en";
     try {
@@ -220,6 +229,21 @@
     // An error the app caught but that stopped what the user asked for (an open, a save)
     error: (error) => failed(error instanceof Error ? error : null, error instanceof Error ? "" : String(error)),
   };
+
+  // The desktop app's crashes since the last start (they took the page down with them): counted
+  // with the errors of the day they happened, or forgotten when the statistics are off
+  if (desktop && typeof desktop.takeCrashes === "function") {
+    desktop.takeCrashes().then((list) => {
+      if (!Array.isArray(list) || !on()) return;
+      list.forEach((one) => {
+        if (!one || typeof one.crash !== "string" || !CRASH.test(one.crash) || !Number.isFinite(one.at)) return;
+        const day = dayOf(one.at);
+        const errors = (pending[day] || (pending[day] = { u: {}, e: {} })).e;
+        errors[one.crash] = Math.min(10000, (errors[one.crash] || 0) + 1);
+      });
+      keep();
+    }).catch(() => {});
+  }
 
   setTimeout(send, AFTER_START);
 })();

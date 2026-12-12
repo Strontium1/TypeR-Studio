@@ -29,6 +29,7 @@
       // Defaults
     }
     out.size = Math.max(1, Math.min(2000, Math.round(Number(out.size)) || 30));
+    if (!["new", "add", "subtract"].includes(out.mode)) delete out.mode;
     return out;
   })();
   const keepPrefs = () => {
@@ -38,8 +39,9 @@
       // Only a preference
     }
   };
-  // New, then Add once a stroke has selected something, as in Photoshop
-  let mode = "new";
+  // New, then Add once a stroke has selected something, as in Photoshop. The mode picked in the
+  // options bar comes back after a reload.
+  let mode = prefs.mode || "new";
 
   /* ------------------------------ the worker ------------------------------ */
 
@@ -256,6 +258,8 @@
       button.setAttribute("aria-pressed", String(mode === value));
       button.addEventListener("click", () => {
         mode = value;
+        prefs.mode = value;
+        keepPrefs();
         App().renderOptions();
       });
       modes.appendChild(button);

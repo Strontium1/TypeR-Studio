@@ -188,7 +188,8 @@
   }
 
   const render = () => {
-    Array.from(lines.querySelectorAll(".bl__row, .bl__rotated")).forEach((row) => row.remove());
+    sheet.textContent = "";
+    Array.from(lines.querySelectorAll(".bl__rotated")).forEach((row) => row.remove());
     spans = [];
     hideCaret();
     if (layer.rotated && layer.raster) {
@@ -216,14 +217,18 @@
     lines.style.textTransform = style.fontCaps === "allCaps" ? "uppercase" : "none";
     // The letters and the uppercase follow the text language, as on the page: a Turkish i becomes İ
     lines.lang = PS.languageTagOf(style);
+    const frag = document.createDocumentFragment();
     let row = null;
+    let run = null;
+    let scaleX, scaleY;
     const startRow = () => {
       row = document.createElement("div");
       row.className = "bl__line";
+      run = null;
       const wrap = document.createElement("div");
       wrap.className = "bl__row";
       wrap.appendChild(row);
-      sheet.appendChild(wrap);
+      frag.appendChild(wrap);
       return wrap;
     };
     startRow();
@@ -247,9 +252,31 @@
       span.className = "bl__c" + (syllableSet.has(index + 1) ? " is-syl" : "");
       span.dataset.i = index;
       span.textContent = item.ch;
-      row.appendChild(span);
+      const x = (item.style.horizontalScale || 100) / 100;
+      const y = (item.style.verticalScale || 100) / 100;
+      if (!run || x !== scaleX || y !== scaleY) {
+        scaleX = x;
+        scaleY = y;
+        run = row;
+        if (x !== 1 || y !== 1) {
+          // Size the run by its width so fitting and scrolling use the real advance.
+          // Reserve its stretched height and scale only the letters, keeping marks intact.
+          const box = document.createElement("span");
+          box.style.display = "inline-flex";
+          box.style.alignItems = "center";
+          box.style.verticalAlign = "middle";
+          box.style.height = `${1.25 * y}em`;
+          run = document.createElement("span");
+          run.style.fontSize = `${x}em`;
+          run.style.transform = `scaleY(${y / x})`;
+          box.appendChild(run);
+          row.appendChild(box);
+        }
+      }
+      run.appendChild(span);
       spans[index] = span;
     });
+    sheet.appendChild(frag);
     const total = sorted.length + 1;
     count.textContent = total;
     count.title = total > 1 ? fill(T("{count} lines"), { count: total }) : T("1 line");
@@ -874,22 +901,43 @@
   // letters: writing a long text out again at each of them slowed the typing down
   const TYPING_PAUSE = 200;
   let typed = 0;
+  let updateFrame = 0;
+  const flushUpdate = () => {
+    if (updateFrame) {
+      cancelAnimationFrame(updateFrame);
+      updateFrame = 0;
+      update();
+    }
+  };
+  const scheduleUpdate = () => {
+    if (!updateFrame) {
+      updateFrame = requestAnimationFrame(() => {
+        updateFrame = 0;
+        update();
+      });
+    }
+  };
   PS.on((type, detail) => {
     // A render of a part of the page (a brush stroke, a layer dragged) changes no text
     if (type === "render" && detail) return;
     if (!(type === "render" || type === "history" || type === "document" || type === "editing" || type === "workspace")) return;
     clearTimeout(typed);
-    if (type === "history" && App.isEditing() && !root.hidden) typed = setTimeout(update, TYPING_PAUSE);
-    else update();
+    if (type === "history" && App.isEditing() && !root.hidden) {
+      if (updateFrame) {
+        cancelAnimationFrame(updateFrame);
+        updateFrame = 0;
+      }
+      typed = setTimeout(update, TYPING_PAUSE);
+    } else scheduleUpdate();
   });
   update();
 
   window.TypeRBreaks = {
     get open() { return window.TypeRWorkspace.isVisible("breaks"); },
     toggle: () => window.TypeRWorkspace.toggle("breaks"),
-    fewer: () => stepLines(-1),
-    more: () => stepLines(1),
-    get model() { return model; },
+    fewer: () => { flushUpdate(); return stepLines(-1); },
+    more: () => { flushUpdate(); return stepLines(1); },
+    get model() { flushUpdate(); return model; },
     onGesture,
     setMark,
   };

@@ -13,8 +13,8 @@
         "fr": "Les pages en chinois et en japonais se composent de haut en bas, leurs lignes de droite à gauche. La ponctuation prend sa forme verticale, deux chiffres ou !? se mettent côte à côte, et un paragraphe passe à la ligne entre deux caractères, jamais avant un signe fermant. Photoshop ouvre ces textes en vertical aussi."
       },
       "where": {
-        "en": "Type tool's options, or Layer → Vertical Text (Alt+Shift+T)",
-        "fr": "Options de l’outil Texte, ou Calque → Texte vertical (Alt+Maj+T)"
+        "en": "Type tool's options, or Text → Vertical Text (Alt+Shift+T)",
+        "fr": "Options de l’outil Texte, ou Texte → Texte vertical (Alt+Maj+T)"
       },
       "demo": "vertical-text.mp4",
       "poster": "vertical-text.webp",
@@ -221,7 +221,7 @@
       "id": "x-picker-eyedropper",
       "at": "2026-11-25T11:00:00+01:00",
       "kind": "feat",
-      "text": "With the Color Picker open, click the page to take its colour",
+      "text": "With the Colour Picker open, click the page to take its colour",
       "lang": {
         "fr": "Sélecteur de couleurs ouvert, cliquez sur la page pour prendre sa couleur"
       }
@@ -293,7 +293,7 @@
       "id": "x-color-range",
       "at": "2026-11-09T12:00:00+01:00",
       "kind": "feat",
-      "text": "Select a colour across the page with Select → Color Range…",
+      "text": "Select a colour across the page with Select → Colour Range…",
       "lang": {
         "fr": "Sélectionner une couleur dans toute la page avec Sélection → Plage de couleurs…"
       }
@@ -323,6 +323,51 @@
       "text": "Arabic letters in an SFX join as in a word, and Arabic and Hebrew SFX read from the right",
       "lang": {
         "fr": "Dans un SFX, les lettres arabes se lient comme dans un mot, et les SFX en arabe et en hébreu se lisent de droite à gauche"
+      }
+    },
+    {
+      "id": "x-panel-rtl-preview",
+      "at": "2026-12-08T11:15:00+01:00",
+      "kind": "fix",
+      "text": "With Text direction set to Right to Left, the TypeR panel's preview and TextShapeR's suggestions read from the right",
+      "lang": {
+        "fr": "Avec la Direction du texte réglée sur Droite à Gauche, l’aperçu du panneau TypeR et les suggestions de TextShapeR se lisent de droite à gauche"
+      }
+    },
+    {
+      "id": "x-panel-script-undo",
+      "at": "2026-12-08T11:15:00+01:00",
+      "kind": "fix",
+      "text": "In the TypeR panel's script, Cmd+Z (Ctrl+Z) undoes a formatted paste, Bold or Italic instead of erasing the script",
+      "lang": {
+        "fr": "Dans le script du panneau TypeR, Cmd+Z (Ctrl+Z) annule un collage mis en forme, le gras ou l’italique au lieu d’effacer le script"
+      }
+    },
+    {
+      "id": "x-panel-long-scripts",
+      "at": "2026-12-08T11:15:00+01:00",
+      "kind": "fix",
+      "text": "Scripts of hundreds of lines stay smooth in the TypeR panel",
+      "lang": {
+        "fr": "Les scripts de plusieurs centaines de lignes restent fluides dans le panneau TypeR"
+      }
+    },
+    {
+      "id": "x-panel-script-find",
+      "at": "2026-12-08T11:15:00+01:00",
+      "kind": "feat",
+      "text": "Find text in the TypeR panel's script with Cmd+F (Ctrl+F) or its search button",
+      "lang": {
+        "fr": "Rechercher du texte dans le script du panneau TypeR avec Cmd+F (Ctrl+F) ou son bouton de recherche"
+      }
+    },
+    {
+      "id": "x-right-click-smoothing",
+      "at": "2026-12-09T09:26:00+01:00",
+      "kind": "feat",
+      "text": "Change Smoothing from the Brush and Eraser right-click panel",
+      "lang": {
+        "fr": "Le Lissage se règle aussi dans le panneau du clic droit du Pinceau et de la Gomme"
       }
     }
   ]

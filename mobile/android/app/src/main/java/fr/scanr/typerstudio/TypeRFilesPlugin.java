@@ -242,6 +242,7 @@ public class TypeRFilesPlugin extends Plugin {
         if (lower.endsWith(".psd") || lower.endsWith(".psb")) return "image/vnd.adobe.photoshop";
         if (lower.endsWith(".png")) return "image/png";
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".tif") || lower.endsWith(".tiff")) return "image/tiff";
         if (lower.endsWith(".webp")) return "image/webp";
         if (lower.endsWith(".json")) return "application/json";
         if (lower.endsWith(".zip")) return "application/zip";

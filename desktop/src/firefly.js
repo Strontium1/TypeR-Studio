@@ -42,6 +42,18 @@ const createFirefly = ({ changed = () => {}, parent = () => null } = {}) => {
   const jobs = new Map();
   const state = () => ({ connected: Boolean(token && expires > Date.now() + 15000), connecting: Boolean(connecting) });
   const announce = () => changed(state());
+  // The window belongs to the editor's only while it is shown. Windows shows a hidden window
+  // again, blank and impossible to close, when the window that owns it is maximized or restored.
+  const reveal = (window) => {
+    const owner = parent();
+    if (owner && !owner.isDestroyed()) window.setParentWindow(owner);
+    window.show();
+    window.focus();
+  };
+  const conceal = (window) => {
+    window.hide();
+    window.setParentWindow(null);
+  };
   const readSession = async () => {
     if (reading || !login || login.isDestroyed()) return;
     let origin;
@@ -69,7 +81,7 @@ const createFirefly = ({ changed = () => {}, parent = () => null } = {}) => {
           const resolve = connecting.resolve;
           clearTimeout(connecting.timeout);
           connecting = null;
-          login.hide();
+          conceal(login);
           resolve({ ok: true, ...state() });
           announce();
         } else if (!wasConnected) announce();
@@ -112,7 +124,6 @@ const createFirefly = ({ changed = () => {}, parent = () => null } = {}) => {
     adobe();
     login = new BrowserWindow({
       width: 1000, height: 760, show: false, title: "Adobe Firefly", autoHideMenuBar: true,
-      parent: parent() || undefined,
       webPreferences: { partition: PARTITION, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
     });
     secure(login.webContents);
@@ -120,7 +131,7 @@ const createFirefly = ({ changed = () => {}, parent = () => null } = {}) => {
     login.on("close", (event) => {
       if (shuttingDown) return;
       event.preventDefault();
-      login.hide();
+      conceal(login);
       if (connecting) {
         const resolve = connecting.resolve;
         clearTimeout(connecting.timeout);
@@ -194,7 +205,7 @@ const createFirefly = ({ changed = () => {}, parent = () => null } = {}) => {
       return state();
     },
     connect() {
-      if (connecting) { open().show(); return connecting.promise; }
+      if (connecting) { reveal(open()); return connecting.promise; }
       const window = open();
       let resolve;
       const promise = new Promise((done) => { resolve = done; });
@@ -204,8 +215,7 @@ const createFirefly = ({ changed = () => {}, parent = () => null } = {}) => {
         announce();
       }, 5 * 60 * 1000);
       connecting = { promise, resolve, timeout };
-      window.show();
-      window.focus();
+      reveal(window);
       announce();
       void readSession();
       return promise;

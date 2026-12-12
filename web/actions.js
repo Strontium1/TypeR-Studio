@@ -269,6 +269,8 @@
   const colorOf = (v) => {
     if (!v || (v.type !== "Objc" && v.type !== "GlbO")) return null;
     const n = (key) => Number(ATN.value(get(v, key)) || 0);
+    // Photoshop writes some RGB colours as unit floats, which may go a little past 0 and 1
+    if (same(v.classId, "RGBC") && get(v, "redFloat")) return { r: Math.max(0, Math.min(255, n("redFloat") * 255)), g: Math.max(0, Math.min(255, n("greenFloat") * 255)), b: Math.max(0, Math.min(255, n("blueFloat") * 255)) };
     if (same(v.classId, "RGBC")) return { r: n("Rd  "), g: n("Grn "), b: n("Bl  ") };
     if (same(v.classId, "Grsc")) {
       const g = 255 - (n("Gry ") / 100) * 255;
@@ -408,7 +410,7 @@
     return before;
   };
 
-  const TOOLS = { moveTool: "move", marqueeRectTool: "rectangle", marqueeEllipTool: "ellipse", lassoTool: "lasso", polySelTool: "polygon", magicWandTool: "wand", quickSelectTool: "quickSelect", cropTool: "crop", eyedropperTool: "eyedropper", spotHealingBrushTool: "heal", paintbrushTool: "brush", cloneStampTool: "stamp", eraserTool: "eraser", magicEraserTool: "magicEraser", gradientTool: "gradient", blurTool: "blur", sharpenTool: "sharpen", smudgeTool: "smudge", typeCreateOrEditTool: "text", handTool: "hand", zoomTool: "zoom" };
+  const TOOLS = { moveTool: "move", marqueeRectTool: "rectangle", marqueeEllipTool: "ellipse", lassoTool: "lasso", polySelTool: "polygon", magicWandTool: "wand", quickSelectTool: "quickSelect", cropTool: "crop", eyedropperTool: "eyedropper", spotHealingBrushTool: "heal", patchSelection: "patch", paintbrushTool: "brush", cloneStampTool: "stamp", historyBrushTool: "historyBrush", eraserTool: "eraser", magicEraserTool: "magicEraser", gradientTool: "gradient", blurTool: "blur", sharpenTool: "sharpen", smudgeTool: "smudge", typeCreateOrEditTool: "text", handTool: "hand", zoomTool: "zoom" };
 
   const VIEW_ITEMS = { FtOn: "View:Fit on Screen", ZmIn: "View:Zoom In", ZmOt: "View:Zoom Out", ActP: "View:100%" };
 
@@ -440,6 +442,19 @@
         if (withDialog(item)) {
           if (!(await host.showLevels(preset))) throw new Stopped();
         } else host.applyLevels(preset);
+      };
+    },
+    // Brightness/Contrast: its two values and Use Legacy, the dialog when the step shows it
+    brightnessEvent(item) {
+      const d = item.descriptor;
+      if (!d) return null;
+      const number = (key) => Number(ATN.value(get(d, key)) || 0);
+      const preset = { brightness: number("Brgh"), contrast: number("Cntr"), legacy: ATN.value(get(d, "useLegacy")) === true };
+      return async () => {
+        needDoc();
+        if (withDialog(item)) {
+          if (!(await host.showBrightnessContrast(preset))) throw new Stopped();
+        } else host.applyBrightnessContrast(preset);
       };
     },
     gaussianBlur(item) {
@@ -992,6 +1007,12 @@
         needDoc();
         const c = given || pick();
         const color = { r: Math.round(c.r), g: Math.round(c.g), b: Math.round(c.b) };
+        // On a text layer, Photoshop gives the letters the colour
+        const last = activeIds().pop();
+        if (last && layerById(last) && layerById(last).kind === "text") {
+          ops.setTextStyle(activeIds().filter((id) => layerById(id) && layerById(id).kind === "text"), { color: { red: color.r, green: color.g, blue: color.b } }, null);
+          return;
+        }
         // Without a selection, Photoshop fills the whole layer
         const whole = !doc().state.selection;
         if (whole) ops.selectAll();
@@ -1670,6 +1691,7 @@
         })),
       })];
     },
+    brightnessContrast: (values) => [ATN.make.brightnessContrast(values)],
     gaussianBlur: ({ radius }) => [ATN.make.gaussianBlur({ radius })],
     motionBlur: ({ angle, distance }) => [ATN.make.motionBlur({ angle, distance })],
     transform: (t) => [ATN.make.transform({
@@ -1745,7 +1767,7 @@
   // The commands whose operation, or dialog, records the step
   const OP_COMMANDS = new Set([
     "Select:All", "Select:Deselect", "Select:Reselect", "Select:Inverse", "Select:Expand…", "Select:Contract…",
-    "Image:Levels…", "Image:Canvas Size…", "Image:Image Size…",
+    "Image:Brightness/Contrast…", "Image:Levels…", "Image:Canvas Size…", "Image:Image Size…",
     "Layer:New Layer", "Layer:New Group", "Layer:Duplicate Layer", "Layer:Delete Layer", "Layer:Group Layers", "Layer:Merge Down", "Layer:Merge Visible", "Layer:Flatten Image", "Layer:Clear Layer Style",
     "Layer:Apply Last Gradient", "Layer:Blending Options…", "Layer:Stroke…", "Layer:Inner Shadow…", "Layer:Inner Glow…", "Layer:Colour Overlay…", "Layer:Gradient Overlay…", "Layer:Outer Glow…", "Layer:Drop Shadow…",
     "Edit:Fill with Foreground Colour", "Edit:Fill with Background Colour", "Edit:Content-Aware Fill…", "Edit:Clear", "Edit:Free Transform",
@@ -2311,7 +2333,7 @@
         { id: "name", label: T("Name"), value: action ? ATN.displayName(action.name) : numbered("Action {n}", current.actions.map((one) => one.name)) },
         { id: "set", label: TL("Actions:Set", "Set"), value: String(sets.indexOf(current)), options: sets.map((set, at) => [String(at), ATN.displayName(set.name)]) },
         // Its button's colour in Button Mode
-        { id: "color", label: T("Color"), value: String(action ? action.colorIndex | 0 : 0), options: ACTION_COLORS.map(([name], at) => [String(at), T(name)]) },
+        { id: "color", label: T("Colour"), value: String(action ? action.colorIndex | 0 : 0), options: ACTION_COLORS.map(([name], at) => [String(at), T(name)]) },
       ],
       ready: (inputs) => {
         inputs.set.closest("label").after(...keys.nodes);

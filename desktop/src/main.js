@@ -8,11 +8,12 @@ const content = require("./content");
 const localAI = require("./local-ai");
 const discord = require("./discord");
 const { createFirefly } = require("./firefly");
+const { createGeminiWeb } = require("./gemini-web");
 
 const SCHEME = "typer";
 const HOST = "app";
 const START_URL = `${SCHEME}://${HOST}/web/`;
-const OPENABLE = /\.(psd|psb|idml|indd|indt|png|jpe?g|webp)$/i;
+const OPENABLE = /\.(psd|psb|idml|indd|indt|png|jpe?g|webp|tiff?)$/i;
 const CHECK_EVERY = 6 * 60 * 60 * 1000;
 const CRASH_WINDOW = 60 * 1000;
 const START_LIMIT = 30 * 1000;
@@ -59,6 +60,36 @@ for (const level of ["warn", "error"]) {
   };
 }
 
+/* ------------------------------------- the crashes ---------------------------------- */
+
+// A process of the app that stopped on its own (the page, or one that draws or serves it): said
+// in the log, and kept until the page counts it with the errors of the day it happened
+// (web/stats.js), sent only if Settings > Anonymous usage statistics is on. What is kept: which
+// process, why it stopped, its exit code and how much memory the computer has. Nothing about
+// the pages.
+const CRASHES_KEPT = 20;
+const crashFile = () => path.join(app.getPath("userData"), "crashes.json");
+const readCrashes = () => {
+  try {
+    const list = JSON.parse(fs.readFileSync(crashFile(), "utf8"));
+    return Array.isArray(list) ? list : [];
+  } catch (error) {
+    return [];
+  }
+};
+const noteCrash = (what, { reason, exitCode }) => {
+  // Windows says why as a large code, better read and looked up in hexadecimal (0xC0000005)
+  const code = Math.abs(exitCode) > 0xffff ? `0x${(exitCode >>> 0).toString(16).toUpperCase()}` : String(exitCode);
+  const memory = Math.round(require("os").totalmem() / 2 ** 30);
+  console.error(`${what} stopped: ${reason}, exit ${code} (${memory} GB of memory)`);
+  try {
+    const list = readCrashes();
+    list.push({ at: Date.now(), crash: `Crash: ${what} ${reason}, exit ${code}, ${memory} GB` });
+    fs.mkdirSync(path.dirname(crashFile()), { recursive: true });
+    fs.writeFileSync(crashFile(), JSON.stringify(list.slice(-CRASHES_KEPT)));
+  } catch (error) {}
+};
+
 protocol.registerSchemesAsPrivileged([{
   scheme: SCHEME,
   privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true },
@@ -96,6 +127,8 @@ const TYPES = {
   ".gif": "image/gif",
   ".svg": "image/svg+xml",
   ".webp": "image/webp",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
   ".ico": "image/x-icon",
   ".mp4": "video/mp4",
   ".wasm": "application/wasm",
@@ -264,6 +297,7 @@ const setMenu = (model) => {
   if (!isMac) return;
   const toItem = (item) => {
     if (!item) return { type: "separator" };
+    if (item.submenu) return { label: item.label, enabled: item.enabled, submenu: item.submenu.map(toItem) };
     const out = {
       label: item.label,
       enabled: item.enabled,
@@ -404,6 +438,7 @@ const createWindow = () => {
   });
   win.on("closed", () => {
     firefly.close();
+    geminiWeb.close();
     win = null;
     pageAlive = false;
     pageReady = false;
@@ -434,6 +469,7 @@ const createWindow = () => {
   page.on("context-menu", (event, params) => fieldMenu(params));
   page.on("render-process-gone", (event, details) => {
     if (details.reason === "clean-exit" || !win) return;
+    noteCrash("Page", details);
     // Pages kept by the session come back with the reload. If it goes down again right away, a
     // reload could go on forever, on pages too heavy for this computer: that's the user's call.
     const again = Date.now() - lastCrash < CRASH_WINDOW;
@@ -505,6 +541,33 @@ const tellProgress = (percent) => {
 const checkContent = async () => {
   if (await content.check()) updateReady();
 };
+
+// Settings > Automatic updates. Off, the app looks for no new version on its own, so nothing
+// downloads or changes by itself; Help > Check for Updates… still does it when asked. Kept by the
+// app rather than the page, so that it holds from the launch on.
+const autoUpdatesFile = () => path.join(app.getPath("userData"), "updates.json");
+let autoUpdates = true;
+try {
+  autoUpdates = JSON.parse(fs.readFileSync(autoUpdatesFile(), "utf8")).auto !== false;
+} catch (error) { /* never changed: on */ }
+ipcMain.handle("auto-updates", (event) => (fromPage(event) ? autoUpdates : null));
+ipcMain.handle("set-auto-updates", async (event, on) => {
+  if (!fromPage(event)) return null;
+  const was = autoUpdates;
+  autoUpdates = on === true;
+  try {
+    await fs.promises.mkdir(path.dirname(autoUpdatesFile()), { recursive: true });
+    await fs.promises.writeFile(autoUpdatesFile(), JSON.stringify({ auto: autoUpdates }), "utf8");
+  } catch (error) {
+    console.warn("Automatic updates:", error.message);
+  }
+  // Back on: what was missed is looked for at once
+  if (autoUpdates && !was && process.env.TYPER_NO_UPDATE !== "1") {
+    checkContent();
+    checkShell();
+  }
+  return autoUpdates;
+});
 
 // "ready" once a new version of the app is downloaded, "none" without one (or where the app
 // doesn't update itself: not installed, in a test), "failed" when it couldn't be asked. A check
@@ -656,6 +719,7 @@ ipcMain.on("page-ready", () => {
   // A page loaded again after the note came up: it comes back
   if (updatePending) updateReady();
   setTimeout(() => {
+    if (!autoUpdates) return;
     checkContent();
     checkShell();
   }, isTest ? 500 : 5000);
@@ -688,6 +752,8 @@ ipcMain.handle("photoshop-settings", () => findPhotoshopSettings().catch((error)
 // model the app knows; downloads and fills can be stopped by the id the page gave them.
 const fromPage = (event) => Boolean(win) && event.sender === win.webContents;
 const fromEditor = (event) => fromPage(event) && event.senderFrame === win.webContents.mainFrame && event.senderFrame.url.startsWith(START_URL);
+require("./upscale").register({ fromEditor, window: () => win });
+
 const firefly = createFirefly({
   parent: () => win,
   changed: (state) => { if (win && !win.isDestroyed()) win.webContents.send("firefly-state", state); },
@@ -699,6 +765,27 @@ ipcMain.handle("firefly-disconnect", (event) => fromEditor(event) ? firefly.disc
 ipcMain.handle("firefly-generate", (event, id, request) => fromEditor(event) ? firefly.generate(id, request) : null);
 ipcMain.on("firefly-cancel", (event, id) => { if (fromEditor(event)) firefly.cancel(id); });
 app.on("before-quit", () => firefly.close());
+// The Gemini app with the person's Google account (gemini-web.js), the same way
+const geminiWeb = createGeminiWeb({
+  parent: () => win,
+  changed: (state) => { if (win && !win.isDestroyed()) win.webContents.send("gemini-state", state); },
+});
+ipcMain.handle("gemini-status", (event) => fromEditor(event) ? geminiWeb.status() : null);
+ipcMain.handle("gemini-connect", (event) => fromEditor(event) ? geminiWeb.connect() : null);
+ipcMain.handle("gemini-usage", (event) => fromEditor(event) ? geminiWeb.usage() : null);
+ipcMain.handle("gemini-disconnect", (event) => fromEditor(event) ? geminiWeb.disconnect() : null);
+ipcMain.handle("gemini-generate", (event, id, request) => fromEditor(event) ? geminiWeb.generate(id, request) : null);
+ipcMain.on("gemini-cancel", (event, id) => { if (fromEditor(event)) geminiWeb.cancel(id); });
+app.on("before-quit", () => geminiWeb.close());
+
+// The other processes (the one that draws, the network…): stopped by the system or as the app
+// quits, nothing went wrong
+let quitting = false;
+app.on("before-quit", () => { quitting = true; });
+app.on("child-process-gone", (event, details) => {
+  if (quitting || details.reason === "clean-exit" || details.reason === "killed") return;
+  noteCrash(details.name || details.type, details);
+});
 const localJobs = new Map();
 const localJob = async (event, id, run) => {
   if (!fromPage(event)) throw new Error("Not allowed.");
@@ -773,16 +860,20 @@ const installFonts = async (fonts) => {
     if (!extension) throw new Error("Not a font file.");
     const stem = path.basename(String(font.name || "font")).replace(/\.[^.]*$/, "").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim().slice(0, 120) || "font";
     const displayName = String(font.displayName || "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 200) || stem;
-    return { bytes, fileName: stem + extension, registryName: `${displayName} (${extension === ".otf" ? "OpenType" : "TrueType"})` };
+    return { bytes, fileName: stem + extension, fixed: font.fixed === true, replace: font.replace, sourceId: font.sourceId, onlyExisting: font.onlyExisting === true, registryName: `${displayName} (${extension === ".otf" ? "OpenType" : "TrueType"})` };
   });
   const folder = fontFolder();
   await fs.promises.mkdir(folder, { recursive: true });
   const entries = [];
   for (const file of files) {
-    const target = path.join(folder, file.fileName);
-    await fs.promises.writeFile(target, file.bytes);
+    const target = file.fixed
+      ? await require("./fixed-font").saveFixedFont(folder, file)
+      : path.join(folder, file.fileName);
+    if (!target) continue;
+    if (!file.fixed) await fs.promises.writeFile(target, file.bytes);
     entries.push({ path: target, registryName: file.registryName });
   }
+  if (!entries.length || (isTest && process.env.TYPER_TEST_FONTS)) return entries.length;
   if (process.platform === "win32") await registerWindowsFonts(entries);
   else if (process.platform === "linux") await refreshLinuxFonts(folder);
   return entries.length;
@@ -796,6 +887,75 @@ ipcMain.handle("install-fonts", async (event, fonts) => {
     return { ok: false, message: String(error.message || error).slice(0, 300) };
   }
 });
+
+// Fonts installed while the app is open. Chromium reads the computer's list of fonts once, and
+// the page doesn't find a font added afterwards, by its name either, until the app starts again.
+// So the app looks at the font folders itself: the files added or changed there since it started
+// are given to the page, which loads them from their bytes. Read only, and only those files.
+const FONT_FILE = /\.(ttf|otf|ttc|otc)$/i;
+const fontFolders = () => {
+  if (isTest && process.env.TYPER_TEST_FONTS) return [process.env.TYPER_TEST_FONTS];
+  const home = app.getPath("home");
+  if (isMac) return [path.join(home, "Library", "Fonts"), "/Library/Fonts"];
+  if (process.platform === "win32") return [fontFolder(), path.join(process.env.WINDIR || "C:\\Windows", "Fonts")];
+  return [fontFolder(), path.join(home, ".fonts"), "/usr/local/share/fonts", "/usr/share/fonts"];
+};
+// Each font file in them, with its size and date: path -> "size:date"
+const scanFontFolders = async () => {
+  const found = new Map();
+  const walk = async (folder, depth) => {
+    const entries = await fs.promises.readdir(folder, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (found.size >= 20000) return;
+      const file = path.join(folder, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < 3) await walk(file, depth + 1);
+      } else if (FONT_FILE.test(entry.name)) {
+        const stat = await fs.promises.stat(file).catch(() => null);
+        if (stat && stat.isFile()) found.set(file, `${stat.size}:${Math.round(stat.mtimeMs)}`);
+      }
+    }
+  };
+  for (const folder of fontFolders()) await walk(folder, 0);
+  return found;
+};
+let fontsAtStart = null;
+const newFontFiles = new Map(); // what the page may read: path -> "size:date"
+ipcMain.handle("new-fonts", async (event) => {
+  if (!fromPage(event) || !fontsAtStart) return [];
+  const before = await fontsAtStart;
+  const now = await scanFontFolders();
+  const added = [];
+  now.forEach((key, file) => {
+    if (before.get(file) === key || added.length >= 500) return;
+    newFontFiles.set(file, key);
+    added.push({ file, key });
+  });
+  return added;
+});
+ipcMain.handle("read-font", async (event, file) => {
+  if (!fromPage(event) || !newFontFiles.has(file)) return null;
+  const stat = await fs.promises.stat(file).catch(() => null);
+  if (!stat || !stat.isFile() || stat.size > FONT_FILE_LIMIT * 4) return null;
+  return fs.promises.readFile(file).catch(() => null);
+});
+// The page is told when a font folder changes, so a new font is there without a click
+const watchFontFolders = () => {
+  fontsAtStart = scanFontFolders();
+  let soon = null;
+  const tell = (kind, name) => {
+    if (name && !FONT_FILE.test(String(name))) return;
+    clearTimeout(soon);
+    soon = setTimeout(() => { if (win && !win.isDestroyed()) win.webContents.send("fonts-changed"); }, 1500);
+  };
+  fontFolders().forEach((folder) => {
+    try {
+      fs.watch(folder, { persistent: false, recursive: isMac || process.platform === "win32" }, tell).on("error", () => {});
+    } catch (error) {
+      // A folder that isn't there: a font added to it is still found by Reload Fonts… once it is
+    }
+  });
+};
 
 /* --------------------------------- Open in Photoshop -------------------------------- */
 
@@ -960,15 +1120,16 @@ const findPhotoshops = async () => {
 };
 
 // Starts a program, and says whether it did: a Photoshop already open takes the files from the
-// one started here, which then leaves at once with 0. One that leaves within a moment with any
-// other code, or can't start at all, failed, and the error says how.
+// one started here, which then leaves at once, with 0 or with a code of its own (`running`:
+// Photoshop was open before, so that leaving is not a failure). Otherwise one that leaves within
+// a moment with any other code, or can't start at all, failed, and the error says how.
 const LAUNCH_WATCH = 2500;
 const exitText = (code, signal) => {
   if (signal) return signal;
   // Windows's own errors (0xC0000135: a DLL missing) read as their hexadecimal code
   return code > 255 || code < 0 ? `0x${(code >>> 0).toString(16).toUpperCase()}` : String(code);
 };
-const watchLaunch = (file, args, env) => new Promise((resolve, reject) => {
+const watchLaunch = (file, args, env, running) => new Promise((resolve, reject) => {
   const { spawn } = require("child_process");
   let child;
   let timer = null;
@@ -988,8 +1149,15 @@ const watchLaunch = (file, args, env) => new Promise((resolve, reject) => {
     return;
   }
   child.once("error", (error) => settle(new Error(`Photoshop could not start (${error.code || error.message}).`)));
-  child.once("exit", (code, signal) => settle(code === 0 ? null : new Error(`Photoshop closed right after starting (exit code ${exitText(code, signal)}).`)));
+  child.once("exit", (code, signal) => settle(code === 0 || running ? null : new Error(`Photoshop closed right after starting (exit code ${exitText(code, signal)}).`)));
   child.once("spawn", () => { timer = setTimeout(() => settle(null), LAUNCH_WATCH); });
+});
+
+// Whether the Photoshop at this place has a process already (Windows)
+const photoshopRunning = (file) => new Promise((resolve) => {
+  const { execFile } = require("child_process");
+  const name = path.basename(file);
+  execFile("tasklist.exe", ["/FI", `IMAGENAME eq ${name}`, "/FO", "CSV", "/NH"], { timeout: 5000, windowsHide: true }, (error, stdout) => resolve(!error && String(stdout).toLowerCase().includes(`"${name.toLowerCase()}"`)));
 });
 
 const openInPhotoshop = async (target, files) => {
@@ -998,7 +1166,7 @@ const openInPhotoshop = async (target, files) => {
     const ending = process.env.TYPER_TEST_PHOTOSHOP_EXIT;
     if (ending) {
       const code = ending === "stay" ? "setTimeout(() => {}, 4000)" : `process.exit(${Number(ending) || 0})`;
-      await watchLaunch(process.execPath, ["-e", code], { ELECTRON_RUN_AS_NODE: "1" });
+      await watchLaunch(process.execPath, ["-e", code], { ELECTRON_RUN_AS_NODE: "1" }, process.env.TYPER_TEST_PHOTOSHOP_RUNNING === "1");
     }
     global.typerPhotoshopOpened = (global.typerPhotoshopOpened || []).concat([{ app: target.id, files }]);
     return;
@@ -1011,7 +1179,7 @@ const openInPhotoshop = async (target, files) => {
     return;
   }
   if (process.platform !== "win32") throw new Error("Photoshop can't be opened from here on this system.");
-  await watchLaunch(target.id, files);
+  await watchLaunch(target.id, files, undefined, await photoshopRunning(target.id));
 };
 
 // A document Photoshop already has open only comes to the front when its file is opened again,
@@ -1208,11 +1376,11 @@ ipcMain.handle("photoshop-forget", async (event) => {
 // An action's Place step names its file by its path (web/actions.js): the editor reads it
 // here. Images only, told by their name and by their first bytes, and only read: null for
 // anything else, or for a file that isn't there.
-const IMAGE_FILE = /\.(png|jpe?g|webp|psd|psb)$/i;
+const IMAGE_FILE = /\.(png|jpe?g|webp|tiff?|psd|psb)$/i;
 const IMAGE_FILE_LIMIT = 1024 * 1024 * 1024;
 const isImage = (head) => {
   const text = head.toString("latin1");
-  return text.startsWith("\x89PNG\r\n\x1a\n") || text.startsWith("\xff\xd8\xff") || text.startsWith("8BPS") || (text.startsWith("RIFF") && text.slice(8, 12) === "WEBP");
+  return text.startsWith("II*\0") || text.startsWith("MM\0*") || text.startsWith("\x89PNG\r\n\x1a\n") || text.startsWith("\xff\xd8\xff") || text.startsWith("8BPS") || (text.startsWith("RIFF") && text.slice(8, 12) === "WEBP");
 };
 ipcMain.handle("read-image", async (event, file) => {
   if (!fromEditor(event) || typeof file !== "string" || !path.isAbsolute(file) || !IMAGE_FILE.test(file)) return null;
@@ -1230,6 +1398,14 @@ ipcMain.handle("read-image", async (event, file) => {
   } finally {
     if (handle) await handle.close().catch(() => {});
   }
+});
+
+// The crashes since the page last asked (see noteCrash): given once, then forgotten here
+ipcMain.handle("take-crashes", (event) => {
+  if (!fromPage(event)) return [];
+  const list = readCrashes();
+  fs.rmSync(crashFile(), { force: true });
+  return list;
 });
 
 // Help > Show Log File: the log, shown in the Finder or the Explorer
@@ -1347,6 +1523,7 @@ app.whenReady().then(() => {
   content.choose();
   protocol.handle(SCHEME, serve);
   setPermissions();
+  watchFontFolders();
   if (isMac) app.setAboutPanelOptions({ applicationName: app.getName(), applicationVersion: app.getVersion(), version: content.current().info.id, copyright: "ScanR" });
   // Until the page brings its menus: Electron's default one would offer Reload
   Menu.setApplicationMenu(isMac ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }]) : null);
@@ -1360,5 +1537,5 @@ app.whenReady().then(() => {
     app.setAsDefaultProtocolClient(LINK_SCHEME);
     noteWhereStudioIs();
   }
-  if (process.env.TYPER_NO_UPDATE !== "1") setInterval(checkContent, CHECK_EVERY);
+  if (process.env.TYPER_NO_UPDATE !== "1") setInterval(() => { if (autoUpdates) checkContent(); }, CHECK_EVERY);
 });

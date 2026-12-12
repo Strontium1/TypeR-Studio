@@ -49,3 +49,9 @@ FROM opens o WHERE o.day >= '2026-11-12' AND o.usage IS NOT NULL GROUP BY o.day 
 SELECT e.key AS error, o.app, o.version, COUNT(DISTINCT o.id) AS people, SUM(e.value) AS times
 FROM opens o, json_each(o.errors) e
 WHERE o.day >= date('now', '-30 days') GROUP BY e.key, o.app, o.version ORDER BY people DESC LIMIT 30;
+
+-- The desktop app's crashes (counted with the errors, "Crash: <process> <why>, exit <code>, <memory>"):
+-- by how many people, with the version and the system. "oom" or 0xE0000008: out of memory.
+SELECT e.key AS crash, o.version, o.platform, COUNT(DISTINCT o.id) AS people, SUM(e.value) AS times
+FROM opens o, json_each(o.errors) e
+WHERE o.day >= date('now', '-30 days') AND e.key LIKE 'Crash: %' GROUP BY e.key, o.version, o.platform ORDER BY people DESC;

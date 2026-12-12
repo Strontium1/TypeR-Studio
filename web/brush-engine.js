@@ -7,10 +7,11 @@
 //   a brush     { settings, tips, texture }: see brushOf in csp.js for the settings; a tip is a
 //               picture { width, height, alpha, gray?, rgb? }, the texture one too, with its own
 //               settings beside it.
-//   a stroke    begin(brush, { color, sub, size, opacity, seed }), then add(x, y, pressure,
-//               time…) for each point of the pointer and end(). Each gives back the rectangle
-//               of the page it changed. read(left, top, width, height, out) gives its pixels:
-//               r, g, b (0 to 255, straight) and a (0 to 1), four floats each.
+//   a stroke    begin(brush, { color, sub, size, opacity, smoothing, seed }), then add(x, y,
+//               pressure, time…) for each point of the pointer and end(). Each gives back the
+//               rectangle of the page it changed. read(left, top, width, height, out) gives its
+//               pixels: r, g, b (0 to 255, straight) and a (0 to 1), four floats each.
+//   steadier    the pointer steadied (Smoothing), which TypeR's round brush follows too.
 //   the tips    with alpha alone, a tip paints the colour; with grey, black is the colour and
 //               white the second one (`sub`: the background colour); with rgb, its own.
 //   along it    dabs a gap apart, each with its own size, flow, thickness, angle and tip; or,
@@ -207,6 +208,45 @@
       case "compare": return Math.min(a, pass);
       default: return a * pass;
     }
+  };
+
+  /* --------------------------------- steadying --------------------------------- */
+
+  // The pointer steadied (Smoothing): the pen follows it a little behind, the more the steadier
+  // (`amount`, 0 to 100), and comes out smooth. The pointer stays where it last said it was
+  // until it says otherwise, and the pen closes in on it by the time gone meanwhile, not by the
+  // points: as far behind with a pen that says where it is two hundred times a second as with a
+  // mouse that says it sixty times, and caught up with where the pointer stood still. At the end
+  // it goes to where the pointer was let go. `feed(point, out)` and `end(out)` give `out` the
+  // pen's points: { x, y, pressure, tilt, time }.
+  const STEADY_MS = 8;
+  const steadier = (amount) => {
+    // How much of the way is still to go after STEADY_MS
+    const stay = 1 - 1 / (1 + clamp(amount || 0, 0, 100) * 0.12);
+    const logStay = stay > 0 ? Math.log(stay) / STEADY_MS : 0;
+    let pen = null;
+    let pointer = null;
+    return {
+      feed(point, out) {
+        if (!pen || !(stay > 0)) {
+          pen = Object.assign({}, point);
+          pointer = point;
+          out(pen);
+          return;
+        }
+        // Points that don't say when they were (or all at once) are a step apart
+        const ms = point.time > pointer.time ? point.time - pointer.time : STEADY_MS;
+        const reach = 1 - Math.exp(logStay * ms);
+        pen = { x: pen.x + (pointer.x - pen.x) * reach, y: pen.y + (pointer.y - pen.y) * reach, pressure: pen.pressure + (pointer.pressure - pen.pressure) * reach, tilt: pointer.tilt, time: point.time };
+        pointer = point;
+        out(pen);
+      },
+      end(out) {
+        if (!pen || (pen.x === pointer.x && pen.y === pointer.y)) return;
+        pen = Object.assign({}, pointer);
+        out(pen);
+      },
+    };
   };
 
   /* --------------------------------- a stroke --------------------------------- */
@@ -772,23 +812,15 @@
       pen.at = at0 + length;
       last = to;
     };
-    // The pointer steadied: the pen follows it a little behind, the more the steadier
-    const pull = 1 / (1 + (s.stabilize || 0) * 0.12);
-    const feed = (point, flush) => {
-      if (!steady || pull >= 1) {
-        steady = Object.assign({}, point);
-        walk(steady);
-        return;
-      }
-      const reach = flush ? 1 : pull;
-      steady = { x: steady.x + (point.x - steady.x) * reach, y: steady.y + (point.y - steady.y) * reach, pressure: steady.pressure + (point.pressure - steady.pressure) * reach, tilt: point.tilt, time: point.time };
-      walk(steady);
-    };
+    // The pointer steadied (see steadier): by the brush's own stabilization, or the Smoothing
+    // asked for if it is more
+    const steadiness = Math.max(s.stabilize || 0, options.smoothing || 0);
+    steady = steadier(steadiness);
     const reset = () => {
       tiles = new Map();
       random = mulberry(seed);
       last = null;
-      steady = null;
+      steady = steadier(steadiness);
       rest = 0;
       started = false;
       heading = 0;
@@ -808,22 +840,23 @@
       reset();
       total = measure();
       bounds = null;
-      inputs.forEach((point, index) => feed(point, index === inputs.length - 1));
+      inputs.forEach((point) => steady.feed(point, walk));
+      steady.end(walk);
       finish();
       bounds = before && bounds ? grow(Object.assign({}, before), bounds.left, bounds.top, bounds.right, bounds.bottom) : before || bounds;
       dirty = bounds ? Object.assign({}, bounds) : null;
     };
     // How long the steadied pen's path is
     const measure = () => {
+      const pen = steadier(steadiness);
       let from = null;
       let at = 0;
-      let point = null;
-      inputs.forEach((input, index) => {
-        const reach = !point || pull >= 1 || index === inputs.length - 1 ? 1 : pull;
-        point = point ? { x: point.x + (input.x - point.x) * reach, y: point.y + (input.y - point.y) * reach } : { x: input.x, y: input.y };
+      const out = (point) => {
         if (from) at += Math.hypot(point.x - from.x, point.y - from.y);
         from = point;
-      });
+      };
+      inputs.forEach((input) => pen.feed(input, out));
+      pen.end(out);
       return at;
     };
     // A stroke that never moved: its one dab, heading right
@@ -852,13 +885,13 @@
       add(x, y, pressure = 1, time = 0, tilt = null) {
         const point = { x, y, pressure: clamp(pressure, 0, 1), tilt: tilt === null || tilt === undefined ? null : clamp(tilt, 0, 1), time };
         inputs.push(point);
-        feed(point, false);
+        steady.feed(point, walk);
         return taken();
       },
       end() {
         if (redrawn && inputs.length) redraw();
         else {
-          if (steady && inputs.length && pull < 1) feed(inputs[inputs.length - 1], true);
+          steady.end(walk);
           finish();
         }
         return taken();
@@ -897,6 +930,7 @@
                   out[o + 1] = color[1];
                   out[o + 2] = color[2];
                 }
+                if (brush.paperAt) a *= brush.paperAt(px, py);
                 if (texture) a = papered(texture, a, px + 0.5, py + 0.5, texture.density);
                 if (hard) a = a >= 0.5 ? 1 : 0;
                 if (edge) {
@@ -918,5 +952,5 @@
     };
   };
 
-  return { begin, prepare, curveTable, TILE };
+  return { begin, prepare, curveTable, steadier, TILE };
 });

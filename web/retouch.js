@@ -377,7 +377,9 @@
     return null;
   };
 
+  let tone = null;
   const gradientDown = (event, point, base) => {
+    if (tone) return Object.assign(base, { kind: "retouch", tool: "gradient", mode: "new", start: point, end: point, tone, doc: app.doc });
     const handle = handleAt(event);
     if (handle) {
       dragging = true;
@@ -403,7 +405,8 @@
     } else if (gesture.mode === "start") gesture.start = aimed(gesture.end, point, event);
     else gesture.end = aimed(gesture.start, point, event);
     tell(gesture.start, gesture.end, event);
-    drawSoon(gesture);
+    if (gesture.tone) redraw();
+    else drawSoon(gesture);
   };
   const gradientUp = (gesture, event, point, cancelled) => {
     dragging = false;
@@ -411,6 +414,15 @@
     App().hud(null);
     if (gesture.mode === "new" && !cancelled && gesture.moved && point && event) gesture.end = aimed(gesture.start, point, event);
     const short = Math.hypot(gesture.end[0] - gesture.start[0], gesture.end[1] - gesture.start[1]) < 1;
+    if (gesture.tone) {
+      if (!cancelled && gesture.moved && !short && app.doc === gesture.doc) {
+        tone = null;
+        gesture.tone.fill(gesture);
+        App().renderOptions();
+      }
+      redraw();
+      return;
+    }
     if (gesture.mode === "new" && (cancelled || !gesture.moved || short)) {
       // A click alone draws nothing; a drag let go of takes back what it drew
       if (gesture.edit && !gesture.lost && ops.gradientLive(gesture.edit)) ops.undo();
@@ -600,7 +612,7 @@
   const endField = (last) => {
     const pick = (stops) => (last ? stops[stops.length - 1] : stops[0]);
     let base = null;
-    const input = colorField(T(last ? "End Color" : "Start Color"), toHex(pick(currentStops())), (color) => {
+    const input = colorField(T(last ? "End Colour" : "Start Colour"), toHex(pick(currentStops())), (color) => {
       if (!base) base = currentStops();
       const stops = cleanStops(base);
       Object.assign(pick(stops), color);
@@ -688,7 +700,7 @@
 
     const ramp = make("div", "grad-editor__ramp", el);
     const track = make("div", "grad-editor__track", el);
-    track.title = T("Click to add a color. Drag a color down to remove it.");
+    track.title = T("Click to add a colour. Drag a colour down to remove it.");
 
     const fields = make("div", "grad-editor__fields", el);
     const saveRow = make("div", "grad-editor__save", el);
@@ -698,7 +710,7 @@
     name.setAttribute("aria-label", T("Name"));
     const save = make("button", "btn", saveRow, T("Save as Preset"));
     save.type = "button";
-    make("p", "grad-editor__hint", el, window.TypeRShell.touch ? T("Tap under the bar to add a color, drag one down off it to remove it.") : T("Click under the bar to add a color, drag one down off it to remove it. Alt + click on the page gives the selected color the page's color."));
+    make("p", "grad-editor__hint", el, window.TypeRShell.touch ? T("Tap under the bar to add a colour, drag one down off it to remove it.") : T("Click under the bar to add a colour, drag one down off it to remove it. Alt + click on the page gives the selected colour the page's colour."));
 
     const defaultName = newPresetName;
     const keep = () => {
@@ -776,7 +788,7 @@
       shownFor = chosen || null;
       inputs = null;
       if (!chosen) return;
-      const color = colorField(T("Color"), toHex(chosen), (picked) => {
+      const color = colorField(T("Colour"), toHex(chosen), (picked) => {
         Object.assign(chosen, picked);
         edited(false);
       }, () => {
@@ -834,7 +846,7 @@
         mark.style.left = `${item.at * 100}%`;
         mark.style.setProperty("--color", `rgba(${item.r}, ${item.g}, ${item.b}, ${item.a})`);
         mark.title = `${toHex(item)} · ${Math.round(item.a * 100)}% · ${Math.round(item.at * 100)}%`;
-        mark.setAttribute("aria-label", `${T("Color")} ${i + 1}: ${mark.title}`);
+        mark.setAttribute("aria-label", `${T("Colour")} ${i + 1}: ${mark.title}`);
         mark.setAttribute("aria-pressed", String(i === state.chosen));
       });
     };
@@ -962,6 +974,15 @@
       return;
     }
     if (tool !== "gradient") return;
+    if (tone) {
+      const cancel = button("btn btn--small", T("Cancel"), false, () => {
+        tone = null;
+        App().renderOptions();
+      });
+      cancel.textContent = T("Cancel");
+      bar.append(hint(tone.name + " · " + T("Gradient")), cancel);
+      return;
+    }
     const colours = document.createElement("span");
     colours.className = "obar__group grad-swatches";
     COLORS.forEach(([id, name]) => {
@@ -1036,6 +1057,11 @@
   /* ------------------------------ what app.js calls ------------------------------ */
 
   window.TypeRRetouch = {
+    toneGradient(name, fill) {
+      endLive();
+      tone = { name, fill };
+      App().setTool("gradient");
+    },
     down(event, point, base) {
       if (app.tool === "heal") return healDown(event, point, base);
       if (app.tool === "gradient") return gradientDown(event, point, base);
@@ -1066,6 +1092,7 @@
     options,
     toolChosen(tool) {
       if (tool !== "gradient") {
+        tone = null;
         closeEditor();
         endLive();
       }
@@ -1080,6 +1107,11 @@
     },
     // Esc closes the Gradient Editor first. Enter or Esc: the gradient's ends go, the gradient stays.
     key(event) {
+      if (event.key === "Escape" && tone) {
+        tone = null;
+        App().renderOptions();
+        return true;
+      }
       if (event.key === "Escape" && editor) {
         closeEditor();
         return true;

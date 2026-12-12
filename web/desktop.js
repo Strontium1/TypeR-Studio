@@ -494,6 +494,8 @@
         setTimeout(look, BEHIND_WAIT);
         return;
       }
+      // Settings > Automatic updates off: no news of a new version either, unless asked for
+      if (Desktop.autoUpdates && (await Desktop.autoUpdates.get().catch(() => true)) === false) return;
       const latest = await latestRelease();
       if (!latest || updateSeen || document.getElementById("update-note")) return;
       const later = readStore(LATER_STORE);
@@ -506,27 +508,37 @@
   /* ----------------------------------- once it's up ------------------------------------ */
 
   const ACCELERATOR_KEYS = { ArrowRight: "Right", ArrowLeft: "Left", ArrowUp: "Up", ArrowDown: "Down" };
-  const accelerator = (keys) => (keys
+  // A mouse's button has no accelerator: the page runs it itself (app.js)
+  const accelerator = (keys) => (keys && !/(^|\+)Mouse\d$/.test(keys)
     ? keys.split("+").map((part) => (part === "Cmd" ? "CmdOrCtrl" : ACCELERATOR_KEYS[part] || part)).join("+")
     : undefined);
 
   const syncMenu = () => {
     const App = window.TypeRApp;
     const menus = App.MENUS;
+    const entry = (item, id) => ({
+      id,
+      name: item.label,
+      // A name that follows what it does (Release Clipping Mask), or the panel's own (TypeR)
+      label: App.T(item.title ? item.title() : item.label),
+      accelerator: item.keys ? accelerator(item.keys) : item.shownAccelerator ? item.shownAccelerator() : undefined,
+      enabled: item.enabled ? Boolean(item.enabled()) : true,
+      checked: item.check ? Boolean(item.check()) : undefined,
+    });
+    // A submenu goes in the menu bar as one; an app from before submenus there (main.js) gets
+    // its items in their menu's place, named after it, between separators
+    const nested = Boolean(Desktop.menuSubmenus);
     const model = menus.map(([name, items], m) => ({
       name,
       label: App.T(name),
-      items: items.map((item, n) => (item
-        ? {
-          id: `${m}:${n}`,
-          name: item.label,
-          // A name that follows what it does (Release Clipping Mask), or the panel's own (TypeR)
-          label: App.T(item.title ? item.title() : item.label),
-          accelerator: item.keys ? accelerator(item.keys) : item.shownAccelerator ? item.shownAccelerator() : undefined,
-          enabled: item.enabled ? Boolean(item.enabled()) : true,
-          checked: item.check ? Boolean(item.check()) : undefined,
-        }
-        : null)),
+      items: items.flatMap((item, n) => {
+        if (!item) return [null];
+        if (!item.submenu) return [entry(item, `${m}:${n}`)];
+        const subs = item.submenu.map((sub, k) => (sub ? entry(sub, `${m}:${n}:${k}`) : null));
+        const parent = App.T(item.label);
+        if (nested) return [{ id: `${m}:${n}`, name: item.label, label: parent, enabled: subs.some((sub) => sub && sub.enabled), submenu: subs }];
+        return [null, ...subs.filter(Boolean).map((sub) => Object.assign(sub, { label: `${parent} › ${sub.label}` })), null];
+      }).filter((item, at, all) => item || (at > 0 && all[at - 1] && all.slice(at + 1).some(Boolean))),
     }));
     const signature = JSON.stringify(model);
     if (signature === syncMenu.last) return;
@@ -605,8 +617,9 @@
       // TypeR's modes, switched in its panel
       window.addEventListener("typer-modes", syncSoon);
       const menuAction = (id) => {
-        const [m, n] = id.split(":").map(Number);
-        const item = App.MENUS[m][1][n];
+        const [m, n, k] = id.split(":").map(Number);
+        const top = App.MENUS[m] && App.MENUS[m][1][n];
+        const item = Number.isInteger(k) ? top && top.submenu && top.submenu[k] : top;
         // As with the page's own menus, a dialog on screen comes first
         if (document.getElementById("modal").open) return;
         App.renderMenusState();
@@ -623,13 +636,17 @@
       });
     }
     // The computer's fonts are there from the start (main.js grants them). One installed while
-    // the app is open shows up when the app is back in front.
+    // the app is open shows up as soon as its file is in a font folder (main.js says so), or
+    // when the app is back in front.
     let fontsAsked = 0;
-    window.addEventListener("focus", () => {
-      if (Date.now() - fontsAsked < 5000) return;
+    const lookForFonts = () => {
       fontsAsked = Date.now();
-      window.TypeRFonts.useInstalled().catch(() => {});
+      window.TypeRFonts.refreshInstalled().catch(() => {});
+    };
+    window.addEventListener("focus", () => {
+      if (Date.now() - fontsAsked >= 5000) lookForFonts();
     });
+    if (Desktop.onFontsChanged) Desktop.onFontsChanged(lookForFonts);
     Desktop.onUpdateReady(() => {
       progressPutAway = false;
       showUpdateNote();

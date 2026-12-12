@@ -1284,7 +1284,7 @@
     [["Wdth", "Width"], ["Hght", "Height"], ["Rslt", "Resolution"], ["CnsP", "Constrain Proportions"], ["Intr", "Resample"]]);
   event("canvasSize", "CnvS", "Canvas Size", true, "file+played",
     "CnvS{ Rltv?: bool, Wdth?: UntF #Pxl|#Prc, Hght?: UntF #Pxl|#Prc, Hrzn: enum HrzL.Left|Cntr|Rght, Vrtc: enum VrtL.Top |Cntr|Btom, canvasExtensionColorType?: enum canvasExtensionColorType.BckC|FrgC|Wht |Blck|Gry  }",
-    [["Rltv", "Relative"], ["Wdth", "Width"], ["Hght", "Height"], ["Hrzn", "Horizontal"], ["Vrtc", "Vertical"], ["canvasExtensionColorType", "Extension Color"]]);
+    [["Rltv", "Relative"], ["Wdth", "Width"], ["Hght", "Height"], ["Hrzn", "Horizontal"], ["Vrtc", "Vertical"], ["canvasExtensionColorType", "Extension Colour"]]);
   event("rotateEventEnum", "Rtte", "Rotate", false, "file+played",
     "Rtte{ null: ref(Enmr Dcmn Ordn.Frst) (the canvas) | ref(Enmr Lyr Ordn.Trgt) (the layer), Angl: UntF #Ang }", [["Angl", "Angle"]]);
   event("flip", "Flip", "Flip", false, "file+played", "Flip{ null: ref(Enmr Dcmn Ordn.Frst) (the canvas) | ref(Enmr Lyr Ordn.Trgt) (the layer), Axis: enum Ornt.Hrzn|Vrtc }", [["Axis", "Axis"]]);
@@ -1341,9 +1341,9 @@
   // Painting
   event("fill", "Fl  ", "Fill", true, "file+played",
     "Fl  { Usng: enum FlCn.FrgC|BckC|Blck|Gry |Wht |Clr |Ptrn|contentAware, Clr?: Objc RGBC|HSBC{…} (with FlCn.Clr ), contentAwareColorAdaptationFill?: bool, Opct: UntF #Prc, Md: enum BlnM, PrsT?: bool }",
-    [["Usng", "Using"], ["Clr ", "Color"], ["Opct", "Opacity"], ["Md  ", "Mode"], ["PrsT", "Preserve Transparency"]]);
+    [["Usng", "Using"], ["Clr ", "Colour"], ["Opct", "Opacity"], ["Md  ", "Mode"], ["PrsT", "Preserve Transparency"]]);
   event("stroke", "Strk", "Stroke", true, "file+played", "Strk{ Wdth: long (px), Lctn: enum StrL.Insd|Cntr|Otsd, Opct: UntF #Prc, Md: enum BlnM, Clr?: Objc RGBC|HSBC{…}, PrsT?: bool }",
-    [["Wdth", "Width"], ["Lctn", "Location"], ["Opct", "Opacity"], ["Md  ", "Mode"], ["Clr ", "Color"]]);
+    [["Wdth", "Width"], ["Lctn", "Location"], ["Opct", "Opacity"], ["Md  ", "Mode"], ["Clr ", "Colour"]]);
   event("clearEvent", "Cler", "Clear", false, "file", "no descriptor (delete the selected pixels)");
   event("reset", "Rset", "Reset", false, "file", "Rset{ null: ref(prop Clr  Clrs) } (default colors)");
   event("exchange", "Exch", "Exchange", false, "file", "Exch{ null: ref(prop Clr  Clrs) } (swap colors)");
