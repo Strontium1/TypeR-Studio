@@ -6,7 +6,7 @@ Load LaMa Manga, FLUX.2 Klein 4B or FLUX 3 Klein once and reuse it across fills,
 
 ## What the user will see
 
-Place the same control beside the model selector in the **Generative Fill contextual toolbar** and beside **Remove** in **Settings → Generative Fill**. Show it for local models only. Both locations show the live state of the model they currently display.
+Use the same local model button in three places. Put it beside the model selector in the **Generative Fill contextual toolbar**, beside **Remove** in **Settings → Generative Fill**, and inside the **status bar popover**. The toolbar and Settings show it only for local models. Each button reflects the model selected in its own view.
 
 | Selected model | Button | What happens |
 | --- | --- | --- |
@@ -19,13 +19,31 @@ Place the same control beside the model selector in the **Generative Fill contex
 
 **Generate** still works in one click. If necessary, follow the usual download consent flow and load the model automatically. An ordinary fill and a manual load have the same retention behavior. Browsing or selecting a different model, switching pages, closing Settings and using a cloud provider leave the loaded model alone.
 
+### Local model status in the main window
+
+Keep a small status dot and a short label in the **bottom status bar**, immediately after the document dimensions and PPI. Show them even on the start screen, with no selection, with another tool active or while a cloud provider is selected. The indicator reports the model actually in memory. If LaMa Manga is loaded and the user browses FLUX, it still reads **LaMa Manga** until a switch begins.
+
+| State | Status bar example |
+| --- | --- |
+| No local model in memory | Gray hollow dot · **No model loaded** |
+| Loading or warming up | Amber dot · **Loading LaMa Manga…** |
+| Loaded, idle or generating | Green dot · **LaMa Manga** |
+| Releasing memory | Amber dot · **Unloading LaMa Manga…** |
+| Load failure or unexpected exit | Red warning icon · **LaMa Manga failed** |
+
+- **Hover or focus** the indicator to see the full model name, execution device and current status, including whether the model is generating. Show the failure reason when available. If the device is still unknown, say so. Clear the previous model's details when it unloads.
+- **Click the indicator** or press Enter or Space to open a small popover directly above it. The popover contains a local model dropdown and the same **Download**, **Load Model** or **Unload Model** button described above. The user can manage the model without opening Settings or making a selection on the canvas.
+- When the popover opens, preselect the loaded model. If none is loaded, use the last selected local model or the first available one. Browsing the list leaves the active generation provider and loaded model unchanged. Use the button to act on the selected model. **Remove** stays in Settings.
+- A second click, Escape or a click outside closes the popover. Escape returns focus to the indicator. Closing the popover leaves ongoing work alone.
+
 ## Implementation
 
-### 1. Keep both controls in sync
+### 1. Keep all three controls in sync
 
-- In [web/generative.js](web/generative.js), track downloaded files separately from the live worker or server. Keep the selected model separate from the loaded model. Publish the loaded model ID, operation in progress, outstanding work and any error to both controls. Never persist a loaded flag across launches.
-- In [web/app.js](web/app.js), use one button implementation in both locations. Update it in place so a status change preserves prompt text, focus and selection. Detach listeners when either view closes or rebuilds. Keep keyboard activation, accessible labels, translated strings and narrow layouts usable.
-- In [desktop/src/preload.js](desktop/src/preload.js) and [desktop/src/main.js](desktop/src/main.js), expose FLUX load, unload and status through the existing local AI bridge. Validate the sender and supported model IDs. Report unexpected exits to the renderer and query current status when the UI reconnects.
+- In [web/generative.js](web/generative.js), track downloaded files separately from the live worker or server. Keep the selected model separate from the loaded model. Publish the loaded model ID, confirmed execution device, operation in progress, outstanding work and any error to all three controls and the status indicator. Never persist a loaded flag across launches.
+- In [web/app.js](web/app.js), reuse one button implementation in all three locations. Update it in place so a status change preserves prompt text, focus and selection. Detach listeners when a view closes or rebuilds. Keep keyboard activation, accessible labels, translated strings and narrow layouts usable.
+- Place the indicator between `#status-doc` and `#status-typer` in [web/index.html](web/index.html). In [web/app.css](web/app.css), match TypeR's status bar styling and keep the dot visible when space is tight. Allow the label to truncate with the full text available on focus or hover. Keep the popover inside the window and outside the status bar's clipping area. Pair color with readable text and an accessible name.
+- In [desktop/src/preload.js](desktop/src/preload.js) and [desktop/src/main.js](desktop/src/main.js), expose FLUX load, unload and status through the existing local AI bridge. Validate the sender and supported model IDs. Report unexpected exits to the renderer and query current status when the UI reconnects. Use the actual device reported by the LaMa session or the active FLUX engine. GPU availability alone cannot establish which device ran the model.
 
 ### 2. Make Load Model do the expensive work
 
@@ -57,9 +75,11 @@ Place the same control beside the model selector in the **Generative Fill contex
 | --- | --- |
 | Session and idle behavior | No startup load. Manual load and first-use Generate each start one engine. Advance test clocks past five minutes and repeat a real fill after a break longer than five minutes. The same worker or server handles it without another load. |
 | Real model timings | In a disposable Windows profile, measure cold Generate, explicit load, first fill after load, immediate repeat, post-break fill and a fill after unload for all three models. Use the same synthetic image and mask. Record session or process identity, timing and memory before and after unload. Separate initialization time from inference. |
-| Both controls | Drive both locations with mouse and keyboard. Check disabled states, prompt preservation, reopening Settings, rapid clicks, layout and live updates. Browsing causes no load or unload. Verify offline reload after Unload and file deletion only after Remove. |
+| All three controls | Drive the toolbar, Settings and status bar popover with mouse and keyboard. Check disabled states, prompt preservation, reopening Settings, rapid clicks, layout and live updates. Browsing causes no load or unload. Verify offline reload after Unload and file deletion only after Remove. |
+| Status bar | Test the start screen, narrow layouts, tool changes, page switches and cloud providers. Verify the actual model stays visible while browsing another. Check hover and keyboard details during loading, generation, CPU fallback, unload and crashes. |
+| Popover | Open it without a selection, load and unload from it, and verify updates in Settings and the toolbar. Check Escape, outside click, focus return and repeated opening. Closing it must preserve work in progress. |
 | Competing work | Exercise same-model requests during load, mixed-model batches, cancellation, page closure and switching in both directions. Verify no overlapping engines, dropped jobs, duplicate fills or changes to cloud behavior. |
-| Failures | Inject failed startup, worker loss, server exit, late replies and failed shutdown. Verify that both controls recover, that old events cannot clear a newer session and that retry works. |
+| Failures | Inject failed startup, worker loss, server exit, late replies and failed shutdown. Verify that all three controls and the indicator recover, that old events cannot clear a newer session and that retry works. |
 | Exit and recovery | Cancel an unsaved close, then close normally. Force-stop the actual test app process while loading, idle and generating. Verify worker and server cleanup with Windows process handles, relaunch and check stale records. Confirm unrelated processes and downloaded files survive. |
 
 Run focused tests and packaged Generative Fill, startup and chapter-session checks with disposable profiles. Report real-model results separately from simulated checks. Preserve the existing integration branch's unrelated work when bringing this plan and the tested feature into the regular build.
