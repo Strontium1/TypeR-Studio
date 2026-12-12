@@ -9,30 +9,13 @@
 // Messages in: { id, image: ArrayBuffer (RGBA, SIZE × SIZE), mask: ArrayBuffer (one byte a pixel,
 // 1 where to draw) }. Out: { id, progress: { phase, loaded, total } }, then { id, image } (RGBA)
 // or { id, error: { kind, message } }. { id, task: "download" } only fetches the files, ahead of
-// the first fill, and { id, task: "remove" } lets them go; both answer { id, done: true }.
+// the first fill. Load warms up the session, release frees it, remove deletes the files.
 
 "use strict";
 
 const SIZE = 512;
-const CACHE = "typer-models-1";
-const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/";
-const FILES = {
-  model: {
-    url: "https://huggingface.co/mayocream/lama-manga-onnx/resolve/b55497aadbfcb9740e1ed16f008268d71b4f3f79/lama-manga.onnx",
-    sha256: "4512adab295ee5a5e02ccd1bdf8d45dccbac88309d9cff1532ffd5de876f02a4",
-    size: 207482644,
-  },
-  wasm: {
-    url: `${ORT}ort-wasm-simd-threaded.asyncify.wasm`,
-    sha256: "39f9f0894d478800487ed9f7dbe92618498db320cf55c8e3d89adff8dce658da",
-    size: 26781914,
-  },
-  runtime: {
-    url: `${ORT}ort.webgpu.bundle.min.mjs`,
-    sha256: "0730816731ce2cdfb06f273da065d4a1c7091eb9d1756a83b2916c8a89d015e2",
-    size: 117732,
-  },
-};
+importScripts("lama-files.js");
+const { cache: CACHE, files: FILES } = self.TypeRLamaFiles;
 
 class LamaError extends Error {
   constructor(kind, message) {
@@ -118,9 +101,14 @@ const fetchAll = () => {
   };
   return Promise.all([fetchFile(FILES.model, tell("model")), fetchFile(FILES.wasm, tell("wasm")), fetchFile(FILES.runtime, tell("runtime"))]);
 };
-// The files let go: the next fill downloads them again
-const removeAll = async () => {
+const release = async () => {
+  const current = loading;
   loading = null;
+  if (current) await (await current).session.release();
+};
+// Deleting files is a separate task. Unloading leaves the cache intact.
+const removeAll = async () => {
+  await release();
   const cache = await openCache();
   if (cache) await Promise.all(Object.values(FILES).map((file) => cache.delete(file.url)));
 };
@@ -147,6 +135,11 @@ const load = () => {
         if (await gpu.requestAdapter()) {
           session = await ort.InferenceSession.create(model, { executionProviders: ["webgpu"], graphOptimizationLevel: "all" });
           device = "webgpu";
+          const active = loading;
+          const gpuDevice = ort.env.webgpu?.device;
+          gpuDevice?.lost?.then((info) => {
+            if (loading === active) self.postMessage({ lost: info.message || "GPU device lost." });
+          });
         }
       } catch (error) {
         console.warn("TypeR web: LaMa Manga can't use the graphics card, it runs on the processor", error);
@@ -154,6 +147,7 @@ const load = () => {
       }
     }
     if (!session) session = await ort.InferenceSession.create(model, { executionProviders: ["wasm"], graphOptimizationLevel: "all" });
+    progressOf({ phase: "engine", device });
     return { ort, session, device };
   })();
   // A failed download is tried again on the next generation
@@ -181,36 +175,52 @@ const run = async ({ image, mask }) => {
     mask: new ort.Tensor("float32", holes, [1, 1, SIZE, SIZE]),
   };
   const started = Date.now();
-  const results = await session.run(feeds);
-  const output = results[session.outputNames[0]];
-  const data = output.data instanceof Float32Array ? output.data : await output.getData();
-  // Outside the mask, the page as it was, to the bit
-  const out = new Uint8ClampedArray(plane * 4);
-  for (let i = 0; i < plane; i++) {
-    if (hole[i]) {
-      out[i * 4] = Math.round(data[i] * 255);
-      out[i * 4 + 1] = Math.round(data[plane + i] * 255);
-      out[i * 4 + 2] = Math.round(data[plane * 2 + i] * 255);
-    } else {
-      out[i * 4] = rgba[i * 4];
-      out[i * 4 + 1] = rgba[i * 4 + 1];
-      out[i * 4 + 2] = rgba[i * 4 + 2];
+  let results;
+  try {
+    results = await session.run(feeds);
+    const output = results[session.outputNames[0]];
+    const data = output.data instanceof Float32Array ? output.data : await output.getData();
+    // Outside the mask, the page as it was, to the bit
+    const out = new Uint8ClampedArray(plane * 4);
+    for (let i = 0; i < plane; i++) {
+      if (hole[i]) {
+        out[i * 4] = Math.round(data[i] * 255);
+        out[i * 4 + 1] = Math.round(data[plane + i] * 255);
+        out[i * 4 + 2] = Math.round(data[plane * 2 + i] * 255);
+      } else {
+        out[i * 4] = rgba[i * 4];
+        out[i * 4 + 1] = rgba[i * 4 + 1];
+        out[i * 4 + 2] = rgba[i * 4 + 2];
+      }
+      out[i * 4 + 3] = 255;
     }
-    out[i * 4 + 3] = 255;
+    return { image: out.buffer, device, ms: Date.now() - started };
+  } finally {
+    for (const tensor of [...Object.values(feeds), ...Object.values(results || {})]) tensor.dispose?.();
   }
-  if (output.dispose) output.dispose();
-  return { image: out.buffer, device, ms: Date.now() - started };
+};
+
+const warm = async () => {
+  const image = new Uint8ClampedArray(SIZE * SIZE * 4).fill(255);
+  const mask = new Uint8Array(SIZE * SIZE);
+  for (let y = 240; y < 272; y++) mask.fill(1, y * SIZE + 240, y * SIZE + 272);
+  const { device } = await run({ image: image.buffer, mask: mask.buffer });
+  return device;
 };
 
 self.onmessage = (event) => {
   const { id, task, image, mask } = event.data || {};
-  if (task !== "download" && task !== "remove" && (!image || !mask)) return;
+  if (task ? !["download", "remove", "load", "release"].includes(task) : !image || !mask) return;
   const job = queue.then(async () => {
     progressOf = (progress) => self.postMessage({ id, progress });
     try {
       if (task) {
-        await (task === "download" ? fetchAll() : removeAll());
-        self.postMessage({ id, done: true });
+        let device;
+        if (task === "load") device = await warm();
+        else if (task === "release") await release();
+        else if (task === "download") await fetchAll();
+        else await removeAll();
+        self.postMessage({ id, done: true, device });
         return;
       }
       const done = await run({ image, mask });

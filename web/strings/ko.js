@@ -1,6 +1,18 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   ko: {
+    "Local model": "로컬 모델",
+    "No model loaded": "불러온 모델 없음",
+    "Load Model": "모델 불러오기",
+    "Unload Model": "모델 메모리 해제",
+    "Loading…": "불러오는 중…",
+    "Unloading…": "해제 중…",
+    "Loading {model}…": "{model} 불러오는 중…",
+    "Unloading {model}…": "{model} 메모리 해제 중…",
+    "{model} failed": "{model} 오류",
+    "Device unknown": "알 수 없는 장치",
+    "Loaded": "불러옴",
+    "Wait for queued fills to finish.": "대기열의 채우기 작업이 끝날 때까지 기다려 주세요.",
     "After the first tile": "첫 타일 처리 후",
     "Cannot load this model. Check the file and its format.": "모델을 불러올 수 없습니다. 파일과 형식을 확인하세요.",
     "Unavailable on this computer": "이 컴퓨터에서 사용할 수 없음",

@@ -1,6 +1,18 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   vi: {
+    "Local model": "Mô hình cục bộ",
+    "No model loaded": "Chưa nạp mô hình",
+    "Load Model": "Nạp mô hình",
+    "Unload Model": "Giải phóng mô hình",
+    "Loading…": "Đang nạp…",
+    "Unloading…": "Đang giải phóng…",
+    "Loading {model}…": "Đang nạp {model}…",
+    "Unloading {model}…": "Đang giải phóng {model}…",
+    "{model} failed": "Lỗi {model}",
+    "Device unknown": "Chưa rõ thiết bị",
+    "Loaded": "Đã nạp",
+    "Wait for queued fills to finish.": "Chờ các tác vụ tô trong hàng đợi hoàn tất.",
     "After the first tile": "Sau khối đầu tiên",
     "Cannot load this model. Check the file and its format.": "Không thể tải mô hình này. Hãy kiểm tra tệp và định dạng.",
     "Unavailable on this computer": "Không khả dụng trên máy tính này",

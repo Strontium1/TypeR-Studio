@@ -127,6 +127,7 @@
         <div class="status" id="status">
           <span class="status__zoom"><input type="text" id="status-zoom" aria-label="Zoom" value="100%"></span>
           <span id="status-doc"></span>
+          <button class="status-local" id="status-local" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="local-model-popup" aria-describedby="local-model-tip" aria-live="polite" hidden></button>
           <span class="status__typer" id="status-typer" hidden></span>
           <span class="status__grow"></span>
           <span id="status-hint"></span>
@@ -231,7 +232,9 @@
   <script src="recent.js"></script>
   <script src="workspace.js"></script>
   <script src="upscale.js"></script>
+  <script src="lama-files.js"></script>
   <script src="generative.js"></script>
+  <script src="local-model-ui.js"></script>
   <script>
     // Generative Fill's debug mode (generative-debug.js) is fetched only when asked for, with
     // Ctrl+Alt+Shift+G (Cmd+Alt+Shift+G on a Mac), or at once when it was left on. Only on a

@@ -1,6 +1,18 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   th: {
+    "Local model": "โมเดลในเครื่อง",
+    "No model loaded": "ยังไม่ได้โหลดโมเดล",
+    "Load Model": "โหลดโมเดล",
+    "Unload Model": "นำโมเดลออกจากหน่วยความจำ",
+    "Loading…": "กำลังโหลด…",
+    "Unloading…": "กำลังคืนหน่วยความจำ…",
+    "Loading {model}…": "กำลังโหลด {model}…",
+    "Unloading {model}…": "กำลังนำ {model} ออกจากหน่วยความจำ…",
+    "{model} failed": "{model} ทำงานล้มเหลว",
+    "Device unknown": "ไม่ทราบอุปกรณ์",
+    "Loaded": "โหลดแล้ว",
+    "Wait for queued fills to finish.": "รอให้งานเติมภาพในคิวเสร็จสิ้น",
     "After the first tile": "หลังประมวลผลส่วนแรก",
     "Cannot load this model. Check the file and its format.": "ไม่สามารถโหลดโมเดลนี้ได้ โปรดตรวจสอบไฟล์และรูปแบบไฟล์",
     "Unavailable on this computer": "ไม่พร้อมใช้งานบนคอมพิวเตอร์เครื่องนี้",

@@ -647,6 +647,38 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 .status__typer b { font-weight: 600; color: var(--text); }
 .status:hover #status-hint { visibility: visible; }
 
+/* Local model state stays visible even when the tool's hint is long. */
+#status-doc, #status-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#status-doc { flex-shrink: 0; max-width: max(0px, calc(66% - 110px)); }
+#status-hint { flex-shrink: 4; }
+.status-local { flex: none; max-width: min(34%, 240px); min-width: 16px; padding: 2px 4px; border-radius: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status-local:hover, .status-local[aria-expanded="true"] { color: var(--text); background: var(--ui-3); }
+.status-local::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; border: 1px solid var(--muted); vertical-align: 1px; }
+.status-local[data-phase="ready"] { color: var(--text); }
+.status-local[data-phase="ready"]::before { background: #70c490; border-color: transparent; }
+.status-local:is([data-phase="loading"], [data-phase="unloading"])::before { background: var(--warn); border-color: transparent; }
+.status-local[data-phase="error"]::before { content: "!"; background: #c84242; border: none; color: #fff; font: bold 10px/12px system-ui; width: 12px; height: 12px; vertical-align: 0; }
+.local-popup, .local-tip { position: fixed; z-index: 55; color: var(--text); background: var(--ui); border: 1px solid var(--line); border-radius: 5px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.4); overflow-wrap: anywhere; }
+.local-tip { padding: 6px 9px; background: var(--ui-darker); max-width: min(360px, 90vw); pointer-events: none; }
+.local-popup { width: min(260px, 95vw); padding: 12px; max-height: 75vh; overflow-y: auto; }
+.local-popup__label { display: grid; gap: 7px; font-weight: 600; }
+.local-popup__label select { width: 100%; height: 26px; font-weight: normal; }
+.local-model { display: flex; gap: 8px; align-items: center; }
+.local-model .btn { white-space: nowrap; }
+.local-model .btn:disabled { opacity: 0.55; cursor: default; }
+.local-model__detail { color: var(--muted); overflow-wrap: anywhere; }
+.local-model.is-error .local-model__detail { color: var(--warn); }
+.local-model--popup { margin-top: 10px; flex-direction: column; align-items: stretch; gap: 10px; }
+.local-model--popup progress { width: 100%; height: 6px; }
+.local-model--settings { width: 100%; flex-wrap: wrap; }
+.local-model--settings .local-model__detail { flex-basis: 105px; }
+/* Keep the prompt and Generate together when the canvas shares a narrow window with the panel. */
+.ctxbar:has(.local-model) { max-width: calc(100% - 16px); width: max-content; flex-wrap: wrap; }
+.ctxbar__request { display: flex; align-items: center; gap: 6px; flex: 1 1 140px; min-width: 0; }
+.ctxbar__request .ctxbar__prompt { flex: auto; min-width: 0; }
+.ctxbar.is-narrow .ctxbar__request { order: 1; flex-basis: 100%; }
+.ctxbar:has(.local-model) > :is(button, .local-model) { flex-shrink: 0; }
+
 /* the docks */
 .dock { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--ui); }
 .dock__head { flex: none; display: flex; align-items: center; height: var(--head); padding: 0 10px; background: var(--ui-dark); border-bottom: 1px solid var(--line); font-weight: 600; }
@@ -1415,7 +1447,6 @@ body.is-dragging-tool, body.is-dragging-tool * { cursor: grabbing !important; }
 .gensettings__local { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 1.4; color: var(--muted); }
 .gensettings__local[hidden] { display: none; }
 .gensettings__local span { flex: 1; min-width: 0; }
-.gensettings__local.is-ready span { color: #81c995; }
 .gensettings__local progress { flex: none; width: 90px; height: 6px; appearance: none; border: 0; border-radius: 3px; overflow: hidden; background: var(--ui-dark); accent-color: var(--blue); }
 .gensettings__local progress::-webkit-progress-bar { background: var(--ui-dark); }
 .gensettings__local progress::-webkit-progress-value { background: var(--blue); }
