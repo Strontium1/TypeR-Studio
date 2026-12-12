@@ -12,10 +12,11 @@ const fs = require("fs");
 const net = require("net");
 const os = require("os");
 const path = require("path");
-const { spawn, execFile, execFileSync } = require("child_process");
+const { spawn, execFile } = require("child_process");
+const guard = require("./local-engine-guard");
 const { Readable } = require("stream");
 const { pipeline } = require("stream/promises");
-const { app } = require("electron");
+const { app, nativeImage } = require("electron");
 
 const RELEASES = "https://github.com/leejet/stable-diffusion.cpp/releases/download/";
 const ENGINES = {
@@ -40,8 +41,6 @@ const MODELS = {
   "flux2-klein-4b": { diffusion: "klein2", llm: "qwen3", vae: "vae", steps: 4 },
   "flux3-klein": { diffusion: "klein3", llm: "qwen3vl", vae: "vae", steps: 8 },
 };
-// The server keeps its model in memory (about 5 GB) this long after the last fill
-const IDLE = 5 * 60 * 1000;
 const START_LIMIT = 3 * 60 * 1000;
 // The model and the engine take 5 to 6 GB of memory: with less than this, the computer would
 // only crawl, or stop (measured on an M4 with 24 GB: three servers left behind froze it)
@@ -94,6 +93,7 @@ const missing = (model) => {
   return bytes;
 };
 const status = () => ({
+  runtime,
   available: Boolean(engine) && enoughMemory,
   memory: enoughMemory,
   models: Object.fromEntries(Object.keys(MODELS).map((model) => [model, { installed: installed(model), download: missing(model), size: filesOf(model).reduce((sum, key) => sum + FILES[key].size, 0) + (engine ? engine.size : 0) }])),
@@ -196,7 +196,7 @@ let installing = Promise.resolve();
 const install = (model, signal, onProgress) => {
   const run = installing.then(async () => {
     if (!engine || !enoughMemory) throw new LocalError("unsupported");
-    if (!MODELS[model]) throw new LocalError("other", "Unknown model.");
+    if (!validModel(model)) throw new LocalError("other", "Unknown model.");
     const parts = [];
     if (!engineReady()) parts.push({ file: engine, target: path.join(engineDir(), "engine.zip"), engine: true });
     filesOf(model).forEach((key) => parts.push({ file: FILES[key], target: filePath(key) }));
@@ -254,20 +254,25 @@ const install = (model, signal, onProgress) => {
 // A model's own files go; the VAE and the engine stay while another model needs them. After any
 // install under way: its files are being written.
 const remove = (model) => {
-  const run = installing.then(() => removeNow(model));
+  if (!validModel(model)) return Promise.reject(new LocalError("other", "Unknown model."));
+  if (jobs) return Promise.reject(new LocalError("local", "Local model busy."));
+  const previous = installing;
+  const run = queue(async () => {
+    await previous;
+    return removeNow(model);
+  });
   installing = run.catch(() => {});
   return run;
 };
 const removeNow = async (model) => {
-  if (!MODELS[model]) return status();
-  if (server && server.model === model) stopServer();
+  if (server?.model === model) await stopServer();
   const kept = new Set(Object.keys(MODELS).filter((other) => other !== model && installed(other)).flatMap(filesOf));
   for (const key of filesOf(model)) {
     if (kept.has(key)) continue;
     for (const one of [filePath(key), markPath(filePath(key)), `${filePath(key)}.part`]) await fs.promises.rm(one, { force: true });
   }
   if (!kept.size) {
-    stopServer();
+    await stopServer();
     await fs.promises.rm(engineDir(), { recursive: true, force: true });
   }
   return status();
@@ -276,35 +281,51 @@ const removeNow = async (model) => {
 /* -------------------------------------- the server ---------------------------------- */
 
 let server = null;
-let idleTimer = 0;
-// The server's pid, kept while it runs: a server left by an app that didn't close normally (a
-// crash, a forced quit) would hold its 5 GB until the computer restarts
+let closing = false;
+let runtime = { revision: 0, phase: "idle", model: null, device: "", error: "", busy: false };
+let changed = () => {};
+const onState = (listener) => { changed = listener; };
+const report = (phase, model = null, device = "", error = "", failedModel = null) => {
+  runtime = { revision: runtime.revision + 1, phase, model, device, error, failedModel, busy: jobs > 0 };
+  changed(runtime);
+};
 const pidPath = () => path.join(root(), "server.pid");
-const isOurServer = (pid) => {
+const recover = async () => {
+  if (!engine || !fs.existsSync(pidPath())) return;
   try {
-    if (process.platform === "win32") return /sd-server\.exe/i.test(execFileSync("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true }));
-    return /sd-server$/.test(execFileSync("/bin/ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8" }).trim());
+    const record = JSON.parse(fs.readFileSync(pidPath(), "utf8"));
+    const result = await guard.recover(record, engineServerPath());
+    if (result === "owned") throw new LocalError("local", "Another process still owns the local engine.");
+    if (result !== "gone") console.warn("Local Generative Fill: could not verify the saved process. Left it running.");
+    fs.rmSync(pidPath(), { force: true });
   } catch (error) {
-    return false;
+    console.warn("Local Generative Fill recovery:", error.message);
+    if (!(error instanceof SyntaxError)) throw error;
+    // Invalid metadata has no authority over a live process.
+    fs.rmSync(pidPath(), { force: true });
   }
 };
-const killLeftover = () => {
-  try {
-    const pid = Number(fs.readFileSync(pidPath(), "utf8"));
-    if (pid > 0 && isOurServer(pid)) process.kill(pid);
-  } catch (error) {}
-  fs.rmSync(pidPath(), { force: true });
-};
-// A watchman, apart from the app: if the app goes without stopping the server, the server goes too
-const WATCH = "const [app, server] = process.argv.slice(-2).map(Number); const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return false; } }; setInterval(() => { if (!alive(server)) process.exit(0); if (!alive(app)) { try { process.kill(server); } catch (error) {} process.exit(0); } }, 2000);";
-const watch = (pid) => {
-  try {
-    const watcher = spawn(process.execPath, ["-e", WATCH, String(process.pid), String(pid)], { env: { ELECTRON_RUN_AS_NODE: "1" }, detached: true, stdio: "ignore", windowsHide: true });
-    watcher.on("error", () => {});
-    watcher.unref();
-  } catch (error) {
-    console.warn("Local Generative Fill: no watchman for the engine", error.message);
-  }
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const alive = (current) => current.proc.pid && current.proc.exitCode === null && !current.proc.signalCode;
+const stopServer = async (current = server) => {
+  if (!current || current !== server) return;
+  if (current.stopping) return current.stopping;
+  report("unloading", current.model, current.device);
+  current.stopping = (async () => {
+    if (alive(current)) current.proc.kill();
+    for (let attempt = 0; attempt < 2 && server === current; attempt++) {
+      await Promise.race([current.exited, delay(2500)]);
+      if (alive(current)) current.proc.kill("SIGKILL");
+    }
+    if (server === current) throw new LocalError("local", "The local engine did not stop. Retry Unload Model.");
+  })().catch((error) => {
+    if (server === current) {
+      current.stopping = null;
+      report("error", current.model, current.device, error.message, current.model);
+    }
+    throw error;
+  });
+  return current.stopping;
 };
 const freePort = () => new Promise((resolve, reject) => {
   const probe = net.createServer();
@@ -315,15 +336,8 @@ const freePort = () => new Promise((resolve, reject) => {
     probe.close(() => resolve(port));
   });
 });
-const stopServer = () => {
-  clearTimeout(idleTimer);
-  if (server && server.proc && server.proc.exitCode === null) server.proc.kill();
-  server = null;
-  try {
-    fs.rmSync(pidPath(), { force: true });
-  } catch (error) {}
-};
 const ask = async (port, route, body, signal) => {
+  signal ||= AbortSignal.timeout(30000);
   const response = await fetch(`http://127.0.0.1:${port}${route}`, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal } : { signal });
   const text = await response.text();
   let json = null;
@@ -340,11 +354,20 @@ const ask = async (port, route, body, signal) => {
 // and WARN come on its stdout, ERROR and ggml's own lines before it is set up on its stderr.
 const DEVICE_LINE = /ggml_vulkan:|ggml_metal\w*: GPU name|loaded \w+ backend from|failed to load \S+ backend|backend devices|(^|\] )#\d+: |Initializing backend|CPU backend|SD_VK_DEVICE|failed to init|No devices found|auto-fit|free +-?\d+ MiB|-> compute |total params memory size|max-vram/i;
 const DEVICE_LINES_MAX = 40;
-const logDeviceLines = () => {
+const logDeviceLines = (current) => {
+  const devices = new Map();
+  let selected;
   let count = 0;
   return (line) => {
     if (count >= DEVICE_LINES_MAX || !DEVICE_LINE.test(line)) return;
     count += 1;
+    // The engine can enumerate a GPU and still select CPU. Use the diffusion
+    // compute assignment, never the list of installed devices or memory totals.
+    const choice = line.match(/\bDiT\b.*?-> compute ([\w.-]+)/i) || line.match(/--backend "diffusion=([\w.-]+)/i);
+    const gpu = line.match(/ggml_vulkan:\s*(\d+)\s*=\s*([^|]+)/i);
+    if (gpu) devices.set("Vulkan" + gpu[1], gpu[2].trim().replace(/\s+\([^()]+\)$/, ""));
+    if (choice) selected = choice[1];
+    if (selected) current.device = devices.has(selected) ? devices.get(selected) + " (" + selected + ")" : selected;
     // Without the source file and line the engine adds to its own
     console.warn("Local Generative Fill engine:", line.replace(/\s+---\s+\S+$/, "").trim().slice(0, 400));
   };
@@ -360,109 +383,206 @@ const eachLine = (stream, use) => {
   });
   stream.on("end", () => { if (rest.trim()) use(rest); });
 };
-const startServer = async (model) => {
-  if (server && server.model === model && server.proc.exitCode === null) return server.ready;
-  stopServer();
-  killLeftover();
+const startServer = async (model, signal) => {
+  if (server?.model === model && alive(server) && !server.stopping && runtime.phase === "ready") return server;
+  await stopServer();
   const one = MODELS[model];
   const port = await freePort();
-  // --verbose: its list of devices, and the one it starts on, are said only then (see DEVICE_LINE)
+  if (closing || signal?.aborted) throw new LocalError("cancelled");
+  report("loading", model);
+  // --verbose includes the auto-fit plan and the backend used for the diffusion step.
   const args = ["--diffusion-model", filePath(one.diffusion), "--llm", filePath(one.llm), "--vae", filePath(one.vae), "--listen-ip", "127.0.0.1", "--listen-port", String(port), "--verbose"];
-  const proc = spawn(path.join(engineDir(), engine.server), args, { cwd: engineDir(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-  // An engine that can't start at all (missing, blocked by an antivirus) says so at once
-  let failed = null;
-  proc.on("error", (error) => { failed = error; });
+  const proc = spawn(engineServerPath(), args, { cwd: engineDir(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  const current = { model, proc, port, device: "", stopping: null };
+  server = current;
   const lines = [];
-  const device = logDeviceLines();
-  // Read to the end, or the engine would wait once the pipe is full
+  const device = logDeviceLines(current);
   eachLine(proc.stdout, device);
   eachLine(proc.stderr, (line) => {
     device(line);
     lines.push(line);
-    lines.splice(0, Math.max(0, lines.length - 20));
+    if (lines.length > 3) lines.shift();
   });
-  const current = { model, proc, port, lines };
-  server = current;
-  if (proc.pid) {
-    fs.writeFileSync(pidPath(), String(proc.pid));
-    watch(proc.pid);
-  }
-  current.ready = (async () => {
-    const started = Date.now();
-    for (;;) {
-      if (failed) throw new LocalError("local", `The engine could not start: ${failed.message}`);
-      if (proc.exitCode !== null || proc.signalCode) throw new LocalError("local", `The engine stopped: ${lines.slice(-3).join(" / ")}`);
-      try {
-        await ask(port, "/sdcpp/v1/capabilities");
-        return current;
-      } catch (error) {
-        if (Date.now() - started > START_LIMIT) throw new LocalError("local", "The engine didn't start.");
-        await new Promise((resolve) => setTimeout(resolve, 300));
+  current.exited = new Promise((resolve) => {
+    const exited = (reason) => {
+      if (server === current) {
+        server = null;
+        try { fs.rmSync(pidPath(), { force: true }); } catch (error) { console.warn("FLUX:", error.message); }
+        if (current.stopping || closing) report("idle");
+        else report("error", null, "", reason || lines.join(" / ").slice(-350) || "The local engine stopped.", model);
       }
+      resolve();
+    };
+    proc.once("exit", () => exited());
+    proc.on("error", (error) => {
+      if (!proc.pid) exited(error.message);
+      else console.warn("FLUX:", error.message);
+    });
+  });
+  if (!proc.pid) {
+    await current.exited;
+    throw new LocalError("local", runtime.error || "The local engine could not start.");
+  }
+  const record = await guard.watch(proc, engineServerPath(), (error) => {
+    if (current !== server || current.stopping) return;
+    console.warn("Local Generative Fill:", error.message);
+    stopServer(current).then(() => {
+      if (!server && !closing) report("error", null, "", error.message, model);
+    }).catch((failure) => console.warn("FLUX:", failure.message));
+  });
+  if (server !== current || closing) throw new LocalError("local", runtime.error || "The engine stopped during startup.");
+  fs.writeFileSync(pidPath(), JSON.stringify(record));
+  const started = Date.now();
+  while (server === current && alive(current) && !closing) {
+    if (signal?.aborted) throw new LocalError("cancelled");
+    try {
+      await ask(port, "/sdcpp/v1/capabilities", null, AbortSignal.timeout(3000));
+      return current;
+    } catch {
+      if (Date.now() - started > START_LIMIT) throw new LocalError("local", "The engine didn't start.");
+      await delay(300);
     }
-  })();
-  current.ready.catch(() => { if (server === current) stopServer(); });
-  proc.on("exit", () => { if (server === current) server = null; });
-  return current.ready;
+  }
+  throw new LocalError("local", runtime.error || "The engine stopped during startup.");
 };
 
-// One fill at a time: the model takes the whole graphics card
-let drawing = Promise.resolve();
-const generate = ({ model, image, mask, prompt, width, height }, signal, onProgress) => {
-  const run = drawing.then(async () => {
-    clearTimeout(idleTimer);
-    if (!installed(model)) throw new LocalError("notinstalled");
-    if (signal && signal.aborted) throw new LocalError("cancelled");
-    onProgress({ phase: "start" });
-    const { port } = await startServer(model);
-    // Cancelled while the model was loading
-    if (signal && signal.aborted) throw new LocalError("cancelled");
-    const picture = Buffer.from(image).toString("base64");
-    const body = {
-      prompt: String(prompt || "").slice(0, 4000),
-      width: Math.max(64, Math.round(width / 16) * 16),
-      height: Math.max(64, Math.round(height / 16) * 16),
-      strength: 1,
-      seed: -1,
-      init_image: picture,
-      mask_image: Buffer.from(mask).toString("base64"),
-      ref_images: [picture],
-      sample_params: { sample_method: "euler", sample_steps: MODELS[model].steps, guidance: { txt_cfg: 1, img_cfg: 1 } },
-      // The cheapest preview: it only says which step the drawing is at
-      preview: "proj",
-      preview_interval: 1,
-      output_format: "png",
-    };
-    const job = await ask(port, "/sdcpp/v1/img_gen", body);
-    const cancel = () => ask(port, `/sdcpp/v1/jobs/${job.id}/cancel`, {}).catch(() => {});
-    if (signal) signal.addEventListener("abort", cancel, { once: true });
-    if (signal && signal.aborted) cancel();
-    try {
-      for (;;) {
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        const now = await ask(port, `/sdcpp/v1/jobs/${job.id}`);
-        if (now.preview && now.preview.total_steps) onProgress({ phase: "step", step: now.preview.step, total: now.preview.total_steps });
-        if (now.status === "completed") return Buffer.from(now.result.images[0].b64_json, "base64");
-        if (now.status === "cancelled") throw new LocalError("cancelled");
-        if (now.status === "failed") throw new LocalError("local", (now.error && now.error.message) || "The engine failed.");
+// Exercise the same image and mask path as a fill, without using document pixels.
+const sample = () => {
+  const size = 256;
+  const png = (mask) => {
+    const pixels = Buffer.alloc(size * size * 4, 255);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const value = mask ? (x >= 100 && x < 156 && y >= 100 && y < 156 ? 255 : 0) : (y % 16 ? 255 : 0);
+        const at = (y * size + x) * 4;
+        pixels.fill(value, at, at + 3);
       }
-    } finally {
-      if (signal) signal.removeEventListener("abort", cancel);
     }
+    return nativeImage.createFromBitmap(pixels, { width: size, height: size }).toPNG();
+  };
+  return { image: png(false), mask: png(true), prompt: "Continue the lines.", width: size, height: size };
+};
+
+const draw = async (current, request, signal, onProgress) => {
+  const { port, model } = current;
+  const { image, mask, prompt, width, height } = request || sample();
+  const deadline = request ? Infinity : Date.now() + START_LIMIT;
+  const picture = Buffer.from(image).toString("base64");
+  const body = {
+    prompt: String(prompt || "").slice(0, 4000),
+    width: Math.max(64, Math.round(width / 16) * 16),
+    height: Math.max(64, Math.round(height / 16) * 16),
+    strength: 1,
+    seed: -1,
+    init_image: picture,
+    mask_image: Buffer.from(mask).toString("base64"),
+    ref_images: [picture],
+    sample_params: { sample_method: "euler", sample_steps: MODELS[model].steps, guidance: { txt_cfg: 1, img_cfg: 1 } },
+    // The cheapest preview: it only says which step the drawing is at
+    preview: "proj",
+    preview_interval: 1,
+    output_format: "png",
+  };
+  const job = await ask(port, "/sdcpp/v1/img_gen", body);
+  let cancelledAt = 0;
+  const cancel = () => {
+    cancelledAt = Date.now();
+    ask(port, `/sdcpp/v1/jobs/${job.id}/cancel`, {}).catch(() => {});
+  };
+  if (signal) signal.addEventListener("abort", cancel, { once: true });
+  if (signal && signal.aborted) cancel();
+  try {
+    for (;;) {
+      await delay(500);
+      if (server !== current || current.stopping) throw new LocalError("local", runtime.error || "The local engine stopped.");
+      if (Date.now() > deadline) throw new LocalError("local", "Model warm-up timed out. Retry Load Model.");
+      if (cancelledAt && Date.now() - cancelledAt > 5000) {
+        await stopServer(current);
+        throw new LocalError("cancelled");
+      }
+      const now = await ask(port, `/sdcpp/v1/jobs/${job.id}`);
+      if (now.preview && now.preview.total_steps) onProgress({ phase: "step", step: now.preview.step, total: now.preview.total_steps });
+      if (now.status === "completed") return Buffer.from(now.result.images[0].b64_json, "base64");
+      if (now.status === "cancelled") throw new LocalError("cancelled");
+      if (now.status === "failed") throw new LocalError("local", (now.error && now.error.message) || "The engine failed.");
+    }
+  } finally {
+    if (signal) signal.removeEventListener("abort", cancel);
+  }
+};
+
+// The native queue also protects requests from a previous renderer during reload.
+let drawing = Promise.resolve();
+let jobs = 0;
+const validModel = (model) => typeof model === "string" && Object.hasOwn(MODELS, model);
+const changedJobs = () => {
+  if (runtime.busy !== (jobs > 0)) report(runtime.phase, runtime.model, runtime.device, runtime.error, runtime.failedModel);
+};
+const queue = (work) => {
+  if (closing) return Promise.reject(new LocalError("cancelled"));
+  jobs++;
+  changedJobs();
+  const run = drawing.then(async () => {
+    if (closing) throw new LocalError("cancelled");
+    // The owner of an earlier session might have exited since startup.
+    await recovery.catch(() => (recovery = recover()));
+    if (closing) throw new LocalError("cancelled");
+    return work();
+  }).finally(() => {
+    jobs--;
+    changedJobs();
   });
-  drawing = run.catch(() => {}).then(() => {
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(stopServer, IDLE);
-  });
+  drawing = run.catch(() => {});
   return run;
 };
-
-app.on("will-quit", stopServer);
-// app.exit() skips will-quit: the server goes all the same
-process.on("exit", () => {
-  if (server && server.proc && server.proc.exitCode === null) server.proc.kill();
+const unload = (model) => {
+  if (!validModel(model)) return Promise.reject(new LocalError("other", "Unknown model."));
+  if (jobs) return Promise.reject(new LocalError("local", "Local model busy."));
+  return queue(async () => {
+    if (server?.model === model) await stopServer();
+    return runtime;
+  });
+};
+const runModel = (model, request, signal, onProgress = () => {}) => queue(async () => {
+  if (!validModel(model)) throw new LocalError("other", "Unknown model.");
+  if (!engine || !enoughMemory) throw new LocalError("unsupported");
+  if (!installed(model)) throw new LocalError("notinstalled");
+  if (signal?.aborted) throw new LocalError("cancelled");
+  if (!request && server?.model === model && runtime.phase === "ready") return runtime;
+  const start = Date.now();
+  onProgress({ phase: "start" });
+  try {
+    const current = await startServer(model, signal);
+    onProgress({ phase: "engine", ms: Date.now() - start });
+    if (signal?.aborted || closing) throw new LocalError("cancelled");
+    const result = await draw(current, request, signal, onProgress);
+    if (current !== server || current.stopping || !alive(current)) throw new LocalError("local", "The local engine stopped.");
+    report("ready", model, current.device);
+    return request ? result : runtime;
+  } catch (error) {
+    const cancelled = error.kind === "cancelled";
+    if (!closing && !(cancelled && runtime.phase === "ready")) {
+      await stopServer();
+      if (!cancelled) report("error", null, "", error.message, model);
+    }
+    throw error;
+  }
 });
-// Left by the last session, if it ended badly
-if (engine) app.whenReady().then(killLeftover).catch(() => {});
+const generate = (request, signal, onProgress) => runModel(request.model, request, signal, onProgress);
+const load = (model, signal, onProgress) => runModel(model, null, signal, onProgress);
 
-module.exports = { status, install, remove, generate, stopServer, LocalError, download, isChecked };
+// will-quit runs only after the editor has accepted the unsaved-work decision.
+app.on("will-quit", (event) => {
+  if (closing) return;
+  closing = true;
+  if (!server) return;
+  event.preventDefault();
+  stopServer().catch((error) => console.warn("FLUX quit:", error.message)).finally(() => app.quit());
+});
+process.on("exit", () => {
+  if (server && alive(server)) server.proc.kill();
+});
+let recovery = app.whenReady().then(recover);
+recovery.catch((error) => console.warn("FLUX recovery:", error.message));
+
+module.exports = { status, install, remove, generate, load, unload, onState, stopServer, LocalError, download, isChecked };

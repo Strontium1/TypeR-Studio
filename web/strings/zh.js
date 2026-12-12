@@ -1,6 +1,18 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   zh: {
+    "Local model": "本地模型",
+    "No model loaded": "未加载模型",
+    "Load Model": "加载模型",
+    "Unload Model": "释放模型",
+    "Loading…": "正在加载…",
+    "Unloading…": "正在释放…",
+    "Loading {model}…": "正在加载 {model}…",
+    "Unloading {model}…": "正在释放 {model}…",
+    "{model} failed": "{model} 运行失败",
+    "Device unknown": "未知设备",
+    "Loaded": "已加载",
+    "Wait for queued fills to finish.": "请等待队列中的填充任务完成。",
     "After the first tile": "首个分块处理后",
     "Cannot load this model. Check the file and its format.": "无法加载此模型。请检查文件及其格式。",
     "Unavailable on this computer": "此电脑不支持",

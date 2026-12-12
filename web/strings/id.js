@@ -1,6 +1,18 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   id: {
+    "Local model": "Model lokal",
+    "No model loaded": "Tidak ada model yang dimuat",
+    "Load Model": "Muat Model",
+    "Unload Model": "Lepas Model",
+    "Loading…": "Memuat…",
+    "Unloading…": "Melepas…",
+    "Loading {model}…": "Memuat {model}…",
+    "Unloading {model}…": "Melepas {model}…",
+    "{model} failed": "{model} gagal",
+    "Device unknown": "Perangkat tidak diketahui",
+    "Loaded": "Sudah dimuat",
+    "Wait for queued fills to finish.": "Tunggu hingga semua pengisian dalam antrean selesai.",
     "After the first tile": "Setelah blok pertama",
     "Cannot load this model. Check the file and its format.": "Model tidak dapat dimuat. Periksa file dan formatnya.",
     "Unavailable on this computer": "Tidak tersedia di komputer ini",

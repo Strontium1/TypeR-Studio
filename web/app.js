@@ -6641,8 +6641,9 @@
   // frame, after the overlay was written, costs a layout each time
   let taskBarMeasured = { key: null, built: null, width: 0, height: 0 };
   const taskBarSize = () => {
-    if (taskBarMeasured.key !== taskBarKey || taskBarMeasured.built !== taskBar.firstChild || !taskBarMeasured.width) {
-      taskBarMeasured = { key: taskBarKey, built: taskBar.firstChild, width: taskBar.offsetWidth, height: taskBar.offsetHeight };
+    if (taskBarMeasured.key !== taskBarKey || taskBarMeasured.built !== taskBar.firstChild || taskBarMeasured.stage !== stageW || !taskBarMeasured.width) {
+      taskBar.classList.toggle("is-narrow", stageW < 560);
+      taskBarMeasured = { key: taskBarKey, built: taskBar.firstChild, stage: stageW, width: taskBar.offsetWidth, height: taskBar.offsetHeight };
     }
     return taskBarMeasured;
   };
@@ -6880,6 +6881,10 @@
   };
   // Why FLUX can't run here: too little memory, or a computer its engine isn't made for
   const cantRunText = (now, model) => fill(T(now.memory === false ? "{model} needs a computer with at least 16 GB of memory." : "{model} doesn't run on this computer."), { model });
+  const localModels = Gen && window.TypeRLocalModelUI({
+    Gen, T, fill, sizeText, cantRunText, toast,
+    resizeBar: () => { taskBarMeasured.key = null; schedule(false); },
+  });
   // FLUX on this computer is downloaded the first time it's used, once agreed: about 6 GB
   const agreeToDownload = async (account) => {
     if (Gen.isLocal(account.service) && Gen.isFlux(Gen.modelOf(account))) {
@@ -6986,87 +6991,10 @@
     const localLine = document.createElement("div");
     localLine.className = "gensettings__local";
     localLine.hidden = true;
-    const failed = {};
-    let localTurn = 0;
     const showLocal = () => {
-      const model = modelSelect.value;
-      const turn = ++localTurn;
-      // Built before the pane is shown: the dialog's end, not the page, says when it's gone
-      const current = () => turn === localTurn && !listeners.signal.aborted;
-      localLine.textContent = "";
-      localLine.classList.remove("is-ready");
       localLine.hidden = !Gen.isLocal(service);
-      if (localLine.hidden) return;
-      const text = document.createElement("span");
-      localLine.appendChild(text);
-      const button = (label, run) => {
-        const one = document.createElement("button");
-        one.type = "button";
-        one.className = "btn btn--small";
-        one.textContent = label;
-        one.addEventListener("click", () => {
-          localLine.querySelectorAll("button").forEach((each) => { each.disabled = true; });
-          run();
-        });
-        localLine.appendChild(one);
-        return one;
-      };
-      const job = Gen.localDownloading(model);
-      if (job) {
-        const bar = document.createElement("progress");
-        bar.max = 1;
-        const tellJob = () => {
-          if (!current()) {
-            job.listeners.delete(tellJob);
-            return;
-          }
-          const part = job.total ? job.loaded / job.total : 0;
-          text.textContent = job.total ? fill(T("Downloading… {percent} % of {size}"), { percent: Math.floor(part * 100), size: sizeText(job.total) }) : T("Downloading…");
-          bar.value = part;
-        };
-        job.listeners.add(tellJob);
-        tellJob();
-        localLine.insertBefore(bar, text.nextSibling);
-        if (job.cancellable) button(T("Cancel"), () => job.stop());
-        job.promise.then(() => {
-          delete failed[model];
-        }, (error) => {
-          if (error && error.name === "AbortError") delete failed[model];
-          else failed[model] = true;
-        }).then(() => {
-          job.listeners.delete(tellJob);
-          // The list says "Downloaded" beside it now
-          if (current()) showModels();
-        });
-        return;
-      }
-      const named = modelName({ custom, service }, model);
-      Gen.localModelStatus(model).catch(() => null).then((here) => {
-        if (!current()) return;
-        if (!here) {
-          localLine.hidden = true;
-          return;
-        }
-        if (!here.available) {
-          text.textContent = cantRunText(here, named);
-          return;
-        }
-        if (here.installed) {
-          localLine.classList.add("is-ready");
-          text.textContent = `✓ ${fill(T("Downloaded on this device · {size}"), { size: sizeText(here.size) })}`;
-          button(T("Remove"), async () => {
-            await Gen.localRemove(model).catch(() => null);
-            if (!listeners.signal.aborted) showModels();
-          });
-          return;
-        }
-        text.textContent = failed[model] ? T("The download failed: check the connection and try again.") : fill(T("Not downloaded yet · {size}"), { size: sizeText(here.download || here.size) });
-        button(T("Download"), () => {
-          delete failed[model];
-          Gen.localInstall(model);
-          showLocal();
-        });
-      });
+      localLine.replaceChildren();
+      if (!localLine.hidden) localLine.append(localModels.control(modelSelect.value, "settings"));
     };
     // A list built again while the models' state is read: only the last one gets it
     let modelsTurn = 0;
@@ -7087,6 +7015,9 @@
         });
       });
     };
+    window.addEventListener("typer-local-files", () => {
+      if (Gen.isLocal(service)) showModels();
+    }, { signal: listeners.signal });
     serviceSelect.addEventListener("change", () => {
       service = serviceSelect.value;
       showModels();
@@ -7455,6 +7386,7 @@
       save: () => {
         Object.keys(keyInputs).forEach((name) => { keys[name] = keyInputs[name].value.trim(); });
         models[service] = modelSelect.value;
+        genAccountRead.at = -Infinity;
         if (!Gen.save({ service, keys, models, custom, quality, matchTones: tonesSwitch.checked })) toast(keyNotKeptText(), true);
       },
     };
@@ -7536,6 +7468,7 @@
     // Cropped or resized while it waited: its selection no longer says the same place
     if (job.doc.width !== job.size[0] || job.doc.height !== job.size[1]) {
       Object.assign(job, { state: "failed", message: T("The page changed size meanwhile.") });
+      queueMicrotask(startJobs);
       renderGenTray();
       return;
     }
@@ -7637,16 +7570,22 @@
       }
     });
     let running = genJobs.filter((job) => job.state === "drawing" || job.state === "aligning").length;
+    let localRunning = genJobs.some((job) => job.state === "drawing" && Gen.isLocal(job.account.service));
     const now = Date.now();
     let next = Infinity;
     genJobs.forEach((job) => {
       if (job.state !== "waiting" || running >= GEN_AT_ONCE) return;
+      // Hand local jobs to the engine in submission order even when preparing
+      // one selection takes longer. Remote jobs can still use the other slots.
+      const local = Gen.isLocal(job.account.service);
+      if (local && localRunning) return;
       const until = genPaused[job.account.service] || 0;
       if (until > now) {
         next = Math.min(next, until);
         return;
       }
       running++;
+      if (local) localRunning = true;
       runJob(job);
     });
     // A service told to wait: its generations start again on their own
@@ -7928,8 +7867,7 @@
   };
   // Generative Fill's model, changed here as in Settings: a small button, its menu every
   // service's models, grouped, the choice kept at once. In Generative Fill's bar and Remove Text's
-  const genModelButton = () => {
-    const account = Gen.load();
+  const genModelButton = (account) => {
     const current = Gen.modelsOf(account).find(([id]) => id === Gen.modelOf(account));
     const modelPick = document.createElement("button");
     modelPick.type = "button";
@@ -7951,6 +7889,7 @@
         now.service = name;
         now.models[name] = id;
         if (!Gen.save(now)) toast(keyNotKeptText(), true);
+        genAccountRead.at = -Infinity;
         taskBarKey = "";
         schedule(false);
       };
@@ -8103,6 +8042,15 @@
     return 0;
   };
   const renderGenTray = () => {
+    // Include requests that haven't reached the engine yet. Keep Remove and
+    // Unload disabled through an entire batch, including queued page jobs.
+    if (Gen) {
+      const pending = genJobs.filter((job) => Gen.isLocal(job.account.service) && (job.state === "waiting" || job.state === "drawing"));
+      // A Remove Text batch has already chosen its model, even while the next
+      // page's detections are pending and there isn't a new draw request yet.
+      const batch = textBatch?.account && Gen.isLocal(textBatch.account.service);
+      Gen.localQueue(pending.length + (batch ? 1 : 0));
+    }
     clearInterval(genTicker);
     genTicker = 0;
     drawGenAreas();
@@ -8178,7 +8126,12 @@
           if (job.kind === "key" || job.kind === "nokey" || job.kind === "adobeauth" || job.kind === "googleauth") actions.appendChild(iconButton("key", T("Generative Fill settings"), false, () => generativeSettings()));
           if (app.docs.includes(job.doc)) {
             actions.appendChild(iconButton("redo", T("Try again"), false, () => {
-              Object.assign(job, { state: "waiting", message: "", kind: "", cost: null, started: 0, ended: 0, percent: 0, download: null, controller: new AbortController(), account: Gen.load() });
+              const account = Gen.load();
+              if (Gen.isLocal(account.service)) {
+                genJobs.splice(genJobs.indexOf(job), 1);
+                genJobs.push(job);
+              }
+              Object.assign(job, { state: "waiting", message: "", kind: "", cost: null, started: 0, ended: 0, percent: 0, download: null, controller: new AbortController(), account });
               startJobs();
               renderGenTray();
             }));
@@ -8279,9 +8232,15 @@
       taskBar.append(deselect, separator(), hide);
       return;
     }
+    const account = Gen.load();
+    const modelButtons = () => {
+      const buttons = [genModelButton(account)];
+      if (Gen.isLocal(account.service)) buttons.push(localModels.control(Gen.modelOf(account), "toolbar"));
+      return buttons;
+    };
     // A selection made by Detect Text: Remove Text, which sends the art alone to Generative Fill
     if (textSelection()) {
-      taskBar.append(...removeTextButton(), separator(), genModelButton(), separator(), deselect, separator(), hide);
+      taskBar.append(...removeTextButton(), separator(), ...modelButtons(), separator(), deselect, separator(), hide);
       return;
     }
     if (!gen.open) {
@@ -8309,7 +8268,7 @@
     input.type = "text";
     input.className = "ctxbar__prompt";
     // A model on this device takes no prompt: it only redraws what the selection hides
-    const promptless = !Gen.takesPrompt(Gen.load());
+    const promptless = !Gen.takesPrompt(account);
     input.value = promptless ? "" : gen.prompt;
     input.placeholder = promptless ? T("LaMa Manga redraws the selection, no prompt needed") : T("Describe it, or leave empty to remove the text");
     input.disabled = promptless;
@@ -8335,9 +8294,15 @@
     go.className = "btn btn--main btn--small";
     go.textContent = T("Generate");
     go.addEventListener("click", runGenerative);
-    const modelPick = genModelButton();
     const settingsButton = iconButton("settings", T("Generative Fill settings"), false, () => generativeSettings());
-    taskBar.append(back, modelPick, input, go, settingsButton, separator(), deselect, separator(), hide);
+    taskBar.append(back, ...modelButtons());
+    if (Gen.isLocal(account.service)) {
+      const request = document.createElement("div");
+      request.className = "ctxbar__request";
+      request.append(input, go);
+      taskBar.append(request);
+    } else taskBar.append(input, go);
+    taskBar.append(settingsButton, separator(), deselect, separator(), hide);
     if (gen.focus) {
       gen.focus = false;
       requestAnimationFrame(() => (promptless ? go : input).focus());
@@ -24977,6 +24942,10 @@
     else if (type === "confirm") {
       dialog({ title: "TypeR", body: detail.text }).then((answer) => detail.answer(Boolean(answer)));
     } else if (type === "document") {
+      if (genJobs.some((job) => Gen.isLocal(job.account.service) && !app.docs.includes(job.doc) && (job.state === "waiting" || job.state === "drawing"))) {
+        startJobs();
+        renderGenTray();
+      }
       pruneThumbs();
       layersKey = "";
       historyKey = "";

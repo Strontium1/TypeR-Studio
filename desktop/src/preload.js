@@ -156,6 +156,13 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
   // Generative Fill with FLUX on this computer: nothing is downloaded until a model is installed
   localAI: {
     status: () => ipcRenderer.invoke("local-ai-status"),
+    load: (id, model) => ipcRenderer.invoke("local-ai-load", id, model),
+    unload: (id, model) => ipcRenderer.invoke("local-ai-unload", id, model),
+    onState: (listen) => {
+      const receive = (_, state) => listen(state);
+      ipcRenderer.on("local-ai-state", receive);
+      return () => ipcRenderer.removeListener("local-ai-state", receive);
+    },
     install: (id, model) => ipcRenderer.invoke("local-ai-install", id, model),
     remove: (model) => ipcRenderer.invoke("local-ai-remove", model),
     generate: (id, request) => ipcRenderer.invoke("local-ai-generate", id, request),

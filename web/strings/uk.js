@@ -1,6 +1,18 @@
 // TypeR: Web Version's interface in this language, by its English wording.
 window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
   uk: {
+    "Local model": "Локальна модель",
+    "No model loaded": "Немає завантажених моделей",
+    "Load Model": "Завантажити модель",
+    "Unload Model": "Вивантажити модель",
+    "Loading…": "Завантаження…",
+    "Unloading…": "Вивантаження…",
+    "Loading {model}…": "Завантаження {model}…",
+    "Unloading {model}…": "Вивантаження {model}…",
+    "{model} failed": "Помилка {model}",
+    "Device unknown": "Невідомий пристрій",
+    "Loaded": "Завантажено",
+    "Wait for queued fills to finish.": "Дочекайтеся завершення всіх заливок у черзі.",
     "After the first tile": "Після першого блока",
     "Cannot load this model. Check the file and its format.": "Не вдалося завантажити модель. Перевірте файл і його формат.",
     "Unavailable on this computer": "Недоступно на цьому комп’ютері",

@@ -1,6 +1,6 @@
 # Load and unload local Generative Fill models
 
-**Approved on December 12, 2026.** This is the implementation plan for `feat/local-model-controls`. The feature has not been implemented yet.
+**Approved December 12, 2026. Implemented December 13, 2026 on `feat/local-model-controls`.** The branch incorporates `origin/main` at `77d5950` so it reuses the existing download and removal controls.
 
 Load LaMa Manga, FLUX.2 Klein 4B or FLUX 3 Klein once and reuse it across fills, page changes and breaks. Keep at most one local inpainting model in memory. Release it when the user unloads it, loads a different model, removes its files or exits TypeR. Remove both five-minute idle timers. Start each session with no model loaded. There is no startup preload or retention preference.
 
@@ -89,3 +89,29 @@ Run focused tests and packaged Generative Fill, startup and chapter-session chec
 The branch starts at local `main` (`a6ce7e7`). The installed build tested was `58dca5e`. At planning time the local `origin/main` reference (`77d5950`) was 147 commits ahead of `main` and included the newer Download and Remove controls. Reconcile those changes before implementing the UI and reuse the existing download flow. Keep the Refine and formatting history in the integration branch's `PLAN.md` when merging.
 
 In the original packaged build, a 512 × 512 LaMa fill took 0.67 s after a 30-second pause and 13.55 s after triggering the idle cleanup early. FLUX.2 took 4.66 s and 9.92 s respectively. The original FLUX.2 server exited within 0.07 s on normal close and 0.31 s when the test app was forcibly closed during a fill. Relaunch cleared its stale record. These measurements establish the baseline for future tests. FLUX 3 was not timed.
+
+## Implementation notes
+
+The status bar button opens the local model controls directly. It works on the start screen and remembers a choice in the popover during the current session. It leaves the generation service unchanged. With no model loaded, **Generate** still starts a normal fill, including any download confirmation the selected model requires.
+
+LaMa keeps one worker and ONNX session. FLUX keeps one local server. Manual loads run one synthetic fill at 512 × 512 for LaMa and 256 × 256 for FLUX. A 512 × 512 FLUX.2 warm-up was slower and gave no consistent improvement on the next request in the comparison run. Generation itself retains the original image, mask, resolution and sampling rules. The two five-minute idle timers are gone. Startup, cancellation and shutdown still have time limits in case an engine stops responding.
+
+The renderer queue protects active fills and pending Remove Text pages. Windows records the engine executable, process creation time, owning TypeR process and engine PID. A hidden watchdog holds process handles until either the engine or the application exits. Recovery ignores an unverified process and records a warning. The worker for LaMa belongs to the renderer and exits with it.
+
+### Repeating the checks
+
+Run from `desktop` after `npm run content`. The desktop checks use fresh profiles and synthetic pages. Live runs require the downloaded models in the source profile and enough free space to copy them. Use a packaged executable as `$exe`. For the two empty-profile checks, omitting it runs the development build. For the other live checks, use `--dev` in its place.
+
+```powershell
+node --test scripts/test-local-models.js scripts/test-local-engine-guard.js scripts/test-generative-levels.js scripts/test-firefly.js scripts/test-gemini.js
+node ../scripts/test-locales.js
+node scripts/test-local-engine.js $exe
+node scripts/test-local-model-ui.js $exe
+$source = Join-Path $env:APPDATA 'TypeR Studio'
+node scripts/test-local-controls.js $source $exe
+node scripts/test-local-competing.js $source $exe
+node scripts/test-local-exit.js $source $exe
+node scripts/test-local-live.js $source $exe
+```
+
+The last check includes a measured 310-second pause for each model. `--quick` skips those pauses. Each measurement reports the worker count or native PID, elapsed time, available progress markers, app and engine working sets and system-wide GPU memory. Other applications can affect the GPU total and the time spent on a fill.

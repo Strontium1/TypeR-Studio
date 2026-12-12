@@ -258,7 +258,7 @@ test("wrong output dimensions and oversized responses are rejected", async () =>
 });
 
 test("plain web keeps its providers and never offers an unusable Adobe account", () => {
-  const window = { localStorage: { getItem: () => null }, dispatchEvent() {} };
+  const window = Object.assign(new EventTarget(), { localStorage: { getItem: () => null } });
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../../web/generative.js"), "utf8"), { window });
   const gen = window.TypeRGenerative;
   assert.equal(gen.SERVICES.adobe, undefined);

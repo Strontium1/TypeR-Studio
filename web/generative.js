@@ -651,8 +651,10 @@
     if (service === "gemini") return viaGeminiApp({ model: modelOf(settings), canvas, prompt: askedFor(prompt, DEFAULT_PROMPT, run), signal });
     if (isLocal(service)) {
       const model = modelOf(settings);
-      if (!isFlux(model)) return viaLocal({ canvas, mask, signal, onProgress });
-      return viaFlux({ model, canvas, mask, prompt: askedFor(prompt, FLUX_PROMPT, run), signal, onProgress });
+      const draw = () => isFlux(model)
+        ? viaFlux({ model, canvas, mask, prompt: askedFor(prompt, FLUX_PROMPT, run), signal, onProgress })
+        : viaLocal({ canvas, mask, signal, onProgress });
+      return localFill(model, draw, signal, onProgress);
     }
     const key = (settings.keys[service] || "").trim();
     if (!key) throw new GenerativeError("nokey");
@@ -687,52 +689,78 @@
 
   /* ------------------------- on this device: LaMa Manga ------------------------- */
 
-  // One worker for the app, kept while it's used, let go after a while without (its model holds
-  // about a gigabyte of memory, on the graphics card or not)
-  const LOCAL_IDLE = 5 * 60 * 1000;
-  const MODEL_URL = "https://huggingface.co/mayocream/lama-manga-onnx/resolve/b55497aadbfcb9740e1ed16f008268d71b4f3f79/lama-manga.onnx";
+  const LAMA = "lama-manga";
   let worker = null;
-  let workerJobs = 0;
-  let idleTimer = 0;
+  const fileWorkers = new Set();
   let nextId = 0;
-  const pending = new Map();
-  const startWorker = () => {
-    clearTimeout(idleTimer);
-    if (worker) return worker;
-    try {
-      worker = new Worker("lama-worker.js");
-    } catch (error) {
-      throw new GenerativeError("local", "This browser can't run the model in the background.");
-    }
-    worker.onmessage = (event) => {
-      const answer = event.data || {};
-      const job = pending.get(answer.id);
+  // The worker only processes one message at a time. A cancelled tile still owns the
+  // session until its reply arrives. A release never deletes cached files.
+  const createLamaWorker = (lost) => {
+    const thread = new Worker("lama-worker.js");
+    let request = null;
+    let stopped = false;
+    const finish = (error, answer) => {
+      const job = request;
+      request = null;
       if (!job) return;
-      if (answer.progress) {
-        job.onProgress(answer.progress);
-        return;
-      }
-      pending.delete(answer.id);
-      if (answer.error) job.reject(new GenerativeError(answer.error.kind === "download" ? "download" : "local", answer.error.message));
+      clearTimeout(job.timer);
+      if (error) job.reject(error);
       else job.resolve(answer);
     };
-    worker.onerror = (event) => {
-      console.warn("TypeR web: LaMa Manga's worker stopped", event.message || event);
-      pending.forEach((job) => job.reject(new GenerativeError("local", event.message || "")));
-      pending.clear();
-      worker = null;
+    const terminate = () => {
+      stopped = true;
+      thread.terminate();
+      finish(new GenerativeError("local", "Worker stopped."));
     };
-    return worker;
+    const fail = (message) => {
+      if (stopped) return;
+      const error = new GenerativeError("local", message);
+      finish(error);
+      terminate();
+      lost?.(error);
+    };
+    thread.onmessage = ({ data }) => {
+      if (stopped) return;
+      if (data.lost) return fail(data.lost);
+      if (!request || request.id !== data.id) return;
+      if (data.progress) {
+        // Leave slow downloads enough time. Bound session creation separately.
+        if (data.progress.phase === "start") {
+          clearTimeout(request.timer);
+          request.timer = setTimeout(() => fail("LaMa Manga timed out."), 180000);
+        }
+        return request.onProgress?.(data.progress);
+      }
+      if (data.error) finish(new GenerativeError(data.error.kind === "download" ? "download" : "local", data.error.message));
+      else finish(null, data);
+    };
+    thread.onerror = (event) => fail(event.message || "LaMa Manga stopped.");
+    thread.onmessageerror = () => fail("LaMa Manga returned an unreadable response.");
+    const ask = (message, onProgress) => new Promise((resolve, reject) => {
+      if (stopped || request) throw new GenerativeError("local", "Worker unavailable.");
+      const id = ++nextId;
+      const downloading = message.task === "download" || (message.image && runtime.phase === "loading");
+      const limit = message.task === "release" ? 5000 : downloading ? 15 * 60 * 1000 : 180000;
+      const timer = setTimeout(() => fail("LaMa Manga timed out."), limit);
+      request = { id, resolve, reject, onProgress, timer };
+      try {
+        thread.postMessage({ id, ...message }, message.image ? [message.image, message.mask] : []);
+      } catch (error) {
+        finish(error);
+      }
+    });
+    return { ask, terminate };
   };
-  const releaseWorker = () => {
-    workerJobs -= 1;
-    if (workerJobs > 0) return;
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      if (workerJobs > 0 || !worker) return;
-      worker.terminate();
-      worker = null;
-    }, LOCAL_IDLE);
+  // Only the inference worker lives across calls. File operations require no model.
+  const askWorker = async (message, onProgress) => {
+    const files = createLamaWorker();
+    fileWorkers.add(files);
+    try {
+      return await files.ask(message, onProgress);
+    } finally {
+      fileWorkers.delete(files);
+      files.terminate();
+    }
   };
   // The area at the page's own size, drawn in squares of the model's size where the mask is.
   // Shrunk to one square, a screentone's dots became a grey blur and the area a grid of blotches
@@ -782,68 +810,63 @@
       }
       return out;
     };
-    const thread = startWorker();
-    workerJobs += 1;
-    try {
-      const tw = Math.min(N, W);
-      const th = Math.min(N, H);
-      for (const sy of right < 0 ? [] : starts(top, bottom, H)) {
-        for (const sx of starts(left, right, W)) {
-          // The square: the page there, white beyond a side shorter than the model's
-          const image = new Uint8ClampedArray(N * N * 4).fill(255);
-          const hole = new Uint8Array(N * N);
-          let any = false;
-          for (let j = 0; j < th; j++) {
-            for (let i = 0; i < tw; i++) {
-              const p = (sy + j) * W + sx + i;
-              const q = j * N + i;
-              image[q * 4] = pixels.data[p * 4];
-              image[q * 4 + 1] = pixels.data[p * 4 + 1];
-              image[q * 4 + 2] = pixels.data[p * 4 + 2];
-              if (todo[p]) {
-                hole[q] = 1;
-                any = true;
-              }
-            }
-          }
-          if (!any) continue;
-          if (signal && signal.aborted) throw new DOMException("Aborted", "AbortError");
-          const id = ++nextId;
-          const answer = await new Promise((resolve, reject) => {
-            pending.set(id, { resolve, reject, onProgress: onProgress || (() => {}) });
-            // A stopped job's answer is let go: the run itself can't be stopped halfway
-            if (signal) signal.addEventListener("abort", () => {
-              if (pending.delete(id)) reject(new DOMException("Aborted", "AbortError"));
-            }, { once: true });
-            thread.postMessage({ id, image: image.buffer, mask: hole.buffer }, [image.buffer, hole.buffer]);
-          });
-          console.info(`TypeR web: LaMa Manga drew in ${answer.ms} ms on ${answer.device === "webgpu" ? "the graphics card" : "the processor"}`);
-          const drawn = new Uint8ClampedArray(answer.image);
-          for (let j = 0; j < th; j++) {
-            const inY = (j >= LOCAL_MARGIN || sy === 0) && (j < th - LOCAL_MARGIN || sy + th >= H);
-            if (!inY) continue;
-            for (let i = 0; i < tw; i++) {
-              const p = (sy + j) * W + sx + i;
-              if (!todo[p] || !((i >= LOCAL_MARGIN || sx === 0) && (i < tw - LOCAL_MARGIN || sx + tw >= W))) continue;
-              const q = (j * N + i) * 4;
-              pixels.data[p * 4] = drawn[q];
-              pixels.data[p * 4 + 1] = drawn[q + 1];
-              pixels.data[p * 4 + 2] = drawn[q + 2];
-              todo[p] = 0;
+    const tw = Math.min(N, W);
+    const th = Math.min(N, H);
+    for (const sy of right < 0 ? [] : starts(top, bottom, H)) {
+      for (const sx of starts(left, right, W)) {
+        // The square: the page there, white beyond a side shorter than the model's
+        const image = new Uint8ClampedArray(N * N * 4).fill(255);
+        const hole = new Uint8Array(N * N);
+        let any = false;
+        for (let j = 0; j < th; j++) {
+          for (let i = 0; i < tw; i++) {
+            const p = (sy + j) * W + sx + i;
+            const q = j * N + i;
+            image[q * 4] = pixels.data[p * 4];
+            image[q * 4 + 1] = pixels.data[p * 4 + 1];
+            image[q * 4 + 2] = pixels.data[p * 4 + 2];
+            if (todo[p]) {
+              hole[q] = 1;
+              any = true;
             }
           }
         }
+        if (!any) continue;
+        if (signal && signal.aborted) throw new DOMException("Aborted", "AbortError");
+        const answer = await worker.ask({ image: image.buffer, mask: hole.buffer }, onProgress);
+        if (runtime.phase === "loading") publish("ready", LAMA, answer.device);
+        signal?.throwIfAborted();
+        console.info(`TypeR web: LaMa Manga drew in ${answer.ms} ms on ${answer.device === "webgpu" ? "the graphics card" : "the processor"}`);
+        const drawn = new Uint8ClampedArray(answer.image);
+        for (let j = 0; j < th; j++) {
+          const inY = (j >= LOCAL_MARGIN || sy === 0) && (j < th - LOCAL_MARGIN || sy + th >= H);
+          if (!inY) continue;
+          for (let i = 0; i < tw; i++) {
+            const p = (sy + j) * W + sx + i;
+            if (!todo[p] || !((i >= LOCAL_MARGIN || sx === 0) && (i < tw - LOCAL_MARGIN || sx + tw >= W))) continue;
+            const q = (j * N + i) * 4;
+            pixels.data[p * 4] = drawn[q];
+            pixels.data[p * 4 + 1] = drawn[q + 1];
+            pixels.data[p * 4 + 2] = drawn[q + 2];
+            todo[p] = 0;
+          }
+        }
       }
-      pctx.putImageData(pixels, 0, 0);
-      return await createImageBitmap(page);
-    } finally {
-      releaseWorker();
     }
+    pctx.putImageData(pixels, 0, 0);
+    return createImageBitmap(page);
   };
   // Whether the model is already on this device (its download done)
   const localReady = async () => {
     try {
-      return Boolean(await (await caches.open("typer-models-1")).match(MODEL_URL));
+      const manifest = window.TypeRLamaFiles;
+      const cache = await caches.open(manifest.cache);
+      const present = await Promise.all(Object.values(manifest.files).map(async (file) => {
+        const hit = await cache.match(file.url);
+        const length = hit?.headers.get("Content-Length");
+        return !!hit && (!length || Number(length) === file.size);
+      }));
+      return present.every(Boolean);
     } catch (error) {
       return false;
     }
@@ -852,6 +875,7 @@
   /* -------------------- on this computer: FLUX, in the desktop app -------------------- */
 
   const fluxJobs = new Map();
+  const instance = Math.random().toString(36).slice(2);
   let fluxCount = 0;
   if (desktopAI) desktopAI.onProgress((progress) => {
     const listener = fluxJobs.get(progress.id);
@@ -864,7 +888,7 @@
   };
   // A call to the app, stopped by `signal`: what it answers, or the error it says
   const askApp = async (call, signal, onProgress) => {
-    const id = `flux-${++fluxCount}`;
+    const id = `flux-${instance}-${++fluxCount}`;
     fluxJobs.set(id, onProgress || (() => {}));
     const stop = () => desktopAI.cancel(id);
     if (signal) signal.addEventListener("abort", stop, { once: true });
@@ -888,22 +912,204 @@
   };
   const localStatus = () => (desktopAI ? desktopAI.status() : Promise.resolve(null));
 
-  /* ------------- on this device: a model downloaded or let go from the settings ------------- */
+  /* ---------------------- one local model for the workspace ---------------------- */
 
-  // A task for LaMa Manga's worker other than a fill: { task: "download" } or { task: "remove" }
-  const askWorker = async (message, onProgress) => {
-    const thread = startWorker();
-    workerJobs += 1;
+  let runtime = { phase: "idle", model: null, device: "", error: "" };
+  let operations = Promise.resolve();
+  let manual = null;
+  let fills = 0;
+  let queued = 0;
+  let nativeBusy = false;
+  let closing = false;
+  const localState = () => ({
+    ...runtime, busy: !!(fills || queued || nativeBusy), generating: !!(fills || (nativeBusy && !manual)),
+    operation: manual?.action || "",
+  });
+  const notify = () => window.dispatchEvent(new CustomEvent("typer-local-model", { detail: localState() }));
+  const publish = (phase, model = null, device = "", error = "", failedModel = null) => {
+    runtime = { phase, model, device, error, failedModel };
+    notify();
+  };
+  const localQueue = (count) => {
+    if (queued === count) return;
+    queued = count;
+    notify();
+  };
+  const enqueue = (work) => {
+    const run = operations.then(async () => {
+      // A previous renderer can still own an in-flight native call after reload.
+      while (nativeBusy && !closing) {
+        await new Promise((done) => window.addEventListener("typer-local-model", done, { once: true }));
+      }
+      if (closing) throw new DOMException("Aborted", "AbortError");
+      return work();
+    });
+    operations = run.catch(() => {});
+    return run;
+  };
+  // Native updates carry an increasing revision. A delayed IPC reply cannot resurrect a
+  // server that has already exited, or replace the next model after a switch.
+  let nativeRevision = -1;
+  const syncNative = (state) => {
+    if (!state || state.revision <= nativeRevision) return;
+    nativeRevision = state.revision;
+    nativeBusy = !!state.busy;
+    // The server first acknowledges a queued command with its previous phase.
+    // Keep a local transition visible while we wait for the matching update.
+    const starting = runtime.phase === "loading" && !state.model;
+    const stopping = runtime.phase === "unloading" && state.model === runtime.model && state.phase === "ready";
+    if (worker || (nativeBusy && (starting || stopping))) return notify();
+    publish(state.phase, state.model, state.device, state.error, state.failedModel);
+  };
+  const connectNative = async () => {
+    const status = await desktopAI.status();
+    syncNative(status?.runtime);
+    return status?.runtime;
+  };
+  if (desktopAI?.onState) {
+    desktopAI.onState(syncNative);
+    operations = connectNative().catch((error) => {
+      publish("error", null, "", error.message);
+      nativeRevision = -1;
+    });
+  }
+  const releaseLocal = async () => {
+    const { model, device } = runtime;
+    if (!model) return;
+    publish("unloading", model, device);
+    if (worker) {
+      const old = worker;
+      worker = null;
+      try {
+        await old.ask({ task: "release" });
+      } catch (error) {
+        // The worker owns the session, so termination also releases a stuck session.
+        console.warn("LaMa Manga release:", error.message);
+      } finally {
+        old.terminate();
+      }
+    } else if (isFlux(model)) {
+      try {
+        syncNative(await askApp((id) => desktopAI.unload(id, model)));
+      } catch (error) {
+        publish("error", model, device, error.message, model);
+        throw error;
+      }
+    }
+    publish("idle");
+  };
+  // A failed download must leave the previous model usable. Generate has already
+  // obtained consent where required. Load Model only opens an installed model.
+  const prepareFiles = async (model, automatic, signal, onProgress) => {
+    const here = await localModelStatus(model);
+    if (!here?.available) throw new GenerativeError("local", "Unavailable on this computer.");
+    if (here.installed) return;
+    const pending = localDownloading(model);
+    if (!automatic && !pending) throw new GenerativeError("download", "Download the model first.");
+    // A private browser can run LaMa without persistent cache storage. Fetch
+    // directly in the inference worker when there's no previous model at risk.
+    if (model === LAMA && !pending && !runtime.model) return;
+    const job = pending || localInstall(model);
+    if (onProgress) job.listeners.add(onProgress);
+    const stop = () => { if (!pending && job.cancellable) job.stop(); };
+    signal?.addEventListener("abort", stop, { once: true });
     try {
-      const id = ++nextId;
-      return await new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject, onProgress: onProgress || (() => {}) });
-        thread.postMessage(Object.assign({ id }, message));
-      });
+      if (signal?.aborted) stop();
+      await job.promise;
+      if (model === LAMA && runtime.model && !(await localReady())) throw new GenerativeError("download", "Could not cache LaMa Manga.");
     } finally {
-      releaseWorker();
+      signal?.removeEventListener("abort", stop);
+      job.listeners.delete(onProgress);
     }
   };
+  const runLocal = async (model, fill, signal, onProgress) => {
+    signal?.throwIfAborted();
+    if (desktopAI?.onState && nativeRevision < 0) await connectNative();
+    if (runtime.model !== model || runtime.phase !== "ready") {
+      try {
+        await prepareFiles(model, !!fill, signal, onProgress);
+      } catch (error) {
+        if (!runtime.model && error.name !== "AbortError") publish("error", null, "", error.message, model);
+        throw error;
+      }
+      signal?.throwIfAborted();
+      if (closing) throw new DOMException("Aborted", "AbortError");
+      await releaseLocal();
+      signal?.throwIfAborted();
+      if (closing) throw new DOMException("Aborted", "AbortError");
+      publish("loading", model);
+    }
+    try {
+      if (isFlux(model)) {
+        if (fill) {
+          const result = await fill();
+          if (runtime.phase === "loading") await connectNative();
+          return result;
+        }
+        if (runtime.phase !== "ready") syncNative(await askApp((id) => desktopAI.load(id, model)));
+      } else {
+        if (!worker) {
+          const current = createLamaWorker((error) => {
+            if (worker !== current) return;
+            worker = null;
+            publish("error", null, "", error.message, model);
+          });
+          worker = current;
+          if (!fill) {
+            const answer = await current.ask({ task: "load" }, onProgress);
+            publish("ready", model, answer.device);
+          }
+        }
+        if (fill) {
+          const result = await fill();
+          // An empty mask didn't submit a tile.
+          if (runtime.phase === "loading") await releaseLocal();
+          return result;
+        }
+      }
+      return localState();
+    } catch (error) {
+      if (isFlux(model)) {
+        // Native cleanup may have failed. Keep ownership until the server is gone.
+        const actual = await connectNative().catch(() => null);
+        if (runtime.phase === "loading" || runtime.phase === "idle") {
+          if (actual && !actual.model && error.name === "AbortError") publish("idle");
+          else publish("error", actual ? actual.model : model, actual?.device, error.message, model);
+        }
+      } else if (error.name !== "AbortError" || runtime.phase === "loading") {
+        worker?.terminate();
+        worker = null;
+        if (error.name === "AbortError") publish("idle");
+        else publish("error", null, "", error.message, model);
+      }
+      throw error;
+    }
+  };
+  const localFill = async (model, fill, signal, onProgress) => {
+    fills++;
+    notify();
+    try {
+      return await enqueue(() => runLocal(model, fill, signal, onProgress));
+    } finally {
+      fills--;
+      notify();
+    }
+  };
+  const manage = (model, action, work) => {
+    if (manual?.model === model && manual.action === action) return manual.run;
+    if (!SERVICES.local.models.some(([id]) => model === id)) return Promise.reject(new GenerativeError("local", "Unknown local model."));
+    if (closing) return Promise.reject(new DOMException("Aborted", "AbortError"));
+    if (nativeBusy || manual || fills || queued || (action === "remove" && downloads.has(model))) return Promise.reject(new GenerativeError("local", "Local model busy."));
+    const run = enqueue(work).finally(() => {
+      manual = null;
+      notify();
+    });
+    manual = { model, action, run };
+    notify();
+    return run;
+  };
+  const localLoad = (model) => manage(model, "load", () => runLocal(model));
+  const localUnload = (model) => manage(model, "unload", () => runtime.model === model && releaseLocal());
   // A model on this device as the settings show it: whether it runs here (`memory` false when the
   // computer has too little), whether it's downloaded, the room it takes and what is left to fetch
   const localModelStatus = async (model) => {
@@ -928,19 +1134,40 @@
       if (!step || step.phase !== "download") return;
       job.loaded = step.loaded;
       job.total = step.total;
-      job.listeners.forEach((listener) => listener(job));
+      job.listeners.forEach((listener) => listener(step));
     };
     // LaMa Manga's download can't be stopped halfway: it's short, and its worker keeps it whole
     const run = isFlux(model)
       ? (desktopAI ? askApp((id) => desktopAI.install(id, model), stop.signal, tell) : Promise.reject(new GenerativeError("local", "FLUX runs only in the desktop app.")))
       : askWorker({ task: "download" }, tell);
-    job.promise = run.finally(() => downloads.delete(model));
+    job.promise = run.finally(() => {
+      downloads.delete(model);
+      window.dispatchEvent(new CustomEvent("typer-local-files", { detail: model }));
+      notify();
+    });
     // Nobody may be left to hear how it ended (the settings closed): that's no error to report
     job.promise.catch(() => {});
     downloads.set(model, job);
+    notify();
     return job;
   };
-  const localRemove = (model) => (isFlux(model) ? (desktopAI ? desktopAI.remove(model) : Promise.resolve(null)) : askWorker({ task: "remove" }));
+  const localRemove = (model) => manage(model, "remove", async () => {
+    if (runtime.model === model) await releaseLocal();
+    if (isFlux(model)) await desktopAI.remove(model);
+    else await askWorker({ task: "remove" });
+    if (runtime.failedModel === model) publish("idle");
+    window.dispatchEvent(new CustomEvent("typer-local-files", { detail: model }));
+  });
+  // pagehide happens only after the unsaved-work prompt has been accepted.
+  window.addEventListener("pagehide", (event) => {
+    if (event.persisted) return;
+    closing = true;
+    downloads.forEach((job) => job.stop());
+    fileWorkers.forEach((files) => files.terminate());
+    worker?.terminate();
+    worker = null;
+    notify();
+  });
   const viaFlux = async ({ model, canvas, mask, prompt, signal, onProgress }) => {
     if (!desktopAI) throw new GenerativeError("local", "FLUX runs only in the desktop app.");
     // At the model's sizes, in steps of 16 pixels: pad with edge pixels instead of stretching so
@@ -979,10 +1206,9 @@
     hctx.putImageData(shades, 0, 0);
     const [image, holeBytes] = await Promise.all([pngOf(picture), pngOf(holes)]);
     const tell = onProgress || (() => {});
-    if (await localDownload({ service: "local", models: { local: model }, custom: {} })) {
-      await askApp((id) => desktopAI.install(id, model), signal, tell);
-    }
+    signal?.throwIfAborted();
     const bytes = await askApp((id) => desktopAI.generate(id, { model, image, mask: holeBytes, prompt, width, height }), signal, tell);
+    signal?.throwIfAborted();
     const full = await toBitmap(new Blob([bytes], { type: "image/png" }));
     if (full.width === srcW && full.height === srcH) return full;
     const cropped = document.createElement("canvas");
@@ -1108,5 +1334,5 @@
     }
   };
 
-  window.TypeRGenerative = { SERVICES, DEFAULT_PROMPT, LOCAL_SIZE, LAMA_SIZE, load, save, modelOf, modelsOf, slugOf, ready, isLocal, isFlux, takesPrompt, fixedSize, drawsInPlace, longestFor, contextFor, pixelsFor, shapesFor, localReady, localDownload, localStatus, localRemove, localModelStatus, localInstall, localDownloading, ratiosFor, generate, GenerativeError, qualitiesOf, qualityOf, priceOf, costOf, refreshPrices, spent, resetSpent, adobeStatus, adobeConnect, adobeDisconnect, adobeCredits, geminiStatus, geminiConnect, geminiDisconnect, geminiUsage, geminiCost };
+  window.TypeRGenerative = { SERVICES, DEFAULT_PROMPT, LOCAL_SIZE, LAMA_SIZE, load, save, modelOf, modelsOf, slugOf, ready, isLocal, isFlux, takesPrompt, fixedSize, drawsInPlace, longestFor, contextFor, pixelsFor, shapesFor, localReady, localDownload, localStatus, localState, localQueue, localLoad, localUnload, localRemove, localModelStatus, localInstall, localDownloading, ratiosFor, generate, GenerativeError, qualitiesOf, qualityOf, priceOf, costOf, refreshPrices, spent, resetSpent, adobeStatus, adobeConnect, adobeDisconnect, adobeCredits, geminiStatus, geminiConnect, geminiDisconnect, geminiUsage, geminiCost };
 })();

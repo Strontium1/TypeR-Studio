@@ -437,6 +437,7 @@ const createWindow = () => {
     }, FAREWELL_WAIT);
   });
   win.on("closed", () => {
+    cancelLocalJobs();
     firefly.close();
     geminiWeb.close();
     win = null;
@@ -467,7 +468,9 @@ const createWindow = () => {
     else restarting = false;
   });
   page.on("context-menu", (event, params) => fieldMenu(params));
+  page.on("did-navigate", cancelLocalJobs);
   page.on("render-process-gone", (event, details) => {
+    cancelLocalJobs();
     if (details.reason === "clean-exit" || !win) return;
     noteCrash("Page", details);
     // Pages kept by the session come back with the reload. If it goes down again right away, a
@@ -787,9 +790,16 @@ app.on("child-process-gone", (event, details) => {
   noteCrash(details.name || details.type, details);
 });
 const localJobs = new Map();
+localAI.onState((state) => {
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send("local-ai-state", state);
+});
+const cancelLocalJobs = () => {
+  for (const controller of localJobs.values()) controller.abort();
+};
 const localJob = async (event, id, run) => {
-  if (!fromPage(event)) throw new Error("Not allowed.");
+  if (!fromEditor(event)) throw new Error("Not allowed.");
   const key = String(id);
+  if (localJobs.has(key)) throw new Error("Local request already running.");
   const controller = new AbortController();
   localJobs.set(key, controller);
   const tell = (progress) => { if (!event.sender.isDestroyed()) event.sender.send("local-ai-progress", Object.assign({ id: key }, progress)); };
@@ -802,16 +812,18 @@ const localJob = async (event, id, run) => {
     localJobs.delete(key);
   }
 };
-ipcMain.handle("local-ai-status", (event) => (fromPage(event) ? localAI.status() : null));
+ipcMain.handle("local-ai-status", (event) => (fromEditor(event) ? localAI.status() : null));
 ipcMain.handle("local-ai-install", (event, id, model) => localJob(event, id, (signal, tell) => localAI.install(String(model), signal, tell)));
-ipcMain.handle("local-ai-remove", (event, model) => (fromPage(event) ? localAI.remove(String(model)) : null));
+ipcMain.handle("local-ai-remove", (event, model) => (fromEditor(event) ? localAI.remove(String(model)) : null));
+ipcMain.handle("local-ai-load", (event, id, model) => localJob(event, id, (signal, tell) => localAI.load(String(model), signal, tell)));
+ipcMain.handle("local-ai-unload", (event, id, model) => localJob(event, id, () => localAI.unload(String(model))));
 ipcMain.handle("local-ai-generate", (event, id, request) => localJob(event, id, (signal, tell) => {
   const { model, image, mask, prompt, width, height } = request || {};
   if (!(image instanceof Uint8Array) || !(mask instanceof Uint8Array) || !Number.isFinite(width) || !Number.isFinite(height) || width > 2048 || height > 2048) throw new localAI.LocalError("other", "Bad request.");
   return localAI.generate({ model: String(model), image, mask, prompt: String(prompt || ""), width, height }, signal, tell);
 }));
 ipcMain.on("local-ai-cancel", (event, id) => {
-  const controller = fromPage(event) && localJobs.get(String(id));
+  const controller = fromEditor(event) && localJobs.get(String(id));
   if (controller) controller.abort();
 });
 
