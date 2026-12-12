@@ -37,6 +37,7 @@
                 <data android:mimeType="image/png" />
                 <data android:mimeType="image/jpeg" />
                 <data android:mimeType="image/webp" />
+                <data android:mimeType="image/tiff" />
                 <!-- A script: a Word document or plain text -->
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
                 <data android:mimeType="text/plain" />
@@ -66,6 +67,7 @@
                 <data android:mimeType="image/png" />
                 <data android:mimeType="image/jpeg" />
                 <data android:mimeType="image/webp" />
+                <data android:mimeType="image/tiff" />
                 <!-- A script: a Word document or plain text -->
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
                 <data android:mimeType="text/plain" />

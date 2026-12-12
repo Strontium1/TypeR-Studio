@@ -128,6 +128,7 @@
     hand: SVG('<path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/> <path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"/> <path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/> <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>'),
     zoom: SVG('<circle cx="11" cy="11" r="8"/> <line x1="21" x2="16.65" y1="21" y2="16.65"/> <line x1="11" x2="11" y1="8" y2="14"/> <line x1="8" x2="14" y1="11" y2="11"/>'),
     undo: SVG('<path d="M9 14 4 9l5-5"/> <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>'),
+    rotate: SVG('<path d="M21 12a9 9 0 1 1-3-6.7L21 8m0-6v6h-6"/>'),
     redo: SVG('<path d="m15 14 5-5-5-5"/> <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/>'),
     eye: SVG('<path d="M2 12s3.600-7 10-7 10 7 10 7-3.600 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>'),
     folder: SVG('<path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/>'),
@@ -2379,7 +2380,10 @@
   const beginTransform = (square) => {
     if (transformOf()) return true;
     if (warpedLayer()) leaveSurface();
-    setTool("move");
+    // Keep the tap that pastes the next line, or starts the next text, after a touch transform.
+    if (Shell.touch && (app.tool === "wand" || app.tool === "text")) {
+      if (!ui.editor.hidden) endEdit();
+    } else setTool("move");
     const doc = app.doc;
     const ids = ops.transformableIds();
     const boxes = ids.map((id) => ops.pixelBox(doc.state.layers.find((layer) => layer.id === id))).filter(Boolean);
@@ -2479,6 +2483,11 @@
     if (!unchanged) ops.transformLayers(t.ids, matrix, "Place Embedded");
     ops.groupHistory(doc, place.from, "Place Embedded");
     const [a, b, c, d, e, f] = matrix;
+    if (place.library) {
+      place.library.remember((a * place.xMid + c * place.yMid + e) / doc.width,
+        (b * place.xMid + d * place.yMid + f) / doc.height, Math.abs(t.sx), Math.abs(t.sy));
+      return;
+    }
     recordStep("place", {
       source: place.source,
       sx: t.sx,
@@ -2490,7 +2499,7 @@
       dy: b * place.xMid + d * place.yMid + f - doc.height / 2,
     });
   };
-  const beginPlace = (bitmap, name, source, at) => {
+  const beginPlace = (bitmap, name, source, at, library) => {
     const doc = app.doc;
     // In the middle of the page, as in Photoshop, wherever the view is, or of the part of it in
     // view (settings.placeAt), which a long webtoon strip wants; of the selection when there is
@@ -2498,6 +2507,14 @@
     const t = placeLayer(bitmap, name, source, at || (doc.state.selection || settings.placeAt === "view" ? pastePoint(doc) : [doc.width / 2, doc.height / 2]));
     if (!t) return false;
     t.sx = t.sy = placeFit(doc, bitmap);
+    if (library) {
+      t.place.library = library;
+      t.sx = library.sx;
+      t.sy = library.sy;
+      // The transform frame excludes transparent margins.
+      t.cx += (t.base.xMid - t.place.xMid) * (t.sx - 1);
+      t.cy += (t.base.yMid - t.place.yMid) * (t.sy - 1);
+    }
     showTransform();
     renderOptions();
     renderStatus();
@@ -2603,7 +2620,14 @@
     svgEl("path", { class: "transform-frame", d: `M${screen.map(([x, y]) => `${Math.round(x) + 0.5} ${Math.round(y) + 0.5}`).join("L")}Z` }, ui.handles);
     const HANDLE = handleSize();
     handleArea = 200;
+    if (Shell.touch) {
+      const side = ([x, y]) => Math.hypot(x - screen[0][0], y - screen[0][1]);
+      handleArea = Math.min(side(screen[1]), side(screen[3]));
+      // Leave the letters visible and the middle free to move even on a tiny text.
+      if (handleArea < 2 * HANDLE) return;
+    }
     HANDLES.forEach(([kind]) => {
+      if (handleArea <= 64 && kind.length === 1) return;
       const [fx, fy] = HANDLE_SIDES[kind];
       const [x, y] = toScreen(...transformPoint(t, fx, fy));
       svgEl("rect", { class: "handle", x: Math.round(x - HANDLE / 2) + 0.5, y: Math.round(y - HANDLE / 2) + 0.5, width: HANDLE, height: HANDLE }, ui.handles);
@@ -2981,6 +3005,44 @@
       set(now, value);
       showTransform();
     };
+    const press = (text, title, className, action) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = className;
+      button.textContent = text;
+      button.title = title;
+      button.setAttribute("aria-label", title);
+      button.addEventListener("click", () => {
+        action();
+        button.blur();
+      });
+      bar.appendChild(button);
+    };
+    // A slider stays within reach even if the frame fills the page or its handles overlap.
+    if (Shell.touch) {
+      if (!t.quad) {
+        const angle = Number.parseFloat(shownAngle(t.angle * 180 / Math.PI));
+        const slider = document.createElement("input");
+        Object.assign(slider, { type: "range", min: -180, max: 180, value: angle });
+        slider.setAttribute("aria-label", T("Rotate"));
+        showSliderFill(slider);
+        const turn = live((now, value) => { now.angle = value * Math.PI / 180; });
+        const field = numberInput(angle, undefined, undefined, (value) => {
+          slider.value = Number.parseFloat(shownAngle(value));
+          showSliderFill(slider);
+          turn(value);
+        }, "any");
+        field.setAttribute("aria-label", T("Angle"));
+        slider.addEventListener("input", () => {
+          field.value = slider.value;
+          turn(slider.valueAsNumber);
+        });
+        bar.append(slider, field, "°");
+      }
+      press("×", T("Cancel"), "btn ttransform", cancelTransform);
+      press("✓", T("Apply"), "btn ttransform btn--main", commitTransform);
+      return;
+    }
     const field = (name, value, set) => bar.appendChild(scrubbed(name, numberInput(Math.round(value * 100) / 100, undefined, undefined, live(set))));
     // In perspective, X and Y are its middle's, and the rest is the frame's corners
     const [mx, my] = frameMiddle(t);
@@ -3019,19 +3081,6 @@
       skewField(T("H Skew"), "kh");
       skewField(T("V Skew"), "kv");
     }
-    const press = (text, title, className, action) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = className;
-      button.textContent = text;
-      button.title = title;
-      button.setAttribute("aria-label", title);
-      button.addEventListener("click", () => {
-        action();
-        button.blur();
-      });
-      bar.appendChild(button);
-    };
     press("↔", T("Flip Horizontal"), "btn btn--small", () => flipH(t));
     press("↕", T("Flip Vertical"), "btn btn--small", () => flipV(t));
     press("↻", T("Rotate 90° Clockwise"), "btn btn--small", () => { turnBy(90)(t); renderOptions(); });
@@ -5521,6 +5570,8 @@
     renderOptions();
     schedule(false);
   };
+  const openFontFixer = () => window.TypeRFontFixer({ Fonts, T, keyLabel, download, ICON });
+  const openUpscaler = () => window.TypeRUpscale(T, keyLabel(setupKeysOf("UpscaleR")));
   const showSettings = async (tab = "general") => {
     const d = app.textDefaults;
     const shortcuts = Shell.touch ? null : shortcutEditor();
@@ -5753,6 +5804,17 @@
           nav.appendChild(button);
           if (name !== "general") panes[name].prepend(heading(text));
         });
+        const toolLink = (name, icon, action) => {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "settings__away";
+          button.innerHTML = icon + `<span>${name}</span>`;
+          button.title = [name, keyLabel(setupKeysOf(name))].filter(Boolean).join(" · ");
+          button.addEventListener("click", action);
+          nav.appendChild(button);
+        };
+        toolLink("Font FixeR", ICON.text, openFontFixer);
+        if (window.TypeRDesktop?.upscale) toolLink("UpscaleR", ICON.image, openUpscaler);
         // TypeR's own settings stay in its panel: their tabs are one click away from here
         if (!Shell.touch && tourButton("settings")) {
           const group = document.createElement("p");
@@ -6305,9 +6367,9 @@
     const warped = iconButton("warpText", warpTextItem.keys ? `${T("Warp Text")} (${keyLabel(warpTextItem.keys)})` : T("Warp Text"), Boolean(layer && layer.envelope), () => showWarpText());
     warped.disabled = !warpTargets().length;
     aligns.appendChild(warped);
-    // Split Text: the letters selected in the text being typed, on a layer of their own
+    // Split Text: the text's words or letters, or those selected as it is typed, on their own layers
     const splitKeys = keyLabel(splitTextItem.keys || "");
-    const splitTitle = T("Split Text: the selected letters, or all after the cursor, on a new layer where they are");
+    const splitTitle = T("Split Text: a layer per word, or per letter for a single word. While typing: the selected letters, or all after the cursor");
     const split = iconButton("splitText", splitKeys ? `${splitTitle} (${splitKeys})` : splitTitle, false, () => splitText());
     split.disabled = Boolean(splitRefusal());
     splitShown = split.disabled;
@@ -7245,8 +7307,7 @@
       });
       Gen.geminiStatus().then(showAccount).catch(() => showAccount(null));
       account.append(status, usage, googleButton, disconnect,
-        hint(T("Session stays on this device (temporary chats). Turn off Media Watermark in Gemini's settings.")),
-        hint(T("Unofficial web connection: Google may limit access or break it when the site changes.")));
+        hint(T("Session stays on this device (temporary chats). Turn off Media Watermark in Gemini's settings.")));
       const title = heading(T("Gemini app"));
       pane.append(title, account);
       // The Google account only shows while the Gemini app is the service in use
@@ -8403,7 +8464,7 @@
         const input = document.createElement("input");
         input.type = "file";
         input.multiple = true;
-        input.accept = ".psd,.psb,.png,.jpg,.jpeg,.webp";
+        input.accept = PAGE_ACCEPT;
         input.addEventListener("change", () => resolve(Array.from(input.files)));
         input.addEventListener("cancel", () => resolve([]));
         input.click();
@@ -10195,6 +10256,12 @@
       ui.stage.classList.add("is-pinching");
       if (gesture && gesture.kind === "stroke") ops.endStroke();
       if (gesture && gesture.kind === "move") ops.endLiveMove(false);
+      if (Shell.touch && gesture && gesture.kind === "transform" && transformOf()) {
+        Object.assign(transform, gesture.from);
+        smartLines = [];
+        showTransform();
+        renderOptions();
+      }
       if (gesture && gesture.kind === "retouch") window.TypeRRetouch.cancel(gesture);
       if (gesture && gesture.kind === "patch") window.TypeRPatchTool.cancel(gesture);
       if (gesture && gesture.kind === "quickSelect") window.TypeRQuickSelect.cancel(gesture);
@@ -11208,7 +11275,7 @@
     const point = toDoc(event);
     const hit = ops.hitLayer(point[0], point[1]);
     if (hit && !app.doc.state.activeIds.includes(hit.id)) ops.selectLayer(hit.id);
-    openContextMenu(event.clientX, event.clientY, ["Deselect", "Reselect", "Inverse", null, "Cut", "Copy", "Fill with Foreground Colour", "Fill with Background Colour", "Content-Aware Fill…", "Generative Fill…", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Free Transform", null, "Blending Options…", null, "Duplicate Layer", "Group Layers", "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Text Across Pages", "Rasterize Type", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible"]);
+    openContextMenu(event.clientX, event.clientY, ["Deselect", "Reselect", "Inverse", null, "Cut", "Copy", "Fill with Foreground Colour", "Fill with Background Colour", "Content-Aware Fill…", "Generative Fill…", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Free Transform", null, "Blending Options…", null, "Duplicate Layer", "Group Layers", "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Split Text", "Text Across Pages", "Rasterize Type", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible"]);
   });
   ui.stage.addEventListener("dblclick", (event) => {
     const turning = transformOf();
@@ -13377,7 +13444,7 @@
         event.preventDefault();
         if (Shell.touch) return;
         if (!doc.state.activeIds.includes(layer.id)) ops.selectLayer(layer.id);
-        openContextMenu(event.clientX, event.clientY, [{ label: "Rename", action: () => renameRow(layer, name) }, "Duplicate Layer", "Delete Layer", null, "Group Layers", "Ungroup Layers", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Blending Options…", null, "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Text Across Pages", "Rasterize Type", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible", "Flatten Image", null, "Similar Layers", null, ...labelItems()]);
+        openContextMenu(event.clientX, event.clientY, [{ label: "Rename", action: () => renameRow(layer, name) }, "Duplicate Layer", "Delete Layer", null, "Group Layers", "Ungroup Layers", null, addMaskItem, addVectorMaskItem, "Create Clipping Mask", null, "Blending Options…", null, "Copy Layer", "Paste Layer", "Copy Layer Style", "Paste Layer Style", null, "Convert to Paragraph Text", "Convert to Point Text", "Split Text", "Text Across Pages", "Rasterize Type", null, "Convert to SFX", "Separate SFX Letters", "Keep in the bank…", null, "Merge Down", "Merge Visible", "Flatten Image", null, "Similar Layers", null, ...labelItems()]);
       });
       row.addEventListener("click", (event) => {
         // Cmd + click on a thumbnail: its pixels as a selection, and with Shift, added to it
@@ -15129,7 +15196,10 @@
   /* -------------------------------- files --------------------------------- */
 
   const canPickFiles = typeof window.showOpenFilePicker === "function";
-  const OPEN_TYPES = [{ description: "Photoshop, InDesign, PNG, JPEG", accept: { "image/vnd.adobe.photoshop": [".psd", ".psb"], "application/vnd.adobe.indesign-idml-package": [".idml"], "application/x-indesign": [".indd", ".indt"], "image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"], "image/webp": [".webp"], "application/octet-stream": [".atn", ".asl", ".sut", ".clip"] } }];
+  const PAGE_TYPES = [{ description: "Photoshop, TIFF, PNG, JPEG, WebP", accept: { "image/vnd.adobe.photoshop": [".psd", ".psb"], "image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"], "image/webp": [".webp"], "image/tiff": [".tif", ".tiff"] } }];
+  const PAGE_ACCEPT = Object.values(PAGE_TYPES[0].accept).flat().join(",");
+  const IS_PICTURE = /^image\/(png|jpeg|webp|tiff)$/;
+  const OPEN_TYPES = [{ description: "Photoshop, InDesign, TIFF, PNG, JPEG, WebP", accept: { ...PAGE_TYPES[0].accept, "application/vnd.adobe.indesign-idml-package": [".idml"], "application/x-indesign": [".indd", ".indt"], "application/octet-stream": [".atn", ".asl", ".sut", ".clip"] } }];
   const InDesign = window.TypeRInDesign;
 
   const tooLargeText = (width, height) => fill(IN_APP ? T("This page is too large for this device: {width} × {height} px.") : T("This page is too large for this browser: {width} × {height} px."), { width, height });
@@ -15142,9 +15212,9 @@
 
   // A chapter opens in the order of its pages: 2 before 10, and on its first page
   const NATURAL_ORDER = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-  const OPENABLE = /\.(psd|psb|idml|indd|indt|png|jpe?g|webp)$/i;
+  const OPENABLE = /\.(psd|psb|idml|indd|indt|png|jpe?g|webp|tiff?)$/i;
   // What Batch Save reads: pictures, one page each
-  const PAGE_FILES = /\.(psd|psb|png|jpe?g|webp)$/i;
+  const PAGE_FILES = /\.(psd|psb|png|jpe?g|webp|tiff?)$/i;
 
   // The tab that already holds this file on disk, or null. Its handle tells, not its name: every
   // chapter has its 01.psd
@@ -15227,8 +15297,8 @@
         await importScriptFile(file);
         continue;
       }
-      if (!/\.(psd|psb|png|jpe?g|webp)$/i.test(file.name) && !/^image\/(png|jpeg|webp)$/.test(file.type) && !InDesign.isInDesignName(file.name)) {
-        toast(fill(T("{name} can't be opened. Use a PSD, an InDesign file, PNG, JPEG or WebP."), { name: file.name }));
+      if (!OPENABLE.test(file.name) && !IS_PICTURE.test(file.type)) {
+        toast(fill(T("{name} can't be opened. Use a PSD, an InDesign file, TIFF, PNG, JPEG or WebP."), { name: file.name }));
         continue;
       }
       if (quiet !== true) working(fill(T("Opening {name}…"), { name: file.name }));
@@ -15243,6 +15313,7 @@
       } catch (error) {
         console.error(error);
         if (error.tooLarge) toast(tooLargeText(error.tooLarge.width, error.tooLarge.height), true);
+        else if (error.tiff) toast(fill(T("{name} can't be read: {error}"), { name: file.name, error: error.message }), true);
         else {
           reportError(error);
           unreadable.push(file.name);
@@ -15258,7 +15329,7 @@
     showOpenNotices();
     if (opened.length) offerFlow();
   };
-  const nextPaint = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  const nextPaint = PS.nextPaint;
 
   /* ------------------------------- InDesign ------------------------------- */
 
@@ -15403,6 +15474,7 @@
         ctx.fillRect(0, 0, doc.width, doc.height);
         PS.paintDoc(art, ctx, { keep: true });
         const png = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+        canvas.width = canvas.height = 0;
         entries.push({ doc, picture: new Uint8Array(await png.arrayBuffer()) });
         await nextPaint();
       }
@@ -15551,7 +15623,7 @@
   };
   const openFolderEntries = (entries) => {
     if (entries.length) openChapter(entries);
-    else toast(T("There is no PSD, PNG, JPEG or WebP in this folder."));
+    else toast(T("There is no PSD, TIFF, PNG, JPEG or WebP in this folder."));
   };
   const openFolder = async (useFolder) => {
     if (typeof window.showDirectoryPicker !== "function") {
@@ -15576,7 +15648,6 @@
   };
   // Open a Chapter…: the pages picked one by one, or a whole folder. Either way they make a chapter
   // (see openChapter). The panel's Import pages button does the same (see bridge.js).
-  const PAGE_TYPES = [{ description: "Photoshop, PNG, JPEG", accept: { "image/vnd.adobe.photoshop": [".psd", ".psb"], "image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"], "image/webp": [".webp"] } }];
   const pickPageFiles = async () => {
     if (!canPickFiles) {
       const input = document.createElement("input");
@@ -15584,7 +15655,7 @@
       input.multiple = true;
       // iOS greys out the PSDs as soon as there's a filter (see touch.js): what can't be opened
       // is refused once picked
-      if (!Shell.touch) input.accept = ".psd,.psb,.png,.jpg,.jpeg,.webp";
+      if (!Shell.touch) input.accept = PAGE_ACCEPT;
       input.addEventListener("change", () => openChapter(Array.from(input.files)));
       input.click();
       return;
@@ -15898,6 +15969,15 @@
     enabled: () => pressable(button()),
     action: () => press(button()),
   });
+  // Each menu owns its row, but the shortcut follows the original command.
+  const fontFixerItem = { label: "Font FixeR", keys: "Shift+Cmd+F", action: openFontFixer };
+  const upscalerItem = { id: "Upscale pages…", label: "UpscaleR", title: () => T("Upscale pages…"), keys: "Shift+Cmd+U", action: openUpscaler };
+  const typerTool = (item, title = item.label) => ({
+    label: `TypeR: ${item.label}`,
+    title: () => title,
+    get keys() { return item.keys; },
+    action: item.action,
+  });
   const TYPER_MENU = [
     typerCommand("TypeR: Paste", "createLayer", "Paste", "add", () => tourButton("paste")),
     typerCommand("TypeR: Align", "alignLayer", "Align", "center", () => tourButton("align")),
@@ -15917,6 +15997,8 @@
     null,
     { label: "TypeR: FontScanR", title: () => `${panelText("fontScanTitle", "FontScanR")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("data", "font-scan-open") },
     { label: "TypeR: Font FindeR", title: () => `${panelText("settingsTabFontViewer", "Font FindeR")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("fontViewer") },
+    typerTool(fontFixerItem, "Font FixeR…"),
+    ...(window.TypeRDesktop?.upscale ? [typerTool(upscalerItem)] : []),
     { label: "TypeR: Export", title: () => `${panelText("settingsExport", "Export styles or settings")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("data", "export-settings") },
     null,
     { label: "TypeR Settings…", title: () => `${T("TypeR Settings")}…`, enabled: () => Boolean(tourButton("settings")), action: () => openTypeRSettings("insertion") },
@@ -17384,6 +17466,7 @@
   const psdName = (doc) => doc.name.replace(/\.[^.]+$/, "") + photoshopExtension(doc);
 
   const writeTo = async (handle, blob) => {
+    if (/\.tiff?$/i.test(handle.name)) throw new DOMException("TIFF", "AbortError");
     const writable = await handle.createWritable();
     try {
       await writable.write(blob);
@@ -17987,9 +18070,14 @@
     }
     return quality;
   };
-  const imageBlob = async (doc, type, quality) => {
-    const canvas = flattened(doc, type === "image/jpeg" ? "#fff" : null);
-    return PS.withResolution(await new Promise((resolve) => canvas.toBlob(resolve, type, quality / 100)), doc.resolution);
+  const imageBlob = async (doc, type, quality, fit) => {
+    let canvas = flattened(doc, type === "image/jpeg" ? "#fff" : null);
+    try {
+      if (fit) canvas = fittedCanvas(canvas, fit);
+      return PS.withResolution(await new Promise((resolve) => canvas.toBlob(resolve, type, quality / 100)), doc.resolution);
+    } finally {
+      canvas.width = canvas.height = 0;
+    }
   };
 
   const exportImage = async (type) => {
@@ -18004,12 +18092,15 @@
     if (quality === null) return;
     const extension = IMAGE_EXTENSIONS[type];
     const name = doc.name.replace(/\.[^.]+$/, "") + extension;
-    const blob = await imageBlob(doc, type, quality);
     try {
+      // A large image can take longer to encode than the click that opens the picker lasts.
+      let handle = null;
       if (window.showSaveFilePicker) {
-        const handle = await pickIn("showSaveFilePicker", { id: "typer-export", suggestedName: name, types: [{ description: IMAGE_LABELS[type], accept: { [type]: [extension] } }] }, doc.handle && doc.handle.kind === "file" ? doc.handle : null);
-        await writeTo(handle, blob);
-      } else await shareOrDownload([{ blob, name }]);
+        handle = await pickIn("showSaveFilePicker", { id: "typer-export", suggestedName: name, types: [{ description: IMAGE_LABELS[type], accept: { [type]: [extension] } }] }, doc.handle && doc.handle.kind === "file" ? doc.handle : null);
+      }
+      const blob = await imageBlob(doc, type, quality);
+      if (handle) await writeTo(handle, blob);
+      else await shareOrDownload([{ blob, name }]);
       toast(fill(T(window.showSaveFilePicker ? "Saved {name}." : "Downloaded {name}."), { name }));
     } catch (error) {
       if (error.name !== "AbortError") {
@@ -18031,8 +18122,7 @@
     working(T("Exporting…"));
     await nextPaint();
     for (const doc of app.docs) {
-      const canvas = flattened(doc, type === "image/jpeg" ? "#fff" : null);
-      entries.push({ blob: await PS.withResolution(await new Promise((resolve) => canvas.toBlob(resolve, type, keptQuality(type) / 100)), doc.resolution), name: doc.name.replace(/\.[^.]+$/, "") + extension });
+      entries.push({ blob: await imageBlob(doc, type, keptQuality(type)), name: doc.name.replace(/\.[^.]+$/, "") + extension });
     }
     working(null);
     try {
@@ -18139,6 +18229,7 @@
       const ctx = next.getContext("2d");
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(from, 0, 0, w, h);
+      from.width = from.height = 0;
       from = next;
     };
     while (from.width / 2 > goal[0] && from.height / 2 > goal[1]) draw(Math.round(from.width / 2), Math.round(from.height / 2));
@@ -18419,7 +18510,7 @@
       source.said.classList.toggle("is-empty", !state.sourceName);
       if (state.scanning) source.said.textContent = T("Looking for images…");
       else if (!state.sourceName) source.said.textContent = T("No folder chosen yet.");
-      else if (state.items && !state.items.length) source.said.textContent = `${state.sourceName} · ${T("There is no PSD, PNG, JPEG or WebP in this folder.")}`;
+      else if (state.items && !state.items.length) source.said.textContent = `${state.sourceName} · ${T("There is no PSD, TIFF, PNG, JPEG or WebP in this folder.")}`;
       else source.said.textContent = `${state.sourceName} · ${fill(T("{count} images"), { count: state.items ? state.items.length : 0 })}`;
       // Next to the images: only a folder known here has a place of its own
       if (toFolder) {
@@ -18716,8 +18807,7 @@
             if (updateOpen) written.push({ doc, name: output.name, handle, savedId, onDisk: handle ? await handle.getFile() : null });
             continue;
           }
-          const canvas = fittedCanvas(flattened(exportDoc, format.id === "jpeg" ? "#fff" : null), settings.fit[format.id]);
-          const blob = await PS.withResolution(await new Promise((done) => canvas.toBlob(done, format.type, settings[QUALITY_KEYS[format.id] || "quality"] / 100)), exportDoc.resolution);
+          const blob = await imageBlob(exportDoc, format.type, settings[QUALITY_KEYS[format.id] || "quality"], settings.fit[format.id]);
           if (!blob) throw new Error(`the browser could not make the ${format.label}`);
           await keep(blob, output);
         }
@@ -19788,6 +19878,8 @@
   // Layer > Split Text, Photoshop's Layer via Cut for letters: those selected in the text being
   // typed, or all that follows the cursor, go on a layer of their own just above it, where they
   // were, to be moved or given effects of their own. What is left stays on its layer, in its place.
+  // With no text being typed, the whole of the active texts: a layer for each word, or for each
+  // letter of a text of a single word.
   const SPLIT_REFUSALS = {
     none: "Select letters, or put the cursor where the text is to be cut, in the text being typed.",
     locked: "This layer is locked.",
@@ -19798,17 +19890,20 @@
     whole: "Select part of the text only: the rest stays on this layer.",
     overflow: "This text overflows its box: make the box bigger first.",
     bidi: "In right-to-left text, select whole lines to split.",
+    alone: "There is nothing to split in this text.",
     moves: "These letters can't be split without moving the others: select whole lines or whole words.",
   };
   // The letters to split: those selected, or from the cursor to the end
+  const typingText = () => Boolean(editing && !ui.editor.hidden);
   const splitRange = () => {
-    if (ui.editor.hidden || !editing) return null;
+    if (!typingText()) return null;
     const { selectionStart, selectionEnd, value } = ui.editor;
     return selectionStart < selectionEnd ? [selectionStart, selectionEnd] : [selectionStart, value.length];
   };
   // Why they can't be split, or null. What only the layout tells (splitText's other answers)
   // is said once asked.
   const splitRefusal = () => {
+    if (!typingText()) return activeTexts().length ? null : "none";
     const range = splitRange();
     const layer = range && app.doc && app.doc.state.layers.find((item) => item.id === editing.id);
     if (!layer) return "none";
@@ -19823,6 +19918,20 @@
     return null;
   };
   const splitText = () => {
+    const tellMissing = (texts) => {
+      if (texts.some((layer) => layer.raster && Fonts.isMissing(layer.params.layerText.textStyleRange[0].textStyle.fontPostScriptName))) toast(T("This text's font is missing: it will be drawn with another font."), true);
+    };
+    if (!typingText()) {
+      const texts = activeTexts();
+      if (!texts.length) {
+        toast(T("Select a text layer first."));
+        return;
+      }
+      const result = ops.splitTextApart(texts.map((layer) => layer.id));
+      if (Array.isArray(result)) tellMissing(texts);
+      else toast(T(SPLIT_REFUSALS[result] || SPLIT_REFUSALS.alone));
+      return;
+    }
     const refused = splitRefusal();
     if (refused) {
       toast(T(SPLIT_REFUSALS[refused]));
@@ -19837,10 +19946,10 @@
       return;
     }
     endEdit();
-    if (layer.raster && Fonts.isMissing(layer.params.layerText.textStyleRange[0].textStyle.fontPostScriptName)) toast(T("This text's font is missing: it will be drawn with another font."), true);
+    tellMissing([layer]);
   };
-  // While a text is typed in. Its keys are set with the menus (see MENUS).
-  const splitTextItem = { label: "Split Text", keys: "Shift+Cmd+J", anywhere: true, enabled: () => Boolean(editing && !ui.editor.hidden), action: splitText };
+  // Its keys are set with the menus (see MENUS)
+  const splitTextItem = { label: "Split Text", keys: "Shift+Cmd+J", anywhere: true, enabled: () => typingText() || activeTexts().length > 0, action: splitText };
   // Its buttons follow the letters selected as they are: touched only when that changes
   let splitShown = null;
   const showSplit = () => {
@@ -22861,6 +22970,7 @@
       ] },
       // Photoshop has no key for it: its Save for Web's, a save of another kind too
       { label: "Batch Save…", keys: "Alt+Shift+Cmd+S", action: batchSave },
+      ...(window.TypeRDesktop?.upscale ? [upscalerItem] : []),
       // The desktop app only, once its own part knows how
       ...(Studio ? [{ label: "Open in Photoshop…", enabled: hasDoc, action: openInPhotoshop }] : []),
       null,
@@ -22874,6 +22984,7 @@
       null,
       { label: "Cut", keys: "Cmd+X", enabled: canCut, browserWhenOff: true, action: cutSelection },
       { label: "Copy", keys: "Cmd+C", enabled: hasDoc, browserWhenOff: true, action: copySelection },
+      { label: "Copy Screentone", keys: "Alt+Shift+Cmd+T", enabled: hasSelection, action: () => window.TypeRLibrary.copyTone() },
       { label: "Fill with Foreground Colour", keys: "Alt+Backspace", enabled: () => hasSelection() || Boolean(maskPainting()) || fillsTexts(), action: () => fillSelectionCheck(toRgb(app.fg)) },
       { label: "Fill with Background Colour", keys: "Cmd+Backspace", enabled: () => hasSelection() || Boolean(maskPainting()) || fillsTexts(), action: () => fillSelectionCheck(toRgb(app.bg)) },
       { label: "Content-Aware Fill…", keys: "Shift+Backspace", enabled: hasSelection, action: contentAwareFill },
@@ -22896,7 +23007,7 @@
       searchItem,
       null,
       // A browser tab keeps Ctrl+T for itself: Photoshop's shortcut only arrives in the installed app or full screen
-      { label: "Free Transform", keys: DESKTOP ? "Cmd+T" : "Alt+Cmd+T", alias: DESKTOP ? undefined : "Cmd+T", keepsTransform: true, enabled: () => !Shell.touch && canTransform(), action: beginTransform },
+      { label: "Free Transform", keys: DESKTOP ? "Cmd+T" : "Alt+Cmd+T", alias: DESKTOP ? undefined : "Cmd+T", keepsTransform: true, enabled: canTransform, action: beginTransform },
       // Edit > Transform, as Photoshop's
       { label: "Transform", submenu: [
         { label: "Rotate 180°", keepsTransform: true, enabled: canTransform, action: () => transformStep(turnBy(180)) },
@@ -22909,6 +23020,7 @@
       { label: "Auto-Align Layers…", enabled: canAutoAlign, action: autoAlignLayers },
       null,
       { label: "Check Spelling", check: () => settings.spellcheck, action: () => { settings.spellcheck = !settings.spellcheck; ui.editor.spellcheck = spellingChecked(editing && app.doc.state.layers.find((layer) => layer.id === editing.id)); keepSettings(); } },
+      fontFixerItem,
       { label: "Settings…", keys: "Cmd+K", action: () => showSettings() },
     ]],
     ["Image", [
@@ -24755,7 +24867,6 @@
   // page, on it adds a layer, and the tabs open a new document. Each shape is where its drop
   // counts. The sides stay off the page, unless it fills the screen: then they are a strip on it.
   const MIN_SIDE_ZONE = 48;
-  const IS_PICTURE = /^image\/(png|jpeg|webp)$/;
   // What a PSD is called while it's dragged, when the system knows; once dropped, its name says
   const IS_PSD = /^(image\/(vnd\.adobe\.photoshop|x-photoshop|psd)|application\/(x-)?photoshop)$/;
   ui.spreads.left.lastElementChild.textContent = T("Add as a page on the left");
@@ -24875,10 +24986,14 @@
       working(fill(T("Opening {name}…"), { name: file.name }));
       try {
         await nextPaint();
-        const picture = await createImageBitmap(file);
-        const bitmap = PS.newCanvas(picture.width, picture.height);
-        bitmap.getContext("2d").drawImage(picture, 0, 0);
-        picture.close();
+        let bitmap;
+        if (PS.isTiff(file)) ({ bitmap } = await PS.decodeTiff(file));
+        else {
+          const picture = await createImageBitmap(file);
+          bitmap = PS.newCanvas(picture.width, picture.height);
+          bitmap.getContext("2d").drawImage(picture, 0, 0);
+          picture.close();
+        }
         if (place(bitmap, file.name.replace(/\.[^.]+$/, "")) === false) {
           working(null);
           return;
@@ -24910,22 +25025,20 @@
   /* ---- File > Place Embedded… ---- */
 
   // What can be placed: an image, or a PSD as it looks (Photoshop places it as a whole too)
-  const PLACE_TYPES = [{ description: "Photoshop, PNG, JPEG, WebP", accept: { "image/vnd.adobe.photoshop": [".psd", ".psb"], "image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"], "image/webp": [".webp"] } }];
-  const PLACEABLE = /\.(psd|psb|png|jpe?g|webp)$/i;
   const pickPlaceFile = async () => {
     if (!canPickFiles) {
       return new Promise((resolve) => {
         const input = document.createElement("input");
         input.type = "file";
         // iOS greys out the PSDs as soon as there's a filter (see touch.js)
-        if (!Shell.touch) input.accept = ".psd,.psb,.png,.jpg,.jpeg,.webp";
+        if (!Shell.touch) input.accept = PAGE_ACCEPT;
         input.addEventListener("change", () => resolve(input.files[0] ? { file: input.files[0], handle: null } : null));
         input.addEventListener("cancel", () => resolve(null));
         input.click();
       });
     }
     try {
-      const [handle] = await pickIn("showOpenFilePicker", { id: "typer-place", types: PLACE_TYPES });
+      const [handle] = await pickIn("showOpenFilePicker", { id: "typer-place", types: PAGE_TYPES });
       return { file: await handle.getFile(), handle };
     } catch (error) {
       if (error.name !== "AbortError") toast(fill(T("{name} can't be read: {error}"), { name: T("Place Embedded…"), error: error.message || error }), true);
@@ -24934,8 +25047,8 @@
   };
   // A file as one image, or null with the reason said
   const pictureOfFile = async (file) => {
-    if (!PLACEABLE.test(file.name) && !IS_PICTURE.test(file.type)) {
-      toast(fill(T("{name} can't be placed. Use a PSD, PNG, JPEG or WebP."), { name: file.name }), true);
+    if (!PAGE_FILES.test(file.name) && !IS_PICTURE.test(file.type)) {
+      toast(fill(T("{name} can't be placed. Use a PSD, TIFF, PNG, JPEG or WebP."), { name: file.name }), true);
       return null;
     }
     working(fill(T("Opening {name}…"), { name: file.name }));
@@ -25054,8 +25167,8 @@
     let entries = await entriesFromDrop(event);
     const folder = entries.folder;
     if (spot === "left" || spot === "right" || spot === "layer") {
-      await addPictures(entries.filter(({ file }) => IS_PICTURE.test(file.type)), spot === "layer" ? addAsLayer(at) : addAsPage(spot));
-      entries = entries.filter(({ file }) => !IS_PICTURE.test(file.type));
+      await addPictures(entries.filter(({ file }) => IS_PICTURE.test(file.type) || PS.isTiff(file)), spot === "layer" ? addAsLayer(at) : addAsPage(spot));
+      entries = entries.filter(({ file }) => !IS_PICTURE.test(file.type) && !PS.isTiff(file));
     }
     const fonts = entries.filter((entry) => /\.(ttf|otf|ttc|otc|woff2?)$/i.test(entry.file.name));
     if (fonts.length) {
@@ -25756,7 +25869,7 @@
     }
   });
 
-  app.names = { background: T("Background"), layer: T("Layer"), group: T("Group") };
+  app.names = { tiffError: T("This TIFF is damaged or uses an unsupported format."), background: T("Background"), layer: T("Layer"), group: T("Group") };
   applyShortcuts();
   if (window.TypeRKeyClick && !Shell.touch) {
     window.TypeRKeyClick.configure({
@@ -26010,6 +26123,8 @@
     whereIs,
     connectRefineFooter,
     updateRefineFooter,
+    beginPlace,
+    pictureOfFile,
     // For the setup assistant (onboarding.js), and the tutorial (guide.js)
     setup: {
       lang,

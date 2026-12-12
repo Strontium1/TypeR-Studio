@@ -807,6 +807,7 @@
   // In the order they're needed after a paste: the size, the breaks, the place
   const textActions = () => [
     action("pencil", T("Modify"), () => App.beginEdit(App.activeTexts()[0]), "tact--main"),
+    action("rotate", T("Rotate"), () => runMenu("Edit", "Free Transform")),
     sizeGroup,
     action("lines", T("Lines"), () => toggleSheet("lines")),
     // TypeR's own Align: the text to the middle of the selection, or of the bubble tapped
@@ -863,7 +864,7 @@
     const options = $("options");
     let mode = "hint";
     if (!doc || App.isEditing()) mode = "none";
-    else if (App.warpedLayer()) mode = "options";
+    else if (doc.liveTransform || App.warpedLayer()) mode = "options";
     else if ((tool === "wand" || tool === "move" || tool === "text") && App.activeTexts().length) mode = "text";
     else if (doc.state.selection) mode = "selection";
     else if (tool !== "wand" || Shell.kind === "tablet") mode = "options";
@@ -1411,7 +1412,10 @@
   // The tool's options change with the tool, and a tablet's column of tools is taller than a
   // landscape screen: both say when there's more of them
   const renderOptionEdges = fadeEdges($("options"));
-  new MutationObserver(() => requestAnimationFrame(renderOptionEdges)).observe($("options"), { childList: true, subtree: true });
+  new MutationObserver(() => {
+    if (Shell.touch) renderCtx();
+    requestAnimationFrame(renderOptionEdges);
+  }).observe($("options"), { childList: true, subtree: true });
   const renderToolEdges = fadeEdges($("tools"), true);
   Shell.onChange(() => requestAnimationFrame(renderToolEdges));
 

@@ -16,7 +16,7 @@ const { createPiRefine } = require("./pi-refine");
 const SCHEME = "typer";
 const HOST = "app";
 const START_URL = `${SCHEME}://${HOST}/web/`;
-const OPENABLE = /\.(psd|psb|idml|indd|indt|png|jpe?g|webp)$/i;
+const OPENABLE = /\.(psd|psb|idml|indd|indt|png|jpe?g|webp|tiff?)$/i;
 const CHECK_EVERY = 6 * 60 * 60 * 1000;
 const CRASH_WINDOW = 60 * 1000;
 const START_LIMIT = 30 * 1000;
@@ -132,6 +132,8 @@ const TYPES = {
   ".gif": "image/gif",
   ".svg": "image/svg+xml",
   ".webp": "image/webp",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
   ".ico": "image/x-icon",
   ".mp4": "video/mp4",
   ".wasm": "application/wasm",
@@ -758,6 +760,8 @@ ipcMain.handle("photoshop-settings", () => findPhotoshopSettings().catch((error)
 // model the app knows; downloads and fills can be stopped by the id the page gave them.
 const fromPage = (event) => Boolean(win) && event.sender === win.webContents;
 const fromEditor = (event) => fromPage(event) && event.senderFrame === win.webContents.mainFrame && event.senderFrame.url.startsWith(START_URL);
+require("./upscale").register({ fromEditor, window: () => win });
+
 const chapterChats = createChapterChats(app.getPath("userData"), async (title = "Choose the script's chapter folder", defaultPath) => {
   const result = await dialog.showOpenDialog(win, { title, defaultPath, properties: ["openDirectory"] });
   return result.canceled ? null : result.filePaths[0];
@@ -888,16 +892,20 @@ const installFonts = async (fonts) => {
     if (!extension) throw new Error("Not a font file.");
     const stem = path.basename(String(font.name || "font")).replace(/\.[^.]*$/, "").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim().slice(0, 120) || "font";
     const displayName = String(font.displayName || "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 200) || stem;
-    return { bytes, fileName: stem + extension, registryName: `${displayName} (${extension === ".otf" ? "OpenType" : "TrueType"})` };
+    return { bytes, fileName: stem + extension, fixed: font.fixed === true, replace: font.replace, sourceId: font.sourceId, onlyExisting: font.onlyExisting === true, registryName: `${displayName} (${extension === ".otf" ? "OpenType" : "TrueType"})` };
   });
   const folder = fontFolder();
   await fs.promises.mkdir(folder, { recursive: true });
   const entries = [];
   for (const file of files) {
-    const target = path.join(folder, file.fileName);
-    await fs.promises.writeFile(target, file.bytes);
+    const target = file.fixed
+      ? await require("./fixed-font").saveFixedFont(folder, file)
+      : path.join(folder, file.fileName);
+    if (!target) continue;
+    if (!file.fixed) await fs.promises.writeFile(target, file.bytes);
     entries.push({ path: target, registryName: file.registryName });
   }
+  if (!entries.length || (isTest && process.env.TYPER_TEST_FONTS)) return entries.length;
   if (process.platform === "win32") await registerWindowsFonts(entries);
   else if (process.platform === "linux") await refreshLinuxFonts(folder);
   return entries.length;
@@ -1401,11 +1409,11 @@ ipcMain.handle("photoshop-forget", async (event) => {
 // An action's Place step names its file by its path (web/actions.js): the editor reads it
 // here. Images only, told by their name and by their first bytes, and only read: null for
 // anything else, or for a file that isn't there.
-const IMAGE_FILE = /\.(png|jpe?g|webp|psd|psb)$/i;
+const IMAGE_FILE = /\.(png|jpe?g|webp|tiff?|psd|psb)$/i;
 const IMAGE_FILE_LIMIT = 1024 * 1024 * 1024;
 const isImage = (head) => {
   const text = head.toString("latin1");
-  return text.startsWith("\x89PNG\r\n\x1a\n") || text.startsWith("\xff\xd8\xff") || text.startsWith("8BPS") || (text.startsWith("RIFF") && text.slice(8, 12) === "WEBP");
+  return text.startsWith("II*\0") || text.startsWith("MM\0*") || text.startsWith("\x89PNG\r\n\x1a\n") || text.startsWith("\xff\xd8\xff") || text.startsWith("8BPS") || (text.startsWith("RIFF") && text.slice(8, 12) === "WEBP");
 };
 ipcMain.handle("read-image", async (event, file) => {
   if (!fromEditor(event) || typeof file !== "string" || !path.isAbsolute(file) || !IMAGE_FILE.test(file)) return null;

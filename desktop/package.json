@@ -1,7 +1,7 @@
 {
   "name": "typer-studio",
   "productName": "TypeR Studio",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "minContentShell": "0.1.0",
   "description": "TypeR's Photoshop-like workspace for manga and comics typesetters, as a desktop app.",
   "homepage": "https://typer.hayasaku.fr",
@@ -23,6 +23,7 @@
     "dist:linux": "npm run content && electron-builder --linux --x64 -c.productName=TypeR-Studio"
   },
   "dependencies": {
+    "7z-wasm": "^1.2.0",
     "electron-updater": "^6.6.2"
   },
   "devDependencies": {
@@ -116,7 +117,9 @@
               "png",
               "jpg",
               "jpeg",
-              "webp"
+              "webp",
+              "tif",
+              "tiff"
             ],
             "CFBundleTypeRole": "Editor",
             "LSHandlerRank": "None"
@@ -155,7 +158,8 @@
         "image/vnd.adobe.photoshop",
         "image/png",
         "image/jpeg",
-        "image/webp"
+        "image/webp",
+        "image/tiff"
       ],
       "maintainer": "ScanR",
       "artifactName": "TypeR-Studio-${arch}.${ext}",

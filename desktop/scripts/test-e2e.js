@@ -942,6 +942,49 @@ const main = async () => {
     const undone = await page.evaluate((id) => window.TypeRPhotoshop.app.doc.state.layers.find((one) => one.id === id).spin || null, id);
     const sheared = Boolean(skewed.spin) && Math.abs(skewed.spin[1]) < 1e-9 && skewed.spin[2] < -0.1;
     step("Free Transform: Cmd + the top side skews the text, which stays a text, skewed, picked inside its own frame, undone in one step", /°$/.test(hud) && shown.some((value) => value < -5) && sheared && skewed.hit && !skewed.off && skewed.history === "Free Transform" && slanted && !undone, JSON.stringify({ hud, spin: skewed.spin, hit: skewed.hit, off: skewed.off, slanted, undone }));
+
+    // The same text, turned with one finger. Send touches through Chromium like a real slider drag.
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type, ...touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+    const tap = async (target) => {
+      const { x, y, width, height } = await target.boundingBox();
+      await touch("touchStart", { x: x + width / 2, y: y + height / 2 });
+      await touch("touchEnd");
+    };
+    const previous = await page.evaluate(() => {
+      const wish = localStorage.getItem("typer.web.interface");
+      window.TypeRShell.prefer("touch");
+      return wish;
+    });
+    try {
+      await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+      const rotate = await page.evaluate(() => window.TypeRApp.T("Rotate"));
+      const button = page.locator(".tctx").getByRole("button", { name: rotate, exact: true });
+      await button.waitFor({ timeout: 5000 });
+      await tap(button);
+      const slider = page.locator("#options input[type=range]");
+      await slider.waitFor({ timeout: 5000 });
+      const { x, y, width, height } = await slider.boundingBox();
+      await touch("touchStart", { x: x + width / 2, y: y + height / 2 });
+      await touch("touchMove", { x: x + width * 0.7, y: y + height / 2 });
+      await touch("touchEnd");
+      const degrees = Number(await slider.inputValue());
+      await tap(page.locator("#options .btn--main"));
+      const angle = () => page.evaluate((id) => {
+        const { app, turnOf } = window.TypeRPhotoshop;
+        return turnOf(app.doc.state.layers.find((layer) => layer.id === id)) * 180 / Math.PI;
+      }, id);
+      const turned = await angle();
+      await page.evaluate(() => window.TypeRPhotoshop.ops.undo());
+      step("Free Transform: a finger turns the text and one undo restores it", degrees > 0 && Math.abs(turned - degrees) < 0.01 && await angle() === 0);
+    } finally {
+      await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await cdp.detach();
+      await page.evaluate((wish) => {
+        window.TypeRShell.prefer(wish || "desktop");
+        if (!wish) localStorage.removeItem("typer.web.interface");
+      }, previous);
+    }
     await page.evaluate((index) => {
       while (window.TypeRPhotoshop.app.doc.historyIndex > index) window.TypeRPhotoshop.ops.undo();
     }, start);

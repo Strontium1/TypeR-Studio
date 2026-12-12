@@ -1,0 +1,30 @@
+{
+  "win32": [
+    {
+      "url": "https://files.pythonhosted.org/packages/76/ba/5e20932b15ed85bb402203e5afd9859eb1bff494024918c660776d9ec737/tensorrt_cu12_bindings-10.13.3.9-cp313-none-win_amd64.whl",
+      "size": 876995,
+      "sha256": "5b4bdc2bab9f3109bb44425e4789dcb540f0cba22af4cb25a36aec523d65b508",
+      "installed": 3010254
+    },
+    {
+      "url": "https://pypi.nvidia.com/tensorrt-cu12-libs/tensorrt_cu12_libs-10.13.3.9-py2.py3-none-win_amd64.whl",
+      "size": 1518425990,
+      "sha256": "1bb1c4200855e87bc2c878033863d27617c446eddfb411ef08f824020e52ec99",
+      "installed": 2316444544
+    }
+  ],
+  "linux": [
+    {
+      "url": "https://files.pythonhosted.org/packages/71/1c/07281273e6db001f726e365b70d7d648df7da0af2da68eabe83f58622f7c/tensorrt_cu12_bindings-10.13.3.9-cp313-none-manylinux_2_28_x86_64.whl",
+      "size": 1184451,
+      "sha256": "90c7d502682d868a918665f1035b4acb07254bcd76cc551febea9a7009ee6269",
+      "installed": 4775263
+    },
+    {
+      "url": "https://pypi.nvidia.com/tensorrt-cu12-libs/tensorrt_cu12_libs-10.13.3.9-py2.py3-none-manylinux_2_28_x86_64.whl",
+      "size": 3115257094,
+      "sha256": "bf2008eca911411aa93b852825ea992de33396451ea11713a6eb97c411d3b2e9",
+      "installed": 4683362247
+    }
+  ]
+}

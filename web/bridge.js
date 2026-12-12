@@ -510,7 +510,7 @@
   // The panel's Import pages button is a plain file input: its files can be read, not written
   // back, so Save always asked where. Where the browser has a real picker, the panel gets the
   // same files from it, each with the file on disk behind it, and Save writes over the PSD
-  const PICKER_TYPES = { ".psd": "image/vnd.adobe.photoshop", ".psb": "image/vnd.adobe.photoshop", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp" };
+  const PICKER_TYPES = { ".psd": "image/vnd.adobe.photoshop", ".psb": "image/vnd.adobe.photoshop", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".tif": "image/tiff", ".tiff": "image/tiff" };
   document.addEventListener("click", (event) => {
     const input = event.target;
     if (!(input instanceof HTMLInputElement) || input.type !== "file" || shell.touch || typeof window.showOpenFilePicker !== "function") return;

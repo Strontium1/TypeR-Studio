@@ -14,6 +14,7 @@ const os = require("os");
 const path = require("path");
 const { spawn, execFile, execFileSync } = require("child_process");
 const { Readable } = require("stream");
+const { pipeline } = require("stream/promises");
 const { app } = require("electron");
 
 const RELEASES = "https://github.com/leejet/stable-diffusion.cpp/releases/download/";
@@ -159,18 +160,20 @@ const download = async ({ url, sha256, size }, target, signal, onBytes) => {
     const out = fs.createWriteStream(part, { flags: start ? "a" : "w" });
     let loaded = start;
     try {
-      for await (const chunk of Readable.fromWeb(response.body)) {
-        hash.update(chunk);
-        loaded += chunk.length;
-        if (loaded > size) throw new LocalError("download", "The file is bigger than expected.");
-        if (!out.write(chunk)) await new Promise((resolve) => out.once("drain", resolve));
-        onBytes(loaded);
-      }
+      // Propagate write errors (e.g. a full or disconnected external drive) and
+      // close both streams on cancellation, keeping the partial file for resume.
+      await pipeline(Readable.fromWeb(response.body), async function* (source) {
+        for await (const chunk of source) {
+          hash.update(chunk);
+          loaded += chunk.length;
+          if (loaded > size) throw new LocalError("download", "The file is bigger than expected.");
+          yield chunk;
+          onBytes(loaded);
+        }
+      }, out, { signal });
     } catch (error) {
       if (signal && signal.aborted) throw new LocalError("cancelled");
       throw error instanceof LocalError ? error : new LocalError("download", String((error && error.message) || error));
-    } finally {
-      await new Promise((resolve) => out.end(resolve));
     }
     if (loaded !== size) throw new LocalError("download", "The download stopped before the end.");
   }
@@ -462,4 +465,4 @@ process.on("exit", () => {
 // Left by the last session, if it ended badly
 if (engine) app.whenReady().then(killLeftover).catch(() => {});
 
-module.exports = { status, install, remove, generate, stopServer, LocalError };
+module.exports = { status, install, remove, generate, stopServer, LocalError, download, isChecked };

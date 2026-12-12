@@ -234,9 +234,11 @@ const importFiles = async (id, files) => {
     try {
       if ((kind === "zip" && /\.zip$/i.test(name)) || kind === "7z") {
         // A pack: each folder of it is a group; a set of brushes in an archive of its own, one too
-        const inside = (kind === "7z" ? CSP.un7z(entry.bytes) : CSP.unzip(entry.bytes)).filter((file) => /\.(sut|clip|zip|7z)$/i.test(file.name) && !/(^|\/)(__MACOSX|\.)/.test(file.name));
+        const inside = (kind === "7z" ? CSP.un7z(entry.bytes) : CSP.unzip(entry.bytes)).filter((file) => /\.(sut|clip|zip|7z|png|jpe?g|webp|tiff?|ps[db])$/i.test(file.name) && !/(^|\/)(__MACOSX|\.)/.test(file.name));
         if (!inside.length) send({ type: "skipped", name, why: "empty" });
         inside.forEach((file) => queue.push({ name: file.name, bytes: file.bytes(), group: folderOf(file.name) || entry.group || stem(name) }));
+      } else if (/\.(png|jpe?g|webp|tiff?|ps[db])$/i.test(name)) {
+        send({ type: "picture", name, group: entry.group, file: new File([entry.bytes], name) });
       } else if (kind === "sut") {
         const read = CSP.readSut(entry.bytes, name);
         if (!read.brushes.length) send({ type: "skipped", name, why: "unread" });

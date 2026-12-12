@@ -219,9 +219,12 @@
     lines.lang = PS.languageTagOf(style);
     const frag = document.createDocumentFragment();
     let row = null;
+    let run = null;
+    let scaleX, scaleY;
     const startRow = () => {
       row = document.createElement("div");
       row.className = "bl__line";
+      run = null;
       const wrap = document.createElement("div");
       wrap.className = "bl__row";
       wrap.appendChild(row);
@@ -249,7 +252,28 @@
       span.className = "bl__c" + (syllableSet.has(index + 1) ? " is-syl" : "");
       span.dataset.i = index;
       span.textContent = item.ch;
-      row.appendChild(span);
+      const x = (item.style.horizontalScale || 100) / 100;
+      const y = (item.style.verticalScale || 100) / 100;
+      if (!run || x !== scaleX || y !== scaleY) {
+        scaleX = x;
+        scaleY = y;
+        run = row;
+        if (x !== 1 || y !== 1) {
+          // Size the run by its width so fitting and scrolling use the real advance.
+          // Reserve its stretched height and scale only the letters, keeping marks intact.
+          const box = document.createElement("span");
+          box.style.display = "inline-flex";
+          box.style.alignItems = "center";
+          box.style.verticalAlign = "middle";
+          box.style.height = `${1.25 * y}em`;
+          run = document.createElement("span");
+          run.style.fontSize = `${x}em`;
+          run.style.transform = `scaleY(${y / x})`;
+          box.appendChild(run);
+          row.appendChild(box);
+        }
+      }
+      run.appendChild(span);
       spans[index] = span;
     });
     sheet.appendChild(frag);

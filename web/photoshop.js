@@ -684,6 +684,8 @@
   const LETTER = /\p{L}/u;
   // "r", "l", "n" for a number, null for what takes its direction from around it
   const bidiClassOf = (ch) => (DIGIT.test(ch) ? "n" : !LETTER.test(ch) ? null : RTL_LETTER.test(ch) ? "r" : "l");
+  // Scripts whose letters join: one alone is drawn in another shape than in its word
+  const JOINED_LETTER = /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Nko}\p{Script=Mandaic}\p{Script=Adlam}]/u;
   const firstStrongOf = (text) => {
     for (const ch of String(text || "")) {
       const kind = bidiClassOf(ch);
@@ -821,6 +823,24 @@
             const after = widthOf(text.slice(letters[i].from, to));
             letters[k].w = Math.max(0, after - before);
             before = after;
+          }
+        }
+        // Letters measured alone don't add up to their word: each word takes the width it has
+        // whole, so what comes after it starts where it is drawn
+        if (letters[i].level % 2) {
+          for (let a = i; a < j; ) {
+            if (/\s/.test(text[letters[a].from])) {
+              a++;
+              continue;
+            }
+            let b = a;
+            let sum = 0;
+            while (b < j && !/\s/.test(text[letters[b].from])) sum += letters[b++].w;
+            if (b - a > 1 && sum > 0) {
+              const whole = widthOf(text.slice(letters[a].from, letters[b - 1].to)) / sum;
+              for (; a < b; a++) letters[a].w *= whole;
+            }
+            a = b;
           }
         }
         i = j;
@@ -2675,6 +2695,24 @@
 
   /* ============================== painting ============================= */
 
+  // Let the progress note paint before work resumes. A covered window can stop
+  // getting frames even after we asked for one, sometimes without a visibility change.
+  const nextPaint = () => new Promise((resolve) => {
+    if (document.hidden) return resolve();
+    const resume = () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resume);
+      resolve();
+    };
+    const frame = requestAnimationFrame(() => {
+      clearTimeout(timer);
+      timer = setTimeout(resume, 0);
+    });
+    let timer = setTimeout(resume, 250);
+    document.addEventListener("visibilitychange", resume);
+  });
+
   const NONE = [];
   const newCanvas = (width, height) => {
     const canvas = document.createElement("canvas");
@@ -2891,7 +2929,7 @@
       if (k < first) continue;
       const plain = newCanvas(half.width, half.height);
       const ctx = plain.getContext("2d");
-      ctx.imageSmoothingQuality = "high";
+      ctx.imageSmoothingQuality = "low";
       ctx.drawImage(source, 0, 0, half.width, half.height);
       found = beats(half, plain);
       plain.width = plain.height = 0;
@@ -2900,16 +2938,18 @@
     return found;
   };
   // `source` made `width` × `height` (smaller): halved while it stays as large, then drawn
-  // (as the page on screen is, see pageAt in app.js). Kept only if its screentones would beat
-  // drawn at once (see beats): otherwise drawn at once, a little sharper.
-  const smaller = (source, width, height) => {
+  // (as the page on screen is, see pageAt in app.js). Without screentones (`tones`, see toned),
+  // drawn at once: a little sharper.
+  const smaller = (source, width, height, tones = toned(source)) => {
     width = Math.max(1, Math.round(width));
     height = Math.max(1, Math.round(height));
-    const plain = newCanvas(width, height);
-    const ctx = plain.getContext("2d");
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(source, 0, 0, width, height);
-    if (width >= source.width && height >= source.height) return plain;
+    if (!tones || (width >= source.width && height >= source.height)) {
+      const plain = newCanvas(width, height);
+      const ctx = plain.getContext("2d");
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(source, 0, 0, width, height);
+      return plain;
+    }
     let from = source;
     while (from.width >= width * 2 && from.height >= height * 2) {
       const to = newCanvas(from.width / 2, from.height / 2);
@@ -2917,18 +2957,28 @@
       if (from !== source) from.width = from.height = 0;
       from = to;
     }
-    let canvas = from;
-    if (from.width !== width || from.height !== height || from === source) {
-      canvas = newCanvas(width, height);
-      const c = canvas.getContext("2d");
-      c.imageSmoothingQuality = "high";
-      drawReduced(c, from, 0, 0, width, height, width / from.width);
-      if (from !== source) from.width = from.height = 0;
+    if (from.width === width && from.height === height && from !== source) return from;
+    const canvas = newCanvas(width, height);
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    drawReduced(ctx, from, 0, 0, width, height, width / from.width);
+    if (from !== source) from.width = from.height = 0;
+    return canvas;
+  };
+  // A picture with screentones that stays as it is, drawn smaller at `x`, `y`, `w` × `h`
+  // (`unit` the size of a screen pixel there): from its copies made in halves, kept in `halves`
+  // from one drawing to the next, as the page in front is (see pageAt in app.js)
+  const drawSmall = (ctx, picture, halves, x, y, w, h, unit = 1) => {
+    const scale = w / unit / picture.width;
+    let from = picture;
+    for (let k = 1; scale * 2 ** k <= 1 && from.width > 1 && from.height > 1; k++) {
+      if (!halves[k - 1]) {
+        halves[k - 1] = newCanvas(from.width / 2, from.height / 2);
+        halve(from, halves[k - 1]);
+      }
+      from = halves[k - 1];
     }
-    const keep = beats(canvas, plain) ? canvas : plain;
-    const drop = keep === canvas ? plain : canvas;
-    drop.width = drop.height = 0;
-    return keep;
+    drawReduced(ctx, from, x, y, w, h, w / unit / from.width, unit);
   };
   const offCardCopy = (picture) => {
     const canvas = newCanvas(picture.width, picture.height);
@@ -4617,7 +4667,7 @@
     const Engine = window.TypeRBrushEngine;
     const { brush, size, opacity, color, sub } = fields.preset;
     if (!Engine || !brush) return false;
-    const pt = { doc, layerId, target: fields.target || null, tiles: new Map(), blend: brush.settings.blend || "normal" };
+    const pt = { doc, layerId, target: fields.target || null, tiles: new Map(), tone: Boolean(brush.paperAt), blend: brush.settings.blend || "normal" };
     const live = { preset: pt, box: null };
     if (pt.target) {
       const holder = maskHolder(doc, pt.target, layerId);
@@ -4744,6 +4794,15 @@
           out[o + 1] = d[t + 1] + (g - d[t + 1]) * a;
           out[o + 2] = d[t + 2] + (b - d[t + 2]) * a;
           out[o + 3] = d[t + 3];
+          continue;
+        }
+        // A copied tone is one sheet of ink, including where two strokes
+        // meet. Compare at byte precision, as the previous stroke was stored.
+        if (pt.tone && d[t] === r && d[t + 1] === g && d[t + 2] === b) {
+          out[o] = r;
+          out[o + 1] = g;
+          out[o + 2] = b;
+          out[o + 3] = Math.max(d[t + 3], 255 * a);
           continue;
         }
         if (pt.blend === "compare") {
@@ -14703,6 +14762,36 @@
     return reached;
   };
 
+  const isTiff = (file, name = file.name) => /\.tiff?$/i.test(name) || file.type === "image/tiff";
+  const decodeTiff = async (file) => {
+    const worker = new Worker("tiff-worker.js");
+    try {
+      const { bitmap: image, resolution, hasAlpha } = await new Promise((resolve, reject) => {
+        const failed = () => reject(Object.assign(new Error(app.names?.tiffError || "TIFF"), { tiff: true }));
+        worker.onerror = worker.onmessageerror = failed;
+        worker.onmessage = ({ data }) => data.error ? failed() : resolve(data);
+        worker.postMessage(file);
+      });
+      const { width, height } = image;
+      try {
+        refuseIfTooLarge(width, height);
+        const bitmap = newCanvas(width, height);
+        bitmap.getContext("2d").drawImage(image, 0, 0);
+        return { bitmap, width, height, hasAlpha, resolution: sensiblePpi(resolution) };
+      } finally {
+        image.close();
+      }
+    } finally {
+      worker.terminate();
+    }
+  };
+  const tiffPage = async (file) => {
+    const { bitmap, width, height, resolution, hasAlpha } = await decodeTiff(file);
+    const name = hasAlpha ? (app.names?.layer || "Layer") + " 0" : app.names?.background || "Background";
+    const layer = newRaster(name, { bitmap, isBackground: !hasAlpha });
+    return { width, height, resolution, layers: [layer] };
+  };
+
   const ops = {
     convertColorMode(mode) {
       const doc = app.doc;
@@ -17820,19 +17909,10 @@
       if (layer.across) return "across";
       return null;
     },
-    // Photoshop's Layer via Cut, for letters: the letters `from`–`to` of a text on a layer of
-    // their own, just above it, with its look, and nothing moves on the page. Each part (those
-    // letters, and what is left) is moved so that its letters land where they are drawn. Lines
-    // taken from the middle leave empty lines, so what is left stays one text; a part whose lines
-    // can't all go back by the same move (a word cut from a centred line, above whole lines) is
-    // cut again between them. The first part left keeps the layer.
-    // The new layers that hold the letters, or why it can't be done: those of splitTextRefusal,
-    // "empty" (only spaces), "whole" (nothing would be left), "overflow" (letters hidden by a
-    // box too small), "bidi" (part of a line read from right to left), "moves" (no way of
-    // keeping every letter in place: a tab, justified lines).
-    splitText(id, from, to) {
-      const doc = app.doc;
-      const layer = doc && doc.state.layers.find((item) => item.id === id && item.kind === "text");
+    // What both ways of splitting a text need (splitText and splitTextApart), or why it can't be
+    // split: its letters where they are drawn, and `place`, which makes a part of them a text of
+    // its own whose letters land where they were.
+    textSplitter(layer, doc) {
       const refused = ops.splitTextRefusal(layer, doc);
       if (refused) return refused;
       const lt = layer.params.layerText;
@@ -17850,9 +17930,11 @@
       // starting with other letters keeps the way the whole text read
       const direction = directionOf(lt);
       const said = paragraphs[0] && paragraphs[0].paragraphStyle && paragraphs[0].paragraphStyle.directionType;
-      // A part as a text of its own, in the same box at the same place
-      const textOf = (chars) => {
-        const params = clone(layer.params);
+      // What every part shares, without the letters and styles each has of its own: copied for each
+      const shared = Object.assign({}, layer.params, { layerText: Object.assign({}, lt, { textKey: "", textStyleRange: null, paragraphStyleRange: null }) });
+      // A part as a text of its own, in the same box at the same place (`point`: without its box)
+      const textOf = (chars, point) => {
+        const params = clone(shared);
         const set = params.layerText;
         set.textKey = chars.map((c) => c.ch).join("");
         set.textStyleRange = rangesFromStyles(chars.map((c) => styleAt(c.at)), styles[0].textStyle);
@@ -17865,7 +17947,8 @@
         });
         set.paragraphStyleRange = ranges.map((item) => Object.assign(clone(item.range), { from: item.from, to: item.to }));
         if (!said && (firstStrongOf(set.textKey) || "ltr") !== direction) set.paragraphStyleRange.forEach((range) => { range.paragraphStyle = Object.assign({}, range.paragraphStyle, { directionType: direction === "rtl" ? "dirRightToLeft" : "dirLeftToRight" }); });
-        if (fit) boxShape(set).box.fit = fit;
+        if (point) set.textShape = [{ textType: "point", orientation: verticalOf(lt) ? "vertical" : "horizontal" }];
+        else if (fit) boxShape(set).box.fit = fit;
         return Object.assign({}, layer, { params, raster: null, source: null, name: set.textKey.replace(/[\r\n]+/g, " ").substring(0, 60) || layer.name });
       };
       // Where each letter is drawn, as TypeR sets the text: Photoshop's own pixels, which a text
@@ -17889,24 +17972,11 @@
         if (line && line.hyphen && last.at === line.end - 1) out.push({ ch: "-", at: last.at });
         return out;
       };
-      const lettersOf = (a, b) => trim(all.slice(a, b));
-      from = Math.max(0, Math.min(text.length, from));
-      to = Math.max(from, Math.min(text.length, to));
-      const picked = lettersOf(from, to);
-      if (!picked.length) return "empty";
-      const before = lettersOf(0, from);
-      const after = lettersOf(to, text.length);
-      if (!before.length && !after.length) return "whole";
+      const partOf = (a, b) => trim(all.slice(a, b));
       // Characters set side by side in a vertical text (Tate-Chu-Yoko) stay together
-      const together = (at) => pairsOfText(lt).some(([a, b]) => at > a && at < b) || styles.some((range) => range.textStyle.baselineDirection === "cross" && at > range.from && at < range.to);
-      if (verticalOf(lt) && (together(from) || together(to))) return "moves";
-      // A line read from right to left is cut whole only: its letters are measured as the
-      // browser shapes them alone, not in their words
+      const pairs = pairsOfText(lt);
+      const together = (at) => verticalOf(lt) && (pairs.some(([a, b]) => at > a && at < b) || styles.some((range) => range.textStyle.baselineDirection === "cross" && at > range.from && at < range.to));
       const ownOf = (chars) => chars.filter(own);
-      const ends = (chars) => [ownOf(chars)[0], ownOf(chars).slice(-1)[0]];
-      const [first, last] = ends(picked);
-      const lineEnds = (line) => ends(all.slice(line.start, line.end));
-      if ([first, last].some((c, k) => { const line = lineAt(c.at); return line.boxes && lineEnds(line)[k].at !== c.at; })) return "bidi";
       // The letter's far edge (where the next one starts), which a kerning before it doesn't
       // change: kerned to the letter before, its near edge is
       const edgeOf = (line, k) => {
@@ -17914,8 +17984,8 @@
         for (let j = k + 1; j < xs.length; j++) if (xs[j] !== xs[k]) return xs[j];
         return xs[k];
       };
-      // A line read from right to left: where its letters reach on the left
-      const leftOf = (line, ks) => Math.min(...ks.map((k) => line.boxes[k].left));
+      // Where letters reach on the left, for a line read from right to left
+      const leftOf = (line, ks) => Math.min(...ks.map((k) => (line.boxes ? line.boxes[k].left : line.xs[k])));
       // The lines of a part as it is set: how far along its lines (dx) and across them (dy)
       // each goes back to where it was. `same`: they break where the text's own did. `lost`: a
       // letter isn't drawn. `uneven`: a line whose letters can't all go back by one move.
@@ -17938,10 +18008,6 @@
           seen.add(was);
           const dy = was.baseline - line.baseline;
           if (line.boxes || was.boxes) {
-            if (!line.boxes || !was.boxes) {
-              uneven = true;
-              return { start: line.start, shift: null };
-            }
             return { start: line.start, shift: [leftOf(was, ks.map((k) => chars[k].at - was.start)) - leftOf(line, ks.map((k) => k - line.start)), dy] };
           }
           const along = (k) => edgeOf(was, chars[k].at - was.start) - edgeOf(line, k - line.start);
@@ -17977,12 +18043,12 @@
       const MOVES = {};
       // A part, moved where its letters were: one layer, or one for each run of lines that go
       // back by the same move
-      const place = (chars) => {
-        let piece = textOf(chars);
+      const place = (chars, point) => {
+        let piece = textOf(chars, point);
         let set = linesOf(piece, chars);
         if (!set.same || set.lost) {
           const broken = brokenAsDrawn(chars);
-          const again = textOf(broken);
+          const again = textOf(broken, point);
           const tried = linesOf(again, broken);
           if (!tried.lost && (tried.same || set.lost)) {
             chars = broken;
@@ -18000,17 +18066,63 @@
           cuts.push(row.start);
           lead = row;
         });
-        if (cuts.length) return [0].concat(cuts).map((at, k) => trim(chars.slice(at, k < cuts.length ? cuts[k] : chars.length))).filter((part) => part.length).flatMap(place);
+        if (cuts.length) return [0].concat(cuts).map((at, k) => trim(chars.slice(at, k < cuts.length ? cuts[k] : chars.length))).filter((part) => part.length).flatMap((part) => place(part, point));
         // Along and across its lines, on the page: a turned or vertical text goes the way it is set
         const [dx, dy] = rows[0].shift;
         const turn = layTurnOf(piece);
         const x = turn ? turn[0] * dx + turn[2] * dy : dx;
         const y = turn ? turn[1] * dx + turn[3] * dy : dy;
-        const point = piece.params.layerText.textClickPoint;
-        point.horizontal += (x / doc.width) * 100;
-        point.vertical += (y / doc.height) * 100;
+        const click = piece.params.layerText.textClickPoint;
+        click.horizontal += (x / doc.width) * 100;
+        click.vertical += (y / doc.height) * 100;
         return [piece];
       };
+      return { lt, text, all, own, drawn, lineAt, partOf, ownOf, together, place, MOVES };
+    },
+    // The layers with a text's parts in its place: the first keeps the layer, its id and its
+    // place, the others are new, above it
+    layersWithParts(layers, layer, [kept, ...others]) {
+      Object.assign(kept, { id: layer.id });
+      others.forEach((piece) => Object.assign(piece, { id: newId(), isBackground: false, clean: false, link: undefined, raw: piece.raw ? Object.assign({}, piece.raw) : undefined }));
+      const out = layers.slice();
+      const at = out.indexOf(layer);
+      out[at] = kept;
+      // Above the layers clipped to it, which keep clipping to what is left
+      let slot = at + 1;
+      if (!layer.clipping) while (slot < out.length && out[slot].clipping && (out[slot].group || null) === (layer.group || null)) slot++;
+      out.splice(slot, 0, ...others);
+      return out;
+    },
+    // Photoshop's Layer via Cut, for letters: the letters `from`–`to` of a text on a layer of
+    // their own, just above it, with its look, and nothing moves on the page. Each part (those
+    // letters, and what is left) is moved so that its letters land where they are drawn. Lines
+    // taken from the middle leave empty lines, so what is left stays one text; a part whose lines
+    // can't all go back by the same move (a word cut from a centred line, above whole lines) is
+    // cut again between them. The first part left keeps the layer.
+    // The new layers that hold the letters, or why it can't be done: those of splitTextRefusal,
+    // "empty" (only spaces), "whole" (nothing would be left), "overflow" (letters hidden by a
+    // box too small), "bidi" (part of a line read from right to left), "moves" (no way of
+    // keeping every letter in place: a tab, justified lines).
+    splitText(id, from, to) {
+      const doc = app.doc;
+      const layer = doc && doc.state.layers.find((item) => item.id === id && item.kind === "text");
+      const splitter = ops.textSplitter(layer, doc);
+      if (typeof splitter === "string") return splitter;
+      const { text, all, drawn, lineAt, partOf, ownOf, together, place, MOVES } = splitter;
+      from = Math.max(0, Math.min(text.length, from));
+      to = Math.max(from, Math.min(text.length, to));
+      const picked = partOf(from, to);
+      if (!picked.length) return "empty";
+      const before = partOf(0, from);
+      const after = partOf(to, text.length);
+      if (!before.length && !after.length) return "whole";
+      if (together(from) || together(to)) return "moves";
+      // A line read from right to left is cut whole only: its letters are measured as the
+      // browser shapes them alone, not in their words
+      const ends = (chars) => [ownOf(chars)[0], ownOf(chars).slice(-1)[0]];
+      const [first, last] = ends(picked);
+      const lineEnds = (line) => ends(all.slice(line.start, line.end));
+      if ([first, last].some((c, k) => { const line = lineAt(c.at); return line.boxes && lineEnds(line)[k].at !== c.at; })) return "bidi";
       let left;
       let cut;
       try {
@@ -18029,26 +18141,91 @@
             if (error !== MOVES) throw error;
           }
         }
-        if (!left) left = [before, after].filter((part) => part.length).flatMap(place);
+        if (!left) left = [before, after].filter((part) => part.length).flatMap((part) => place(part));
       } catch (error) {
         if (error === MOVES) return "moves";
         throw error;
       }
-      // The first part left keeps the layer, its id and its place; the others are new
-      const kept = Object.assign(left[0], { id: layer.id });
-      const fresh = (piece) => Object.assign(piece, { id: newId(), isBackground: false, clean: false, link: undefined, raw: piece.raw ? Object.assign({}, piece.raw) : undefined });
-      const added = left.slice(1).map(fresh).concat(cut.map(fresh));
-      const layers = doc.state.layers.slice();
-      const at = layers.indexOf(layer);
-      layers[at] = kept;
-      // Above the layers clipped to it, which keep clipping to what is left
-      let slot = at + 1;
-      if (!layer.clipping) while (slot < layers.length && layers[slot].clipping && (layers[slot].group || null) === (layer.group || null)) slot++;
-      layers.splice(slot, 0, ...added);
+      const layers = ops.layersWithParts(doc.state.layers, layer, left.concat(cut));
       const ids = cut.map((piece) => piece.id);
       commitState(doc, "Split Text", { layers, activeIds: ids });
       firePanelEvent(EVENT_SELECT);
       return ids;
+    },
+    // Whole texts taken apart, each letter or word where it is drawn, on a layer of its own (a
+    // point text, as tight as its letters): a text of several words word by word, a word letter by
+    // letter. A mark set apart by a space ("Quoi ?", "« Non »") goes with its word. One step of
+    // history for all of them. The new layers, or why none could be split: the answers of
+    // splitText, "alone" when there is a single letter, or a single word whose letters join.
+    splitTextApart(ids) {
+      const doc = app.doc;
+      let layers = doc ? doc.state.layers : [];
+      let refused = null;
+      const made = [];
+      layers.filter((item) => ids.includes(item.id) && item.kind === "text").forEach((layer) => {
+        const splitter = ops.textSplitter(layer, doc);
+        if (typeof splitter === "string") {
+          refused = refused || splitter;
+          return;
+        }
+        const { text, lineAt, partOf, together, place, MOVES } = splitter;
+        const words = [];
+        // Marks that open go with the word after them, as those that start a line
+        let opening = null;
+        for (const { 0: word, index } of text.matchAll(/\S+/g)) {
+          const end = index + word.length;
+          const line = lineAt(index);
+          const marks = /^\p{P}+$/u.test(word);
+          const last = words[words.length - 1];
+          if (opening && opening.line !== line) {
+            words.push([opening.from, opening.to]);
+            opening = null;
+          }
+          if (marks && !opening && last && lineAt(last[1] - 1) === line && !/^[\p{Ps}\p{Pi}¿¡]/u.test(word)) last[1] = end;
+          else if (marks) opening = { from: opening ? opening.from : index, to: end, line };
+          else {
+            words.push([opening ? opening.from : index, end]);
+            opening = null;
+          }
+        }
+        if (opening) words.push([opening.from, opening.to]);
+        const byLetter = ([from, to]) => {
+          if (JOINED_LETTER.test(text.slice(from, to))) return [[from, to]];
+          const out = [];
+          let at = from;
+          lettersOf(text.slice(from, to)).forEach((letter) => {
+            if (out.length && together(at)) out[out.length - 1][1] = at + letter.length;
+            else if (/\S/.test(letter)) out.push([at, at + letter.length]);
+            at += letter.length;
+          });
+          return out;
+        };
+        const parts = words.length === 1 ? byLetter(words[0]) : words;
+        if (parts.length < 2) {
+          refused = refused || "alone";
+          return;
+        }
+        try {
+          const pieces = parts.flatMap((part) => {
+            try {
+              return place(partOf(...part), true);
+            } catch (error) {
+              // A word whose letters are spread as it wouldn't be alone: letter by letter
+              if (error !== MOVES) throw error;
+              return byLetter(part).flatMap((letter) => place(partOf(...letter), true));
+            }
+          });
+          layers = ops.layersWithParts(layers, layer, pieces);
+          made.push(...pieces.map((piece) => piece.id));
+        } catch (error) {
+          if (error !== MOVES) throw error;
+          refused = refused || "moves";
+        }
+      });
+      if (!made.length) return refused || "alone";
+      commitState(doc, "Split Text", { layers, activeIds: made });
+      firePanelEvent(EVENT_SELECT);
+      return made;
     },
     // Font, size, leading, colour, alignment: on all the selected text layers, or on the
     // letters of `range` when text is selected in the editor. A patch can be a function of
@@ -19020,6 +19197,7 @@
         emit("psd-opened", { doc, missing: read.missingFonts, notes: read.notes });
         return doc;
       }
+      if (isTiff(file, name)) return ops.addDoc({ ...await tiffPage(file), name, path: key, handle, stamp });
       const resolution = await imageResolution(file);
       const url = URL.createObjectURL(file);
       try {
@@ -19073,6 +19251,7 @@
     },
     // A file read for Batch Save: a document that no tab shows, let go with dropDetached()
     async readDetached(file, name) {
+      if (isTiff(file, name)) return createDoc({ ...await tiffPage(file), name, path: "batch://" + newId() });
       if (/\.ps[db]$/i.test(name)) {
         const head = new DataView(await file.slice(0, 26).arrayBuffer());
         if (head.byteLength >= 26 && head.getUint32(0) === 0x38425053) refuseIfTooLarge(head.getUint32(18), head.getUint32(14));
@@ -20534,6 +20713,7 @@
   };
 
   window.TypeRPhotoshop = {
+    alphaBounds,
     app,
     ops,
     FX_ORDER,
@@ -20558,6 +20738,7 @@
     drawReduced,
     toned,
     smaller,
+    drawSmall,
     canvasFits,
     visualOf,
     boxOf,
@@ -20598,7 +20779,10 @@
     isDirty,
     newRaster,
     newId,
+    nextPaint,
     newCanvas,
+    isTiff,
+    decodeTiff,
     clipOf,
     tracePaths,
     asCanvas,

@@ -2244,7 +2244,162 @@
     return out;
   };
 
-  root.TypeRInpaint = { inpaint, screentone };
+  // Library > Copy Screentone. Use the same autocorrelation as Content-Aware
+  // Fill, then lock the two fundamental waves to the entire selected patch.
+  // Keep the reciprocal lattice in page coordinates: no integer tile or seam.
+  const copyTone = ({ data, width: w, height: h, left, top }) => {
+    const gray = new Float32Array(w * h);
+    const use = new Float32Array(w * h);
+    const list = [];
+    for (let i = 0; i < gray.length; i++) {
+      if (data[i * 4 + 3] < 128) continue;
+      gray[i] = 255 - (data[i * 4] * 0.299 + data[i * 4 + 1] * 0.587 + data[i * 4 + 2] * 0.114);
+      use[i] = 1;
+      list.push(i);
+    }
+    if (list.length < 400) return null;
+    // A regular stride over a rectangular selection may always hit the
+    // same columns of a horizontal screen. Sample all phases instead.
+    const samples = list.slice();
+    let seed = 41;
+    for (let i = samples.length - 1; i > 0; i--) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const j = seed % (i + 1);
+      [samples[i], samples[j]] = [samples[j], samples[i]];
+    }
+    const grid = gridOf(gray, use, w, h, samples, 3) || gridOf(gray, use, w, h, samples, 6);
+    if (!grid) return null;
+    const { a, b } = grid;
+    const cross = a[0] * b[1] - a[1] * b[0];
+    const pitch = Math.sqrt(Math.abs(cross));
+    if (pitch < 2.5 || list.length < 14 * pitch * pitch ||
+        Math.abs(a[0] * b[0] + a[1] * b[1]) > 0.16 * pitch * pitch ||
+        Math.max(Math.hypot(...a), Math.hypot(...b)) > pitch * 1.1) return null;
+    const local = new Float32Array(w * h);
+    meanAround(gray, use, w, h, Math.max(1, Math.round(pitch / 2)), 0.001, local, null);
+    const high = new Float32Array(w * h);
+    let power = 0;
+    // Taper the edges to suppress leakage from nearby harmonics.
+    const taper = (x) => 1 - Math.cos(2 * Math.PI * x);
+    for (const i of list) {
+      const d = gray[i] - local[i];
+      high[i] = d * taper((i % w) / w) * taper(Math.floor(i / w) / h);
+      power += d ** 2;
+    }
+    // A separable Fourier sum. Searching a fraction of a cycle across the
+    // sample avoids accumulating a small per-dot phase error over a long fill.
+    const tau = 2 * Math.PI;
+    const wave = (fx, fy) => {
+      const re = new Float64Array(w);
+      const im = new Float64Array(w);
+      for (let x = 0; x < w; x++) {
+        re[x] = Math.cos(tau * x * fx);
+        im[x] = Math.sin(tau * x * fx);
+      }
+      let r = 0, s = 0;
+      for (let y = 0; y < h; y++) {
+        let c = 0, d = 0;
+        for (let x = 0; x < w; x++) {
+          const value = high[y * w + x];
+          c += value * re[x];
+          d += value * im[x];
+        }
+        const u = Math.cos(tau * y * fy), v = Math.sin(tau * y * fy);
+        r += c * u - d * v;
+        s += d * u + c * v;
+      }
+      return { fx, fy, strength: (r * r + s * s) / (power * list.length), phase: Math.atan2(s, r) / tau };
+    };
+    const lock = (x, y) => {
+      let best = wave(x, y);
+      for (let step = 0.5; step > 0.0001; step /= 2) {
+        const { fx, fy } = best;
+        for (const sign of [-1, 1]) {
+          const next = wave(fx + sign * step / w, fy);
+          if (next.strength > best.strength) best = next;
+        }
+        for (const sign of [-1, 1]) {
+          const next = wave(best.fx, fy + sign * step / h);
+          if (next.strength > best.strength) best = next;
+        }
+      }
+      if (best.strength < 0.033) return null;
+      const { fx, fy, phase } = best;
+      return [fx, fy, -phase - fx * left - fy * top];
+    };
+    const u = lock(b[1] / cross, -b[0] / cross);
+    const v = lock(-a[1] / cross, a[0] / cross);
+    if (!u || !v) return null;
+    // Learn the radial ink profile from medians so that stray lines, paper
+    // grain and JPEG noise don't repeat. Distances are in fractions of a cell.
+    const bins = Array.from({ length: 72 }, () => []);
+    const distance = (axis, x, y) => {
+      const t = axis[0] * x + axis[1] * y + axis[2];
+      return t - Math.round(t);
+    };
+    const radii = new Float32Array(w * h);
+    for (const i of list) {
+      const x = left + i % w, y = top + Math.floor(i / w);
+      const r = Math.hypot(distance(u, x, y), distance(v, x, y));
+      radii[i] = r;
+      bins[Math.round(r * 100)].push(gray[i]);
+    }
+    const profile = [];
+    let last = -1;
+    bins.forEach((bin, k) => {
+      if (!bin.length) return;
+      bin.sort((x, y) => x - y);
+      const value = bin[bin.length >> 1] / 255;
+      const start = last < 0 ? value : profile[last];
+      for (let j = last + 1; j <= k; j++) profile[j] = start + (value - start) * (j - last) / (k - last);
+      last = k;
+    });
+    while (profile.length < bins.length) profile.push(profile[last]);
+    if (profile[0] - profile[71] < 0.15) return null;
+    // A crosshatch has the two waves too, but its arms rise again
+    // outside the dot. Reject a pronounced second peak.
+    let low = profile[0];
+    for (const value of profile) {
+      if (value > low + 0.32) return null;
+      low = Math.min(low, value);
+    }
+    let error = 0;
+    for (const i of list) error += Math.min(100, Math.abs(gray[i] - 255 * profile[Math.round(radii[i] * 100)])) ** 2;
+    if (error > power * 0.55) return null;
+    return { u, v, profile, pitch: 1 / Math.sqrt(Math.abs(u[0] * v[1] - u[1] * v[0])) };
+  };
+
+  // Same pixel centres for the Brush, Fill and Gradient. For a gradient the
+  // circle grows to the corners. Its edge is read at nine points of the pixel: a dot smaller
+  // than a pixel leaves as much ink wherever it falls, where a single point would miss one dot
+  // and keep the next, in patches.
+  const toneAt = ({ u, v, profile, pitch }, x, y, density) => {
+    const a = u[0] * x + u[1] * y + u[2];
+    const b = v[0] * x + v[1] * y + v[2];
+    const r = Math.sqrt((a - Math.round(a)) ** 2 + (b - Math.round(b)) ** 2);
+    if (density !== undefined) {
+      if (density <= 0) return 0;
+      if (density >= 1) return 1;
+      const soft = 1 / (3 * pitch);
+      const radius = density * (Math.SQRT1_2 + soft) - soft / 2;
+      if (r > radius + 0.9 / pitch) return 0;
+      if (r < radius - 0.9 / pitch) return 1;
+      let ink = 0;
+      for (let j = -1; j <= 1; j++) {
+        for (let i = -1; i <= 1; i++) {
+          const c = a + (u[0] * i + u[1] * j) / 3;
+          const d = b + (v[0] * i + v[1] * j) / 3;
+          const far = Math.sqrt((c - Math.round(c)) ** 2 + (d - Math.round(d)) ** 2);
+          ink += Math.max(0, Math.min(1, 0.5 + (radius - far) / soft));
+        }
+      }
+      return ink / 9;
+    }
+    const t = r * 100, i = Math.floor(t);
+    return profile[i] + (profile[i + 1] - profile[i]) * (t - i);
+  };
+
+  root.TypeRInpaint = { inpaint, screentone, copyTone, toneAt };
 
   // As a worker: one job at a time, with its progress
   if (typeof WorkerGlobalScope !== "undefined" && root instanceof WorkerGlobalScope) {
@@ -2252,6 +2407,10 @@
       const { id, payload, options } = data;
       let lastTold = 0;
       try {
+        if (data.op === "copyTone") {
+          root.postMessage({ id, result: copyTone(payload) });
+          return;
+        }
         const result = inpaint(payload, options, (fraction) => {
           const now = Date.now();
           if (now - lastTold < 80) return;

@@ -194,7 +194,7 @@
         request.onerror = () => fail(request.error);
       });
       if (!row) throw new Error("This font's file is gone");
-      await addBuffer(row.buffer.slice(0), row.name);
+      await addBuffer(row.buffer.slice(0), row.name, row.fixed, row.protectedFace);
       return true;
     })().catch((error) => {
       console.warn("TypeR web: could not load a kept font", ps, error);
@@ -971,7 +971,7 @@
     return out;
   };
 
-  const addBuffer = async (buffer, fallbackName) => {
+  const addBuffer = async (buffer, fallbackName, fixed = false, protectedFace = false) => {
     let names = {};
     try {
       names = readNames(buffer);
@@ -980,7 +980,8 @@
     }
     const base = String(fallbackName || "Font").replace(/\.[^.]+$/, "");
     const ps = names.ps || base.replace(/\s+/g, "");
-    const css = cssNameOf(ps);
+    // A replacement needs fresh CSS names for the face and its OpenType variants.
+    const css = cssNameOf(ps) + (fixed ? "-fix-" + version : "");
     const face = new FontFace(css, buffer);
     await face.load();
     document.fonts.add(face);
@@ -990,11 +991,34 @@
       measures.set(ps, null);
     }
     const font = { name: names.full || base, postScriptName: ps, family: names.family || base, style: names.style || "Regular", source: "file", css, weight: 400, italic: false, ready: true, size: buffer.byteLength, url: URL.createObjectURL(new Blob([buffer])) };
+    if (fixed) {
+      const previous = fonts.get(ps);
+      if (previous?.fixedFace) document.fonts.delete(previous.fixedFace);
+      if (previous?.url) URL.revokeObjectURL(previous.url);
+      alternates.delete(ps);
+      Object.assign(font, { fixedFace: face, protectedFace });
+    }
     put(ps, font);
     fileNamed(ps, names);
     missing.delete(ps);
     localFailures.delete(ps);
     return font;
+  };
+
+  // Persist by the internal PostScript name, even for an override of a
+  // bundled face. Report a failed transaction instead of claiming a session-only save.
+  const saveEdited = async (buffer, name, ps, protectedFace) => {
+    if (readNames(buffer).ps !== ps) throw Error("Font identity mismatch");
+    const db = await openStore();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, "readwrite");
+      tx.objectStore(STORE).put({ ps, name, buffer, fixed: true, protectedFace });
+      tx.oncomplete = resolve;
+      tx.onerror = tx.onabort = () => reject(tx.error);
+    });
+    const font = await addBuffer(buffer, name, true, protectedFace);
+    await keepInfo(infoOf(font, name));
+    changed();
   };
 
   // Files or { name, buffer }. A font that can't be read doesn't stop the others.
@@ -1041,7 +1065,10 @@
   const removeFile = async (ps) => {
     const font = fonts.get(ps);
     if (font && font.url) URL.revokeObjectURL(font.url);
-    drop(ps);
+    if (font?.fixedFace) document.fonts.delete(font.fixedFace);
+    const builtin = BUILTIN.find(item => item.postScriptName === ps);
+    if (builtin) put(ps, { ...builtin, source: "builtin", css: builtin.family, ready: true });
+    else drop(ps);
     const db = await openStore().catch(() => null);
     if (db) await new Promise((done) => {
       const tx = db.transaction(STORE, "readwrite");
@@ -1113,7 +1140,10 @@
           info = { ps: key, file: row.name, name: names.full || base, family: names.family || base, style: names.style || "Regular", size: row.buffer.byteLength };
           keepInfo(info);
         }
-        listStored(info);
+        if (fonts.get(key)?.source === "builtin") {
+          const row = await inFiles(store => store.get(key)).catch(() => null);
+          if (row?.fixed) await addBuffer(row.buffer, row.name, true, row.protectedFace).catch(() => null);
+        } else listStored(info);
       }
     }
     if (canListInstalled() && navigator.permissions) {
@@ -1143,11 +1173,32 @@
     psdNamesReady,
     psdNamed,
     builtinsLoaded,
+    editingFaces(buffer, filename) {
+      return splitCollection(buffer).map(piece => {
+        let name = filename;
+        try { name = readNames(piece).full || filename; } catch { /* Compressed web font */ }
+        return { name, buffer: piece };
+      });
+    },
+    async editingBuffer(ps) {
+      let font = fonts.get(ps);
+      if (font.source === "file" && !font.url) {
+        await loadStored(ps);
+        font = fonts.get(ps);
+      }
+      if (font.source === "builtin" || font.url) {
+        const response = await fetch(font.url || `../assets/fonts/${font.file}.woff2`);
+        if (!response.ok) throw Error(ps);
+        return response.arrayBuffer();
+      }
+      return bytesOf(font);
+    },
     canListInstalled,
     useInstalled,
     installedListed: () => installedListed,
     refreshInstalled,
     addFiles,
+    saveEdited,
     removeFile,
     loadedFiles: () => Array.from(fonts.values()).filter((font) => font.source === "file").sort((a, b) => a.name.localeCompare(b.name)),
     restore,

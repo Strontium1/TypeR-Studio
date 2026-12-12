@@ -151,6 +151,16 @@ html.touch .obar { flex: 1; min-width: 0; height: auto; background: none; border
 html.touch .obar__tool, html.touch .obar__end { display: none; }
 html.touch .obar .icon-btn { width: 42px; height: 40px; }
 html.touch .obar input[type="number"] { width: 64px; }
+/* Keep the angle field above the keyboard and give the slider the whole row on a short phone. */
+html.touch.kb-open .tbottom:has(.ttransform) { display: flex !important; height: 50px; }
+html.touch.kb-open .tbottom:has(.ttransform) .tctx { flex: 1; }
+html.touch.kb-open .tbottom:has(.ttransform) .tcard { display: none; }
+@media (max-width: 660px) {
+  html[data-sheet="right"] .tbottom:has(.ttransform) .tcard { display: none; }
+}
+html.touch .obar:has(.ttransform) { gap: 6px; }
+html.touch .obar:has(.ttransform) input[type="range"] { flex: 1; min-width: 0; height: 40px; }
+html.touch .obar .ttransform { flex: none; width: 44px; height: 40px; font-size: 22px; }
 html.touch .obar select { max-width: 130px; }
 html.touch .font-field { height: 40px; padding: 0 10px; font-size: 15px; }
 

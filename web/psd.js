@@ -139,12 +139,9 @@
       }
     }
     const lib = await library();
-    await nextFrame();
+    await PS().nextPaint();
     return lib.readPsd(new Uint8Array(buffer), { skipCompositeImageData: true, skipThumbnail: true, logMissingFeatures: false });
   };
-
-  // Lets the "working" notice appear before a long, blocking read or write
-  const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
 
   /* --------------------------- text, PSD to TypeR --------------------------- */
 
@@ -2343,13 +2340,13 @@
       }
     }
     const lib = await library();
-    await nextFrame();
+    await PS().nextPaint();
     return lib.writePsdUint8Array(root, Object.assign({ generateThumbnail: Boolean(composite) }, options));
   };
 
   // A PSB when the file's name says so, or when the page is too large for a PSD
   const write = async (doc, target = doc.name) => {
-    await nextFrame();
+    await PS().nextPaint();
     // Each font goes into the file under the name Photoshop knows it by, which its file says
     await Fonts.psdNamesReady(doc.state.layers.flatMap((layer) => (layer.kind === "text" && layer.params && layer.params.layerText ? (layer.params.layerText.textStyleRange || []).map((range) => range.textStyle.fontPostScriptName) : [])));
     const engine = PS();

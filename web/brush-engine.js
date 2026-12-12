@@ -930,6 +930,7 @@
                   out[o + 1] = color[1];
                   out[o + 2] = color[2];
                 }
+                if (brush.paperAt) a *= brush.paperAt(px, py);
                 if (texture) a = papered(texture, a, px + 0.5, py + 0.5, texture.density);
                 if (hard) a = a >= 0.5 ? 1 : 0;
                 if (edge) {
