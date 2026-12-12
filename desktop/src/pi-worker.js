@@ -45,6 +45,15 @@ async function readAllowed(item) {
 async function run(request, controller) {
   const { install } = request;
   const sdk = await import(pathToFileURL(install.sdk));
+  // Check the review API while loading the model picker, before any provider turn.
+  const required = [sdk.SessionManager?.open];
+  if (request.action !== "record") {
+    required.push(sdk.ModelRuntime?.create, sdk.SessionManager?.create, sdk.SettingsManager?.inMemory,
+      sdk.createExtensionRuntime, sdk.createAgentSession);
+  }
+  if (required.some(fn => typeof fn !== "function")) {
+    throw new Error(`Pi ${install.version} is missing SDK features Refine needs. Check for Pi and TypeR updates.`);
+  }
   if (request.action === "record") {
     const history = sdk.SessionManager.open(request.sessionFile, request.sessionDir, request.directory);
     if (!history.getEntries().some(entry => entry.type === "custom" && entry.customType === "typer-accepted" && entry.data?.id === request.record.id)) {

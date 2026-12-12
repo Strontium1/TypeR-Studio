@@ -1,4 +1,4 @@
-// Exercise Pi Refine in a disposable TypeR profile. Live providers are opt-in.
+// Pass --pi-local to exercise the installed Pi SDK with a loopback provider. Live providers are opt-in.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -8,7 +8,11 @@ const { normalizeReviewFocus } = require("../src/pi-review");
 const desktop = path.resolve(__dirname, "..");
 const chatgptPi = process.argv.includes("--pi-chatgpt");
 const livePi = chatgptPi || process.argv.includes("--pi-live");
-const simulatedPi = !livePi;
+const localPi = process.argv.includes("--pi-local");
+assert(!(localPi && livePi), "Choose either local or live Pi");
+const simulatedPi = !livePi && !localPi;
+const route = localPi ? { provider: "typer-local", model: "studio-fixture", effort: "low" }
+  : { provider: chatgptPi ? "openai" : "opencode-go", model: "gpt-6-luna", effort: "low" };
 const executable = process.argv.slice(2).find(arg => !arg.startsWith("--"));
 const work = fs.mkdtempSync(path.join(desktop, "dist", "refine-check-"));
 const evidenceDir = fs.mkdtempSync(path.join(desktop, "dist", "refine-evidence-"));
@@ -36,7 +40,7 @@ fs.writeFileSync(chapterRule, "Use CHAPTER-LAMP in every reason instead of the s
 const env = { ...process.env, TYPER_TEST: "1", TYPER_TEST_API: "1", TYPER_NO_UPDATE: "1", TYPER_USER_DATA: path.join(work, "profile") };
 delete env.ELECTRON_RUN_AS_NODE;
 if (chatgptPi) delete env.OPENAI_API_KEY;
-let app, page, panel;
+let app, page, panel, localServer;
 const card = () => page.getByRole("region", { name: "Refine translation", includeHidden: true });
 async function launch() {
   app = await _electron.launch({ executablePath: executable || require("electron"), args: executable ? [] : [desktop], env });
@@ -54,7 +58,7 @@ async function launch() {
         return connect(store);
       };
     } });
-  }, { provider: chatgptPi ? "openai" : "opencode-go", model: "gpt-6-luna", effort: "low" });
+  }, route);
   page = await app.firstWindow();
   page.setDefaultTimeout(25000);
   await page.waitForFunction(() => document.querySelector("dialog.onboard[open]") || window.TypeRApp?.booted, null, { timeout: 60000 });
@@ -76,7 +80,7 @@ async function launch() {
       const load = process.getBuiltinModule("module").createRequire(appPath + "/package.json");
       const { createChapterChats } = load("./src/chapter-chats");
       const { createPiRefine } = load("./src/pi-refine");
-      const { discoverPi } = load("./src/pi-client");
+      const { discoverPi, runPi } = load("./src/pi-client");
       const fs = process.getBuiltinModule("fs/promises"), path = process.getBuiltinModule("path");
       const link = createChapterChats(app.getPath("userData"), () => { throw Error("Unexpected picker"); });
       let piCounter = 0;
@@ -87,10 +91,10 @@ async function launch() {
           state.catalogs++;
           if (state.mode === "missing") return discoverPi(path.join(app.getPath("userData"), "missing-pi"));
           if (state.mode === "incompatible") {
-            const home = path.join(app.getPath("userData"), "incompatible-pi");
-            await fs.mkdir(path.join(home, "install"), { recursive: true });
-            await fs.writeFile(path.join(home, "install", "current-version"), "0.9.0");
-            return discoverPi(home);
+            const config = app.getPath("userData");
+            const sdk = path.join(config, "incompatible-pi.mjs");
+            await fs.writeFile(sdk, "export {};");
+            return runPi(request, { installation: { version: "0.9.0", sdk, config } });
           }
           return { version: "fixture", models: [["opencode-go", "gpt-6-luna"], ["openrouter", "openai/gpt-5.4-mini"], ["openai", "gpt-6.2-sol"]]
             .map(([provider, id]) => ({ provider, id, name: provider, efforts: ["off", "low"], image: true, supportsFastMode: provider === "openai" })) };
@@ -281,7 +285,7 @@ async function choose({ key, ...options } = {}) {
   const refine = await selectText(options);
   try {
     if (key) {
-      await tabTo(refine, 4);
+      await tabTo(refine, await panel.locator(".text-format-toolbar:visible").getByRole("button").count());
       await page.keyboard.press(key);
     }
     else await refine.click({ timeout: 8000 });
@@ -436,7 +440,6 @@ async function piRegression() {
     await option.check();
     return option.evaluate(input => input.closest("label").querySelector(".pi-refine__text").textContent);
   }
-  const route = { provider: chatgptPi ? "openai" : "opencode-go", model: "gpt-6-luna", effort: "low" };
   const routeSelect = async (provider = route.provider, model = route.model) => {
     await host.getByLabel("Provider", { exact: true }).selectOption(provider);
     await host.getByLabel("Pi model", { exact: true }).selectOption(model);
@@ -529,7 +532,7 @@ async function piRegression() {
     assert(!Object.values(after).some(text => Object.values(before).some(old => old.trim() === text.trim())));
   };
   const layout = async (locator, name, children) => {
-    const mode = livePi ? (chatgptPi ? "luna-chatgpt" : "luna-opencode") : "controlled";
+    const mode = localPi ? "local-sdk" : livePi ? (chatgptPi ? "luna-chatgpt" : "luna-opencode") : "controlled";
     const scrollTo = name.endsWith("-wording") ? ".pi-refine__line-head" : null;
     await checkLayout(locator, mode + "-" + name + "-standard", children, null, scrollTo);
     if (locator === host) await checkLayout(locator, mode + "-" + name + "-310px", children, 310, scrollTo);
@@ -798,7 +801,7 @@ async function piRegression() {
     await waitText(original); await waitDisk(original);
   }
 
-  if (livePi) {
+  if (!simulatedPi) {
     const { turns, entries } = turnList(activePiState().file);
     const submitted = entries.filter(entry => entry.type === "message" && entry.message.role === "user").map(entry => {
       const content = entry.message.content;
@@ -818,13 +821,15 @@ async function piRegression() {
     assert(turns.every(turn => turn.calls.length && turn.calls.every(call => call.provider === route.provider && call.model === route.model)));
     const recordings = entries.filter(entry => entry.type === "custom" && entry.customType === "typer-accepted");
     assert.deepEqual(recordings.map(entry => entry.data.changes.length), [1, staged.filter((row, index) => row !== [formatSelection, standaloneSelection][index]).length]);
-    fs.writeFileSync(path.join(evidenceDir, "luna.json"), JSON.stringify({
+    if (localPi) assert.deepEqual(turns.flatMap(turn => turn.tools.map(tool => tool.name)), ["read_chapter_source"]);
+    fs.writeFileSync(path.join(evidenceDir, localPi ? "local-sdk.json" : "luna.json"), JSON.stringify({
       executable, route, timing, sessionId: first.id, submitted, turns,
       choices: { ordinary: firstSet, fresh: freshSet, pageEntry: entrySet, formatEntry: formatSet },
       repeatedWordings: [], generations: firstAttempts.length, providerTurns: submitted.length,
       modelCalls: turns.reduce((count, turn) => count + turn.calls.length, 0), undoRestoredFile: true,
     }, null, 2) + "\n");
-    console.log("PASS live GPT-6 Luna, four choices and a distinct refresh, format entry, chapter history and exact TXT Undo");
+    console.log("PASS", localPi ? "managed Pi with loopback replies" : "live GPT-6 Luna",
+      "with four choices, a distinct refresh, format entry, chapter history and exact TXT Undo");
     return;
   }
   await dismiss();
@@ -957,11 +962,14 @@ async function piRegression() {
   console.log("The 64 Review focus combinations passed.");
 
   // Discovery failures do not spend a generation and can recover on a fresh setup.
-  for (const [mode, text] of [["missing", pageSelection], ["incompatible", formatSelection]]) {
+  for (const [mode, text, message] of [
+    ["missing", pageSelection, /valid managed Pi installation/],
+    ["incompatible", formatSelection, /Pi 0\.9\.0 .*SDK.*Refine/],
+  ]) {
     const before = (await fixture()).requests.length;
     await setMode(mode);
     await choose({ text });
-    await waitReady(status().filter({ hasText: /Pi 1\.6\.x, 1\.7\.x or 1\.9\.x/ }));
+    await waitReady(status().filter({ hasText: message }));
     assert(await button("Run review").isDisabled());
     assert.equal((await fixture()).requests.length, before);
     await dismiss();
@@ -1204,6 +1212,10 @@ async function verifyChatGPTLogin() {
 }
 
 (async () => {
+  if (localPi) {
+    env.PI_CODING_AGENT_DIR = path.join(work, "pi");
+    localServer = await require("./refine-local-provider")(env.PI_CODING_AGENT_DIR, route);
+  }
   if (chatgptPi) await verifyChatGPTLogin();
   await launch(); await prepare();
   await piRegression();
@@ -1211,6 +1223,7 @@ async function verifyChatGPTLogin() {
   console.error(error, panel ? await card().textContent({ timeout: 1000 }).catch(() => "") : "");
   process.exitCode = 1;
 }).finally(async () => {
+  localServer?.close();
   console.log("Refine evidence:", evidenceDir);
   await quit();
   assert.equal(path.dirname(fs.realpathSync(work)).toLowerCase(), fs.realpathSync(path.join(desktop, "dist")).toLowerCase());

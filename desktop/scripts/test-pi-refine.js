@@ -5,7 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const { createPiRefine } = require("../src/pi-refine");
-const { discoverPi } = require("../src/pi-client");
+const { discoverPi, runPi } = require("../src/pi-client");
 const { mapPassage } = require("../src/refine-passage");
 const { display, lineReply, makeReplacement, pageReply, reviewEntries } = require("../src/pi-review");
 
@@ -523,14 +523,39 @@ test("page and line calls resume one session, apply exact scoped proposals, and 
   assert.equal((await service.run("pi-status", single)).id, null);
 });
 
-test("a missing or incompatible managed Pi install is reported before launch", async t => {
+test("Refine rejects missing, misdirected or incomplete managed Pi installs before launch", async t => {
   const { temp } = await fixture(t);
   const home = path.join(temp, "agent");
-  await assert.rejects(discoverPi(home), /Pi 1\.6\.x, 1\.7\.x or 1\.9\.x/);
-  await fs.mkdir(path.join(home, "install"), { recursive: true });
-  await fs.writeFile(path.join(home, "install", "current-version"), "0.9.0\n");
-  await assert.rejects(discoverPi(home), /Pi 1\.6\.x, 1\.7\.x or 1\.9\.x/);
-  for (const version of ["1.6.1", "1.7.0", "1.9.0"]) {
+  const current = path.join(home, "install", "current-version");
+  const invalid = () => assert.rejects(discoverPi(home), /valid managed Pi installation/);
+  await invalid();
+  const pkg = path.join(home, "install", "releases", "1.10.0", "node_modules", "@earendil-works", "pi-coding-agent");
+  const manifest = (version, name = "@earendil-works/pi-coding-agent") =>
+    fs.writeFile(path.join(pkg, "package.json"), JSON.stringify({ name, version }));
+  await fs.mkdir(path.join(pkg, "dist"), { recursive: true });
+  await fs.writeFile(current, "1.10.0\n");
+  await manifest("1.10.0");
+  await invalid(); // Missing SDK entry point.
+  const sdk = path.join(pkg, "dist", "index.js");
+  await fs.mkdir(sdk);
+  await invalid();
+  await fs.rmdir(sdk);
+  await fs.writeFile(sdk, "");
+  await manifest("1.9.0");
+  await invalid();
+  await manifest("1.10.0", "another-package");
+  await invalid();
+  for (const version of ["../releases/1.10.0", "..\\releases\\1.10.0"]) {
+    await fs.writeFile(current, version);
+    await manifest(version);
+    await invalid();
+  }
+});
+
+test("Refine discovers managed Pi releases without a version allowlist", async t => {
+  const { temp } = await fixture(t);
+  const home = path.join(temp, "agent");
+  for (const version of ["1.6.1", "1.7.0", "1.8.0", "1.9.0", "1.10.0", "1.11.2", "2.0.0-rc.1+build.3"]) {
     const pkg = path.join(home, "install", "releases", version, "node_modules", "@earendil-works", "pi-coding-agent");
     await fs.mkdir(path.join(pkg, "dist"), { recursive: true });
     await fs.writeFile(path.join(pkg, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version }));
@@ -538,6 +563,14 @@ test("a missing or incompatible managed Pi install is reported before launch", a
     await fs.writeFile(path.join(home, "install", "current-version"), version + "\n");
     assert.equal((await discoverPi(home)).version, version);
   }
+});
+
+test("Refine reports an incompatible SDK when loading models, before a review", async t => {
+  const { temp } = await fixture(t);
+  const sdk = path.join(temp, "index.mjs");
+  await fs.writeFile(sdk, "export const ModelRuntime = {};");
+  const installation = { version: "2.0.0", sdk, config: temp };
+  await assert.rejects(runPi({ action: "catalog" }, { installation }), /Pi 2\.0\.0 .*SDK.*Refine/);
 });
 
 test("Fix format preserves structural choices initially and compares printable wording on refresh", async t => {
