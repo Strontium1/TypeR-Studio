@@ -115,3 +115,51 @@ node scripts/test-local-live.js $source $exe
 ```
 
 The last check includes a measured 310-second pause for each model. `--quick` skips those pauses. Each measurement reports the worker count or native PID, elapsed time, available progress markers, app and engine working sets and system-wide GPU memory. Other applications can affect the GPU total and the time spent on a fill.
+
+## Windows verification on December 13, 2026
+
+Both x64 packages use TypeR Studio 0.1.11. The feature build uses `44c7d45` (content `deb822bb26007ae8`). A separate checkout combined the feature with `local/regular-install` at `58dca5e` for verification, producing `9b69d2f` (content `be77d80ddf61baa2`). The combined package retains the other local features. The regular branch and installed program were left in place.
+
+### Real models
+
+The feature package used copies of the downloaded files in a fresh profile, with network access blocked. Each fill used the same 512 × 512 synthetic page, mask and prompt. LaMa used WebGPU. Both FLUX models used Vulkan on the NVIDIA GeForce RTX 4070 Laptop GPU. These are single-run elapsed times in seconds unless marked otherwise.
+
+| Model | Cold Generate | Load Model | First fill after Load | Immediate repeat | After 310 s | Generate after Unload |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| LaMa Manga | 15.266 | 11.652 | 0.350 | 0.344 | 0.665 | 8.087 |
+| FLUX.2 Klein 4B | 11.521 | 6.565 | 10.895 | 10.367 | 47.603 | 16.057 |
+| FLUX 3 Klein | 22.316 | 9.173 | 13.955 | 19.572 | 14.338 | 21.396 |
+
+| Model | Cold → retained → restarted | Cold to engine marker | Marker to result | Unload | App MiB | Engine MiB | GPU MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| LaMa Manga | W1 → W2 → W3 | 13.501 | 1.765 | 34 ms | 1398 → 641 | in app | 2750 → 1918 |
+| FLUX.2 Klein 4B | 38620 → 37228 → 41648 | 1.788 | 9.733 | 332 ms | 541 → 540 | 2251 → 0 | 5956 → 2350 |
+| FLUX 3 Klein | 23788 → 3948 → 18024 | 1.824 | 20.492 | 367 ms | 537 → 532 | 2579 → 0 | 6151 → 2123 |
+
+- The cold fill loaded the model automatically. We unloaded it before timing the manual load. The first fill, immediate repeat and post-break fill all used the same manually loaded instance. The last fill started a new one. W1–W3 identify LaMa workers in order of creation. The FLUX numbers are server process IDs.
+- The cold timing splits at ONNX session creation for LaMa and the server capability check for FLUX. The remaining time includes first-use work, inference and returning the image. FLUX can still do substantial work after its capability check.
+- Memory columns show the working sets of TypeR and the native engine, plus system-wide GPU memory, after the post-break fill and about 1.2 seconds after unloading. Other applications affect the GPU total.
+
+### Generate without a manual load
+
+Two follow-up runs used the combined package. Neither run pressed **Load Model**. Both runs ended with **Unload Model** and the downloaded files were still present.
+
+- **LaMa Manga** used the actual editor button on four identical synthetic pages. From button click to new layer, it took 15.055 s cold, 2.743 s immediately, 2.732 s after 30 s and 2.732 s after 310 s. The same WebGPU worker handled all four pages. This measurement includes the editor and automated UI waits in a hidden test window.
+- **FLUX.2** repeated the 512 × 512 generation test on server PID 45204. It took 12.734 s cold, 10.687 s immediately, 9.728 s after 30 s, 9.264 s after 310 s and 9.176 s on a final immediate repeat. On all four warm calls the renderer recorded both engine-start and engine-ready in the same millisecond.
+- In the first package run, the 47.603 s FLUX.2 result used the same process as the preceding 10.367 s fill. The engine-ready event arrived 1.016 s into the slower request. Keeping the server alive removes TypeR's idle restart. The time spent generating an image can still vary.
+
+### Controls, jobs and cleanup
+
+- The combined package passed start-screen, toolbar, Settings and popover checks on the real models. Warm-up left documents, layers, history, the generation tray and usage totals unchanged. A repeated click shared the load. Model changes preserved the prompt, focus and text selection. Browsing the list left the active provider alone.
+- LaMa → FLUX.2 → LaMa executed in order with a release between models. A queued fill blocked a manual switch, unload and removal. Cancellation worked during startup and inference. **Unload Model** preserved offline use. **Remove** deleted only the selected model's private test files and retained the shared FLUX assets while needed.
+- On Windows, forced termination of a disposable app using CPU LaMa closed its renderer in 278 ms. The FLUX.2 process exited in 192 ms during loading, 495 ms while idle and 494 ms during generation. Relaunch cleared stale records. Reloading the renderer reconnected to the same server. A deliberate server crash produced a failure indicator and a successful retry. Cancelling the close prompt preserved the replacement process. Normal quit released it in 562 ms.
+- Separate process tests used disposable children to check executable and creation-time mismatches, reused PID information, a live owner, watchdog startup failure and recovery of a verified orphan.
+
+### Additional checks
+
+- All 73 focused tests passed on the feature branch. All 97 passed on the combined checkout, including the same 73 and 24 chapter and file tests. JavaScript syntax and all 17 translation catalogs passed. English and all 17 translations fit the 800-pixel window with simulated model state.
+- Both packages passed the empty-profile IPC and editor tests. Simulations covered download progress, failure, retry, delayed messages, lost devices, closing active and queued pages and retaining the model through two-page Remove Text detection and filling.
+- The combined package passed startup, chapter navigation, PSD saving and relinking, alignment and tone controls and the controlled Pi Refine workflow. The Refine screenshot check first timed out with a fully hidden window and passed with rendering enabled in an inactive transparent test window.
+- Local text detection passed on CPU and WebGPU. The WebGPU run covered cropping, batch review, masked PSD and PNG copies, a deliberately missing detector, fallback and recovery with no detector network requests.
+
+These tests used Windows, disposable profiles and synthetic pages. Provider replies and download failures were simulated. No paid provider calls, fresh multi-gigabyte downloads, forced physical out-of-memory conditions or macOS tests were performed.
