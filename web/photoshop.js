@@ -14409,6 +14409,81 @@
     }
   };
 
+  // Gemini sometimes removes a caption's paper along with the text. Restore solid
+  // backgrounds from the original page, after generation and only for Remove Text.
+  const restoreSolidBackgrounds = (picture, reference, mask, width, height) => {
+    const full = new Uint8Array(width * height);
+    for (let p = 0; p < full.length; p++) full[p] = mask[p * 4 + 3] ? 1 : 0;
+    for (const area of window.TypeRTextMask.areasOf(full, reference, width, height, 3)) {
+      if (!area.plain || area.pixels) continue;
+      const { r, g, b } = area.colour;
+      for (let y = 0; y < area.height; y++) {
+        const row = (area.top + y) * width + area.left;
+        for (let x = 0; x < area.width; x++) {
+          if (!area.data[y * area.width + x]) continue;
+          const at = (row + x) * 4;
+          picture[at] = r;
+          picture[at + 1] = g;
+          picture[at + 2] = b;
+        }
+      }
+    }
+  };
+
+  // Each panel can have its own dot pitch, contrast and colours. Sample the margin of
+  // each group of letters separately, keeping all the corrections on a single layer.
+  // Group occupied 8 px cells rather than allocating full-page component labels.
+  const finishGeneratedPage = (picture, page, selection, tones, detail, removeText) => {
+    const { width, height } = picture.canvas;
+    const cell = 8;
+    const cols = Math.ceil(width / cell), rows = Math.ceil(height / cell);
+    const occupied = new Uint8Array(cols * rows);
+    for (let y = 0; y < height; y++) {
+      const row = Math.floor(y / cell) * cols;
+      for (let x = 0; x < width; x++) {
+        if (selection[(y * width + x) * 4 + 3]) occupied[row + Math.floor(x / cell)] = 1;
+      }
+    }
+    const groups = window.TypeRTextMask.split(occupied, cols, rows, 1, 1);
+    const original = picture.getImageData(0, 0, width, height);
+    // Bound the tone-matching tables even for a lasso covering the entire page.
+    const tile = 1024, margin = 64;
+    for (const group of groups) {
+      const right = Math.min(width, (group.left + group.width) * cell);
+      const bottom = Math.min(height, (group.top + group.height) * cell);
+      for (let y = group.top * cell; y < bottom; y += tile) {
+        for (let x = group.left * cell; x < right; x += tile) {
+          const x0 = Math.max(0, x - margin), y0 = Math.max(0, y - margin);
+          const x1 = Math.min(right, x + tile), y1 = Math.min(bottom, y + tile);
+          const w = Math.min(width, x1 + margin) - x0, h = Math.min(height, y1 + margin) - y0;
+          const part = picture.createImageData(w, h);
+          const mask = new Uint8ClampedArray(w * h * 4);
+          for (let j = 0; j < h; j++) {
+            const start = ((y0 + j) * width + x0) * 4;
+            part.data.set(original.data.subarray(start, start + w * 4), j * w * 4);
+            mask.set(selection.subarray(start, start + w * 4), j * w * 4);
+          }
+          const reference = page.getImageData(x0, y0, w, h).data;
+          if (tones) matchTones(part.data, reference, mask, w, h);
+          keepGrayscale(part.data, reference, mask, w, h);
+          if (detail) restoreDetail(part.data, reference, mask, w, h);
+          if (removeText) restoreSolidBackgrounds(part.data, reference, mask, w, h);
+          // A neighbouring group can lie inside this one's bounding box. Write only
+          // the runs belonging to this group, never its padding or another group.
+          for (let j = y; j < y1; j += cell) {
+            const row = (j / cell - group.top) * group.width - group.left;
+            for (let i = x; i < x1;) {
+              if (!group.data[row + i / cell]) { i += cell; continue; }
+              const start = i;
+              do { i += cell; } while (i < x1 && group.data[row + i / cell]);
+              picture.putImageData(part, x0, y0, start - x0, j - y0, Math.min(i, x1) - start, Math.min(cell, y1 - j));
+            }
+          }
+        }
+      }
+    }
+  };
+
   /* -------------------------- Content-Aware Fill -------------------------- */
 
   // inpaint.js does the long work in a worker, so the page stays alive. A browser that
@@ -15172,10 +15247,10 @@
       return final;
     },
     // Selections from the menu never trigger a paste
-    quietSelection(selection, name) {
+    quietSelection(selection, name, coalesce) {
       const doc = app.doc;
       if (!doc) return null;
-      commitState(doc, name, { selection, lastSelection: selection || doc.state.lastSelection });
+      commitState(doc, name, { selection, lastSelection: selection || doc.state.lastSelection }, coalesce);
       emit("selection", selection);
       firePanelEvent(EVENT_HISTORY);
       return selection;
@@ -16804,12 +16879,13 @@
       if (!doc) return null;
       const shown = without ? Object.assign({}, doc, { state: Object.assign({}, doc.state, { layers: doc.state.layers.filter((layer) => layer.id !== without) }) }) : doc;
       const data = sampleData(shown, true);
+      const key = shown.sampleKey;
       // A page in the background keeps no copy of its pixels: a chapter's worth would fill the memory
       if (doc !== app.doc) {
         doc.sampleCache = null;
         doc.sampleKey = null;
       }
-      return { data, width: doc.width, height: doc.height };
+      return { data, key, width: doc.width, height: doc.height };
     },
     // The bubble layer under a point: the topmost one shown there that remembers its shape
     reshapedAt(x, y) {
@@ -16902,7 +16978,7 @@
     // Clean, in one step. `pieces`: [{ left, top, width, height, data, colour: { r, g, b },
     // pixels }], `data` one byte a pixel over the piece, 1 where it's painted, in `colour` or,
     // for a shaded background, in the colours of `pixels` (RGBA over the piece).
-    fillPlain(doc, pieces, name) {
+    fillPlain(doc, pieces, name, deselect = false) {
       if (!doc || !app.docs.includes(doc) || !pieces.length) return null;
       let layers = doc.state.layers;
       pieces.forEach((piece) => {
@@ -16921,7 +16997,10 @@
         ctx.putImageData(image, 0, 0);
         layers = paintOnCleanLayer(layers, (layer) => ({ t: "image", canvas, x: piece.left - (layer.dx || 0), y: piece.top - (layer.dy || 0) }));
       });
-      commitState(doc, name || "Remove Text", { layers });
+      // Consuming a selection belongs to the same undo step. An automatic
+      // batch uses its own mask and leaves any existing selection alone.
+      commitState(doc, name || "Remove Text", deselect ? { layers, selection: null } : { layers });
+      if (deselect && app.doc === doc) emit("selection", null);
       const clean = layers.find((layer) => layer.clean);
       return { hidden: !chainOf(clean, new Map(layers.map((layer) => [layer.id, layer]))).visible };
     },
@@ -17505,7 +17584,7 @@
     // `matchTones`: the inside then brought to the brightness of the page that borders it.
     // `align`: off skips both registration methods. With tones off too, keep the returned
     // colors and contrast while fitting the result to the crop and clipping it to the selection.
-    async generativeFill({ draw, ratios, name, settle, doc: wanted, selection: chosen, activeIds, hide, fixed, inPlace: drawnInPlace, longest, pixels: most, context, folder, align: shouldAlign = true, matchTones: tones }, progress = () => {}) {
+    async generativeFill({ draw, ratios, name, settle, doc: wanted, selection: chosen, wholePage, activeIds, hide, fixed, inPlace: drawnInPlace, longest, pixels: most, context, folder, align: shouldAlign = true, matchTones: tones }, progress = () => {}) {
       const doc = wanted || app.doc;
       if (!doc || !app.docs.includes(doc)) return { outcome: "gone" };
       const selection = chosen || doc.state.selection;
@@ -17521,10 +17600,10 @@
       const sizeAtStart = [doc.width, doc.height];
       // Enough around the selection for the model to see the art it continues
       const reach = Math.max(tuned && tuned.reach !== 40 ? 0 : 48, Math.round((Math.max(b.width, b.height) * (tuned && tuned.reach !== 40 ? tuned.reach : context || 40)) / 100));
-      let x0 = b.left - reach;
-      let y0 = b.top - reach;
-      let x1 = b.right + reach;
-      let y1 = b.bottom + reach;
+      let x0 = wholePage ? 0 : b.left - reach;
+      let y0 = wholePage ? 0 : b.top - reach;
+      let x1 = wholePage ? doc.width : b.right + reach;
+      let y1 = wholePage ? doc.height : b.bottom + reach;
       // Grown to the model's nearest shape (when it requires one), then slid inside the page
       const shape = ratios ? ratios.reduce((best, one) => (Math.abs(Math.log(one.value / ((x1 - x0) / (y1 - y0)))) < Math.abs(Math.log(best.value / ((x1 - x0) / (y1 - y0)))) ? one : best)) : null;
       if (!shape || (tuned && !tuned.snap)) {
@@ -17538,7 +17617,7 @@
         y0 -= grow / 2;
         y1 += grow / 2;
       }
-      const inside = (a, z, limit) => {
+      const fitAxis = (a, z, limit) => {
         const length = z - a;
         if (length >= limit) return [0, limit];
         if (a < 0) return [0, Math.round(length)];
@@ -17558,25 +17637,36 @@
         y0 = cy - fixed / 2;
         y1 = cy + fixed / 2;
       }
-      [x0, x1] = inside(x0, x1, doc.width);
-      [y0, y1] = inside(y0, y1, doc.height);
-      const width = x1 - x0;
-      const height = y1 - y0;
-      if (width <= 0 || height <= 0) return { outcome: "none" };
+      [x0, x1] = fitAxis(x0, x1, doc.width);
+      [y0, y1] = fitAxis(y0, y1, doc.height);
+      const sourceWidth = x1 - x0;
+      const sourceHeight = y1 - y0;
+      if (sourceWidth <= 0 || sourceHeight <= 0) return { outcome: "none" };
+      const LONGEST = longest || (most ? 4096 : 2048);
+      const maxScale = Math.min(LONGEST / Math.max(sourceWidth, sourceHeight), most ? Math.sqrt(most / (sourceWidth * sourceHeight)) : Infinity);
+      // On long pages, align and match tones at Gemini's input resolution. A stack of native
+      // page-sized buffers and summed-area tables would dwarf the image Gemini can return.
+      // The final clip below always stays at the document's own resolution.
+      const workScale = wholePage ? Math.min(1, maxScale) : 1;
+      const width = Math.max(1, Math.round(sourceWidth * workScale));
+      const height = Math.max(1, Math.round(sourceHeight * workScale));
+      const sx = width / sourceWidth;
+      const sy = height / sourceHeight;
       // The page as the model sees it: on white, without the text layers, nor the layers a
       // tool leaves out (the Bubble Reshaper's new bubble, so that the old one goes whole)
       const area = newCanvas(width, height);
       const actx = area.getContext("2d", { willReadFrequently: true });
       actx.fillStyle = "#fff";
       actx.fillRect(0, 0, width, height);
-      const drawn = newCanvas(width, height);
+      const drawn = newCanvas(sourceWidth, sourceHeight);
       paintDoc(doc, drawn.getContext("2d"), { x: -x0, y: -y0, skip: (item) => item.kind === "text" || Boolean(hide && hide.includes(item.id)) });
-      actx.drawImage(drawn, 0, 0);
+      actx.imageSmoothingQuality = "high";
+      actx.drawImage(drawn, 0, 0, width, height);
+      if (wholePage) drawn.width = 0;
       // A big area goes smaller, a small one bigger: the models draw at one to four megapixels
       // anyway, and some refuse a picture under 256 pixels a side
-      const LONGEST = longest || (most ? 4096 : 2048);
       const SHORTEST = 512;
-      const scale = fixed ? 1 : Math.min(LONGEST / Math.max(width, height), most ? Math.sqrt(most / (width * height)) : Infinity, Math.max(1, SHORTEST / Math.min(width, height), tuned && tuned.least ? Math.sqrt((tuned.least * 1e6) / (width * height)) : 0));
+      const scale = fixed || wholePage ? 1 : Math.min(maxScale, Math.max(1, SHORTEST / Math.min(width, height), tuned && tuned.least ? Math.sqrt((tuned.least * 1e6) / (width * height)) : 0));
       let sent = area;
       if (scale !== 1) {
         sent = newCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
@@ -17589,41 +17679,46 @@
       const hole = newCanvas(width, height);
       const hctx = hole.getContext("2d", { willReadFrequently: true });
       const clip = selectionCanvas(selection);
-      const grow = Math.max(3, Math.round(Math.max(b.width, b.height) * 0.02));
+      const inside = { left: (b.left - x0) * sx, top: (b.top - y0) * sy, width: b.width * sx, height: b.height * sy };
+      const grow = wholePage ? 3 : Math.max(3, Math.round(Math.max(b.width, b.height) * 0.02));
       for (let step = 0; step < 16; step++) {
         const turn = (step / 16) * Math.PI * 2;
-        hctx.drawImage(clip, b.left - x0 + Math.round(Math.cos(turn) * grow), b.top - y0 + Math.round(Math.sin(turn) * grow));
+        hctx.drawImage(clip, inside.left + Math.round(Math.cos(turn) * grow), inside.top + Math.round(Math.sin(turn) * grow), inside.width, inside.height);
       }
-      hctx.drawImage(clip, b.left - x0, b.top - y0);
+      hctx.drawImage(clip, inside.left, inside.top, inside.width, inside.height);
       const holeData = hctx.getImageData(0, 0, width, height).data;
       // The exact selection inside `area`: where the result will actually be laid and joined to
       // the page, so tone, colour and screentone are matched across the real seam rather than the
       // dilated model mask
       const selCanvas = newCanvas(width, height);
-      selCanvas.getContext("2d", { willReadFrequently: true }).drawImage(clip, b.left - x0, b.top - y0);
+      selCanvas.getContext("2d", { willReadFrequently: true }).drawImage(clip, inside.left, inside.top, inside.width, inside.height);
       const selData = selCanvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, width, height).data;
-      const mask = newCanvas(sent.width, sent.height);
-      const kctx = mask.getContext("2d", { willReadFrequently: true });
-      const black = newCanvas(width, height);
-      const bctx = black.getContext("2d");
-      bctx.drawImage(hole, 0, 0);
-      bctx.globalCompositeOperation = "source-in";
-      bctx.fillStyle = "#000";
-      bctx.fillRect(0, 0, width, height);
-      kctx.fillStyle = "#fff";
-      kctx.fillRect(0, 0, mask.width, mask.height);
-      kctx.drawImage(black, 0, 0, mask.width, mask.height);
+      // Gemini only needs the original page. Its mask stays here for alignment and clipping.
+      let mask = null;
+      if (!wholePage || run) {
+        mask = newCanvas(sent.width, sent.height);
+        const kctx = mask.getContext("2d", { willReadFrequently: true });
+        const black = newCanvas(width, height);
+        const bctx = black.getContext("2d");
+        bctx.drawImage(hole, 0, 0);
+        bctx.globalCompositeOperation = "source-in";
+        bctx.fillStyle = "#000";
+        bctx.fillRect(0, 0, width, height);
+        kctx.fillStyle = "#fff";
+        kctx.fillRect(0, 0, mask.width, mask.height);
+        kctx.drawImage(black, 0, 0, mask.width, mask.height);
+      }
       // Always 2K for the models that take a size, even for a small area: at 1K a model draws a
       // screentone's dots as a soft grey, which comes back paler and blurred once brought to the
       // page; at 2K it draws them as dots, which stay dots (measured on four sound effects over
       // screentone: half the sharpness at 1K, and a patch paler than the page)
       const size = tuned && tuned.size !== "auto" ? tuned.size : "2K";
       if (run) {
-        run.facts({ area: [width, height], sent: [sent.width, sent.height], share: (b.width * b.height) / (width * height), sizeAsked: size, ratio: shape ? shape.label : "" });
+        run.facts({ area: [sourceWidth, sourceHeight], sent: [sent.width, sent.height], share: (b.width * b.height) / (sourceWidth * sourceHeight), sizeAsked: size, ratio: shape ? shape.label : "" });
         run.stage("sent", sent);
         run.stage("mask", mask);
       }
-      const picture = await draw(sent, { ratio: shape ? shape.label : "", size, mask, inside: { left: (b.left - x0) * scale, top: (b.top - y0) * scale, width: b.width * scale, height: b.height * scale } });
+      const picture = await draw(sent, { ratio: shape ? shape.label : "", size, mask, inside: { left: inside.left * scale, top: inside.top * scale, width: inside.width * scale, height: inside.height * scale } });
       // Meanwhile the page may have closed
       if (!app.docs.includes(doc)) {
         if (run) run.end({ outcome: "page closed" });
@@ -17678,7 +17773,7 @@
       try {
         if (best.m && best.m[6] === 0 && best.m[7] === 0) {
           const m = best.m;
-          placed = transformedPixels(made, x0, y0, rectFrom(x0, y0, x1, y1), [m[0] / m[8], m[3] / m[8], m[1] / m[8], m[4] / m[8], m[2] / m[8], m[5] / m[8]]);
+          placed = transformedPixels(made, x0, y0, rectFrom(x0, y0, x0 + width, y0 + height), [m[0] / m[8], m[3] / m[8], m[1] / m[8], m[4] / m[8], m[2] / m[8], m[5] / m[8]]);
         } else if (best.m) {
           const { data } = mctx.getImageData(0, 0, width, height);
           const out = await aligner.ask("warp", { data: data.buffer, width, height, x: x0, y: y0, matrix: best.m }, [data.buffer]);
@@ -17707,7 +17802,9 @@
       // Then a screentone's dots given back the contrast they have around the selection: brought
       // down from the model's size, they come back grey on light grey (see restoreDetail).
       if (run) run.stage("aligned", laid);
-      if (!preserveResult && (!fixed || tones)) {
+      if (!preserveResult && wholePage && window.TypeRTextMask && !tuned?.histogram) {
+        finishGeneratedPage(lctx, actx, selData, tones, tuned?.detail !== false, Boolean(folder) && !tuned?.prompt);
+      } else if (!preserveResult && (tones || !fixed)) {
         const laidData = lctx.getImageData(0, 0, width, height);
         const pageData = actx.getImageData(0, 0, width, height).data;
         if (tuned && tuned.histogram && !fixed) matchLevels(laidData.data, pageData, holeData);
@@ -17718,7 +17815,9 @@
       }
       progress(0.95);
       const pixels = newCanvas(b.width, b.height);
-      pixels.getContext("2d").drawImage(laid, x0 - b.left, y0 - b.top);
+      const pctx = pixels.getContext("2d");
+      pctx.imageSmoothingQuality = "high";
+      pctx.drawImage(laid, x0 - b.left, y0 - b.top, sourceWidth, sourceHeight);
       if (run) {
         run.stage("final", laid);
         run.stage("kept", pixels);

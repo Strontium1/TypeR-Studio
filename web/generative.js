@@ -137,6 +137,8 @@
   // over the art are text too, or it keeps a big katakana sound effect as part of the drawing
   const FLUX_PROMPT = "Remove all the text from this manga image: every word, letter and sound effect, including Japanese, Korean and Chinese characters and the large hand-drawn katakana sound effects. Redraw the artwork that was behind them so the line art, screentone and background continue naturally. Keep everything else exactly the same.";
   const KEEP_FRAMING = "Keep the framing, the scale and everything not mentioned exactly as it is.";
+  const GEMINI_EDIT = "Edit the attached image and send back the edited image, at the same size and framing. ";
+  const GEMINI_DEFAULT_PROMPT = "Remove all text and sound effects (SFX) from this manga page, including outlined lettering.\n\nReconstruct the underlying artwork seamlessly, preserving the original linework, screentones, textures and colors.\n\nKeep all speech bubbles, panel borders, dimensions and framing unchanged. Do not alter anything else.";
 
   const SERVICES = {
     // Nano Banana 2.1 first, the model asked when none was chosen: on screentone it was the only
@@ -228,13 +230,15 @@
   })();
 
   const load = () => {
-    const out = { service: "google", keys: {}, models: {}, custom: {}, quality: {}, matchTones: true, alignResult: true };
+    const out = { service: "google", keys: {}, models: {}, custom: {}, quality: {}, matchTones: true, alignResult: true, oneGeneration: true, oneGenerationPrompt: "" };
     try {
       const saved = JSON.parse(window.localStorage.getItem(STORE)) || {};
       if (SERVICES[saved.service]) out.service = saved.service;
       // The inside brought to the page's brightness: on unless turned off
       if (saved.matchTones === false) out.matchTones = false;
       if (saved.alignResult === false) out.alignResult = false;
+      if (saved.oneGeneration === false) out.oneGeneration = false;
+      if (typeof saved.oneGenerationPrompt === "string") out.oneGenerationPrompt = saved.oneGenerationPrompt.trim();
       Object.keys(SERVICES).forEach((name) => {
         if (saved.keys && typeof saved.keys[name] === "string") out.keys[name] = saved.keys[name];
         if (saved.models && typeof saved.models[name] === "string" && saved.models[name]) out.models[name] = saved.models[name];
@@ -412,8 +416,11 @@
   // of what it is sent: a page sent at 1,024 pixels came back 2.3 times further from it than the
   // same page sent at 2,048. So it gets the area as is, up to that many pixels, never grown to a
   // preset shape (which only adds page around the selection)
-  const GEMINI_PIXELS = 4e6;
-  const pixelsFor = (settings) => (settings.service === "gemini" ? GEMINI_PIXELS : 0);
+  const GEMINI_PIXELS = 2048 * 2048;
+  // Keep the source grid for whole pages, including scans a little larger than the output.
+  // Leave room for PNG overhead within the desktop bridge's 32 MiB upload limit.
+  const GEMINI_PAGE_PIXELS = 7.5 * 1024 * 1024;
+  const pixelsFor = (settings, wholePage = false) => (settings.service === "gemini" ? (wholePage ? GEMINI_PAGE_PIXELS : GEMINI_PIXELS) : 0);
   const shapesFor = (settings) => (settings.service === "gemini" ? null : ratiosFor(modelOf(settings)));
 
   // The shapes the models draw: the area sent grows to the nearest one, so nothing is squeezed
@@ -633,14 +640,14 @@
   };
   // What a model is asked: the words typed, then to keep the rest as it is; without words, the
   // usual request (`fallback`), or the debug mode's own
-  const askedFor = (prompt, fallback, run) => {
+  const askedFor = (prompt, fallback, run, prefix = "") => {
     const words = String(prompt || "").trim();
     const own = run && !words ? run.options.prompt.trim() : "";
-    const asked = own || (words ? `${words}\n\n${KEEP_FRAMING}` : fallback);
+    const asked = own || words ? prefix + (own || `${words}\n\n${KEEP_FRAMING}`) : fallback;
     if (run) run.facts({ prompt: asked });
     return asked;
   };
-  const produce = async ({ settings, prompt, canvas, mask, ratio, size, signal, onCost, onProgress }, run) => {
+  const produce = async ({ settings, prompt, wholePage, canvas, mask, ratio, size, signal, onCost, onProgress }, run) => {
     const service = settings.service;
     if (service === "adobe") {
       const model = modelOf(settings);
@@ -649,7 +656,11 @@
       const asked = model !== "firefly-fill" ? askedFor(prompt, model.startsWith("gpt-image-") ? MASK_PROMPT : DEFAULT_PROMPT, run) : words;
       return viaAdobe({ model, canvas, mask, prompt: asked, size, signal });
     }
-    if (service === "gemini") return viaGeminiApp({ model: modelOf(settings), canvas, prompt: askedFor(prompt, DEFAULT_PROMPT, run), signal });
+    if (service === "gemini") {
+      // Only replace the automatic instruction. A prompt typed for one edit still wins.
+      const fallback = wholePage ? settings.oneGenerationPrompt || GEMINI_DEFAULT_PROMPT : GEMINI_EDIT + DEFAULT_PROMPT;
+      return viaGeminiApp({ model: modelOf(settings), canvas, prompt: askedFor(prompt, fallback, run, GEMINI_EDIT), signal });
+    }
     if (isLocal(service)) {
       const model = modelOf(settings);
       const draw = () => isFlux(model)
@@ -1301,13 +1312,14 @@
   const askGeminiApp = async ({ model, canvas, prompt, signal }) => {
     if (!geminiApp) throw new GenerativeError("googleauth");
     if (signal) signal.throwIfAborted();
-    const scale = Math.min(1, Math.sqrt(GEMINI_PIXELS / (canvas.width * canvas.height)), 4096 / Math.max(canvas.width, canvas.height));
+    const scale = Math.min(1, Math.sqrt(GEMINI_PAGE_PIXELS / (canvas.width * canvas.height)), 4096 / Math.max(canvas.width, canvas.height));
     const picture = document.createElement("canvas");
     picture.width = Math.max(1, Math.round(canvas.width * scale));
     picture.height = Math.max(1, Math.round(canvas.height * scale));
     const ctx = picture.getContext("2d");
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, picture.width, picture.height);
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(canvas, 0, 0, picture.width, picture.height);
     const image = await pngOf(picture);
     if (signal) signal.throwIfAborted();
@@ -1319,7 +1331,7 @@
     const alone = Date.now() - geminiLast > 10000;
     const before = alone ? await geminiUsage(true) : null;
     try {
-      const answer = await geminiApp.generate(id, { model, image, prompt: `Edit the attached image and send back the edited image, at the same size and framing. ${prompt}` });
+      const answer = await geminiApp.generate(id, { model, image, prompt });
       if (signal?.aborted || answer?.kind === "cancelled") throw new DOMException("Aborted", "AbortError");
       if (!answer?.ok) {
         if (answer?.kind === "googleauth") setGeminiState(null);
@@ -1336,5 +1348,5 @@
     }
   };
 
-  window.TypeRGenerative = { SERVICES, DEFAULT_PROMPT, LOCAL_SIZE, LAMA_SIZE, load, save, modelOf, modelsOf, slugOf, ready, isLocal, isFlux, takesPrompt, fixedSize, drawsInPlace, longestFor, contextFor, pixelsFor, shapesFor, localReady, localDownload, localStatus, localState, localQueue, localLoad, localUnload, localRemove, localModelStatus, localInstall, localDownloading, ratiosFor, generate, GenerativeError, qualitiesOf, qualityOf, priceOf, costOf, refreshPrices, spent, resetSpent, adobeStatus, adobeConnect, adobeDisconnect, adobeCredits, geminiStatus, geminiConnect, geminiDisconnect, geminiUsage, geminiCost };
+  window.TypeRGenerative = { SERVICES, DEFAULT_PROMPT, GEMINI_DEFAULT_PROMPT, LOCAL_SIZE, LAMA_SIZE, load, save, modelOf, modelsOf, slugOf, ready, isLocal, isFlux, takesPrompt, fixedSize, drawsInPlace, longestFor, contextFor, pixelsFor, shapesFor, localReady, localDownload, localStatus, localState, localQueue, localLoad, localUnload, localRemove, localModelStatus, localInstall, localDownloading, ratiosFor, generate, GenerativeError, qualitiesOf, qualityOf, priceOf, costOf, refreshPrices, spent, resetSpent, adobeStatus, adobeConnect, adobeDisconnect, adobeCredits, geminiStatus, geminiConnect, geminiDisconnect, geminiUsage, geminiCost };
 })();

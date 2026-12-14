@@ -84,6 +84,8 @@ test("the full-size address is asked from its reply and read back", () => {
 });
 
 test("a drawn picture is asked at the size Gemini drew it", () => {
+  assert.equal(protocol.nativeUrl("https://lh3.googleusercontent.com/gg/AbC-d_9=s512-rj?x=1", true), "https://lh3.googleusercontent.com/gg/AbC-d_9=s0-rp?x=1");
+  assert.equal(protocol.nativeUrl("https://lh3.googleusercontent.com/gg/AbC-d_9", true), "https://lh3.googleusercontent.com/gg/AbC-d_9=s0-rp");
   assert.equal(protocol.nativeUrl("https://lh3.googleusercontent.com/gg/AbC-d_9=s1024-rj"), "https://lh3.googleusercontent.com/gg/AbC-d_9=s0");
   assert.equal(protocol.nativeUrl("https://lh3.googleusercontent.com/gg/AbC-d_9"), "https://lh3.googleusercontent.com/gg/AbC-d_9=s0");
 });

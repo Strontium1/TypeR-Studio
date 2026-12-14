@@ -6826,11 +6826,11 @@
     const texts = box ? activeTexts() : [];
     const moving = (gesture && gesture.moved) || (app.doc && app.doc.live);
     // A page under review has its own bar, at the top
-    if (!settings.taskBar || Shell.touch || moving || reviewShown()) {
+    if (!settings.taskBar || (Shell.touch && !textStep()) || moving || reviewShown()) {
       taskBar.hidden = true;
       return;
     }
-    if (!texts.length) {
+    if (!texts.length || textStep()) {
       placeSelectionBar();
       return;
     }
@@ -6862,6 +6862,31 @@
   // prompt, or none to take the text out and redraw what it hid. The picture comes from the
   // person's own key, at Google (Gemini) or fal.ai, and lands on a new layer, aligned on the page.
   const gen = { open: false, prompt: "", focus: false };
+  const oneGeneration = (account) => account?.service === "gemini" && account.oneGeneration;
+  const oneGenerationHint = () => T("Save credits by sending the whole page to Gemini once. With 10 areas to redraw, you use 1 generation instead of 10. Only selected areas change.");
+  const toggleOneGeneration = () => {
+    const account = Gen.load();
+    if (account.service !== "gemini") return;
+    account.oneGeneration = !account.oneGeneration;
+    if (!Gen.save(account)) toast(keyNotKeptText(), true);
+    else refreshDetectedMargin(account);
+    genAccountRead.at = -Infinity;
+    taskBarKey = "";
+    schedule(false);
+  };
+  const generationControls = (account) => {
+    const model = genModelButton(account);
+    if (account.service !== "gemini") return [model];
+    const label = document.createElement("label");
+    label.className = "ctxbar__once";
+    label.title = [oneGenerationHint(), keyLabel(setupKeysOf("One Generation"))].filter(Boolean).join(" · ");
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = account.oneGeneration;
+    check.addEventListener("change", toggleOneGeneration);
+    label.append(check, T("One Generation"));
+    return [model, label];
+  };
   // A price in dollars, as the services bill it: cents, or a tenth of a cent for the cheap ones
   const money = (usd) => {
     const digits = usd >= 0.1 ? 2 : usd >= 0.01 ? 3 : 4;
@@ -7247,37 +7272,80 @@
       showGoogle();
     }
     // What comes back brought to the brightness of the page around it
-    const tonesSwitch = document.createElement("input");
-    tonesSwitch.type = "checkbox";
-    tonesSwitch.className = "set__switch";
-    tonesSwitch.checked = saved.matchTones !== false;
-    const tonesRow = document.createElement("label");
-    tonesRow.className = "set__row";
-    const tonesText = document.createElement("span");
-    tonesText.className = "set__text";
-    const tonesName = document.createElement("span");
-    tonesName.className = "set__label";
-    tonesName.textContent = T("Match the page's tones");
-    tonesText.append(tonesName, hint(T("Adapts the generated area's brightness to the page.")));
-    tonesRow.append(tonesText, tonesSwitch);
-    const tonesCard = document.createElement("div");
-    tonesCard.className = "set__card";
-    tonesCard.appendChild(tonesRow);
-    const alignmentSwitch = document.createElement("input");
-    alignmentSwitch.type = "checkbox";
-    alignmentSwitch.className = "set__switch";
-    alignmentSwitch.checked = saved.alignResult !== false;
-    const alignmentRow = document.createElement("label");
-    alignmentRow.className = "set__row";
-    const alignmentText = document.createElement("span");
-    alignmentText.className = "set__text";
-    const alignmentName = document.createElement("span");
-    alignmentName.className = "set__label";
-    alignmentName.textContent = T("Align generated results");
-    alignmentText.append(alignmentName, hint(T("Aligns generated artwork with the surrounding image. Turn this and tone matching off to keep the result without alignment or color correction. The result still fits your selection.")));
-    alignmentRow.append(alignmentText, alignmentSwitch);
-    tonesCard.appendChild(alignmentRow);
-    pane.appendChild(tonesCard);
+    const switches = document.createElement("div");
+    switches.className = "set__card";
+    const addSwitch = (name, description, checked) => {
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.className = "set__switch";
+      input.checked = checked;
+      const row = document.createElement("label");
+      row.className = "set__row";
+      const text = document.createElement("span");
+      text.className = "set__text";
+      const title = document.createElement("span");
+      title.className = "set__label";
+      title.textContent = name;
+      text.append(title, hint(description));
+      row.append(text, input);
+      switches.appendChild(row);
+      return input;
+    };
+    const onceSwitch = addSwitch(T("One Generation"), oneGenerationHint(), saved.oneGeneration);
+    const advanced = document.createElement("details");
+    advanced.className = "gensettings__advanced";
+    const summary = document.createElement("summary");
+    const customPrompt = document.createElement("span");
+    customPrompt.textContent = T("Custom prompt");
+    summary.append(T("Advanced"), customPrompt);
+    const editor = document.createElement("div");
+    editor.className = "gensettings__prompt";
+    const promptLabel = document.createElement("label");
+    promptLabel.htmlFor = "one-generation-prompt";
+    promptLabel.textContent = T("Text removal prompt");
+    const promptNote = hint(fill(T("Your prompt replaces the default for {mode} only."), { mode: T("One Generation") }));
+    promptNote.id = "one-generation-hint";
+    const prompt = document.createElement("textarea");
+    prompt.id = promptLabel.htmlFor;
+    prompt.setAttribute("aria-describedby", promptNote.id);
+    prompt.dir = "auto";
+    prompt.rows = 10;
+    prompt.maxLength = 32000;
+    prompt.placeholder = Gen.GEMINI_DEFAULT_PROMPT;
+    prompt.value = saved.oneGenerationPrompt;
+    const edit = document.createElement("button");
+    edit.type = "button";
+    // Keep an empty override tied to the current default, even if it changes in an update.
+    const override = () => prompt.value.trim() === Gen.GEMINI_DEFAULT_PROMPT ? "" : prompt.value.trim();
+    const syncPrompt = () => {
+      customPrompt.hidden = !override();
+      edit.textContent = prompt.value.trim() ? T("Reset to Default") : T("Edit default prompt");
+    };
+    edit.addEventListener("click", () => {
+      prompt.value = prompt.value.trim() ? "" : Gen.GEMINI_DEFAULT_PROMPT;
+      syncPrompt();
+      prompt.focus();
+      prompt.setSelectionRange(0, 0);
+      prompt.scrollTop = 0;
+    });
+    prompt.addEventListener("input", syncPrompt);
+    syncPrompt();
+    editor.append(promptLabel, edit, promptNote, prompt);
+    advanced.append(summary, editor);
+    advanced.addEventListener("toggle", () => {
+      if (advanced.open) advanced.scrollIntoView({ block: "nearest" });
+    });
+    switches.appendChild(advanced);
+    const showOnce = () => {
+      onceSwitch.parentElement.hidden = service !== "gemini";
+      advanced.hidden = service !== "gemini" || !onceSwitch.checked;
+    };
+    onceSwitch.addEventListener("change", showOnce);
+    serviceSelect.addEventListener("change", showOnce);
+    showOnce();
+    const tonesSwitch = addSwitch(T("Match the page's tones"), T("Adapts the generated area's brightness to the page."), saved.matchTones !== false);
+    const alignmentSwitch = addSwitch(T("Align generated results"), T("Aligns generated artwork with the surrounding image. Turn this and tone matching off to keep the result without alignment or color correction. The result still fits your selection."), saved.alignResult !== false);
+    pane.appendChild(switches);
     // The keys, one per service
     const keysTitle = heading(T("API keys"));
     const keysCard = card();
@@ -7404,8 +7472,10 @@
       save: () => {
         Object.keys(keyInputs).forEach((name) => { keys[name] = keyInputs[name].value.trim(); });
         models[service] = modelSelect.value;
+        const account = { service, keys, models, custom, quality, matchTones: tonesSwitch.checked, alignResult: alignmentSwitch.checked, oneGeneration: onceSwitch.checked, oneGenerationPrompt: override() };
+        if (!Gen.save(account)) toast(keyNotKeptText(), true);
+        else if (oneGeneration(saved) !== oneGeneration(account)) refreshDetectedMargin(account);
         genAccountRead.at = -Infinity;
-        if (!Gen.save({ service, keys, models, custom, quality, matchTones: tonesSwitch.checked, alignResult: alignmentSwitch.checked })) toast(keyNotKeptText(), true);
       },
     };
   };
@@ -7490,6 +7560,14 @@
       renderGenTray();
       return;
     }
+    // A One Generation batch can start offline. Only pages that need Gemini
+    // get the tray's reconnect and retry actions.
+    if (job.wholePage && !Gen.ready(job.account)) {
+      const kind = "googleauth";
+      Object.assign(job, { state: "failed", kind, message: generativeMessage({ kind }, job.account) });
+      renderGenTray();
+      return;
+    }
     job.state = "drawing";
     // A model added by its slug gets its price from fal.ai before its picture comes back
     Gen.refreshPrices(job.account);
@@ -7500,6 +7578,7 @@
       const result = await ops.generativeFill({
         doc: job.doc,
         selection: job.selection,
+        wholePage: job.wholePage,
         activeIds: job.activeIds,
         hide: job.hide,
         name: job.name || (job.prompt ? job.prompt.replace(/\s+/g, " ").slice(0, 60) : T("Generative Fill")),
@@ -7509,7 +7588,7 @@
         align: job.account.alignResult !== false,
         matchTones: job.account.matchTones !== false,
         longest: Gen.longestFor(job.account),
-        pixels: Gen.pixelsFor(job.account),
+        pixels: Gen.pixelsFor(job.account, job.wholePage),
         context: Gen.contextFor(job.account),
         folder: job.folder,
         settle: settleFor(job),
@@ -7519,6 +7598,7 @@
           const picture = await Gen.generate({
             settings: job.account,
             prompt: job.prompt,
+            wholePage: job.wholePage,
             canvas,
             mask: info.mask,
             ratio: info.ratio,
@@ -7588,12 +7668,15 @@
         else if (job.state === "drawing") job.controller.abort();
       }
     });
-    let running = genJobs.filter((job) => job.state === "drawing" || job.state === "aligning").length;
-    let localRunning = genJobs.some((job) => job.state === "drawing" && Gen.isLocal(job.account.service));
+    const active = genJobs.filter((job) => job.state === "drawing" || job.state === "aligning");
+    let running = active.length;
+    // Gemini serves one request at a time. Leave the other pages as selections until needed.
+    let pageRunning = active.some((job) => job.wholePage);
+    let localRunning = active.some((job) => job.state === "drawing" && Gen.isLocal(job.account.service));
     const now = Date.now();
     let next = Infinity;
     genJobs.forEach((job) => {
-      if (job.state !== "waiting" || running >= GEN_AT_ONCE) return;
+      if (job.state !== "waiting" || running >= GEN_AT_ONCE || (job.wholePage && pageRunning)) return;
       // Hand local jobs to the engine in submission order even when preparing
       // one selection takes longer. Remote jobs can still use the other slots.
       const local = Gen.isLocal(job.account.service);
@@ -7603,9 +7686,12 @@
         next = Math.min(next, until);
         return;
       }
-      running++;
-      if (local) localRunning = true;
       runJob(job);
+      if (job.state === "drawing") {
+        running++;
+        if (local) localRunning = true;
+        if (job.wholePage) pageRunning = true;
+      }
     });
     // A service told to wait: its generations start again on their own
     clearTimeout(genWakeTimer);
@@ -7648,39 +7734,37 @@
     const doc = app.doc;
     const selection = doc && doc.state.selection;
     if (!selection || doc.state.quickMask) return;
-    let account = Gen.load();
-    const prompt = gen.prompt.trim();
-    // LaMa always inpaints the selection. Models that take a prompt do the same when given
-    // one. For automatic cleanup with those models, fill plain backgrounds with their colour.
-    const useModelForAll = (settings) => (Gen.isLocal(settings.service) && Gen.modelOf(settings) === "lama-manga")
-      || (Gen.takesPrompt(settings) && Boolean(prompt));
-    const full = Mask && ops.selectionFullMask(selection);
+    const account = Gen.load();
+    // By default each separate part gets its own generation, on its own layer, as Remove
+    // Text does: the model sees one place at a time. Nothing to describe: the parts on a plain
+    // background are filled with that colour at once, as the Bubble Cleaner does, and only the
+    // rest goes to the model.
     let plain = [];
-    let toGenerate = [];
-    if (Mask && !useModelForAll(account)) {
-      const areas = selectionAreas(doc, full, ops.reshapePage());
+    let targets = [selection];
+    const prompt = gen.prompt.trim();
+    const described = Gen.takesPrompt(account) && prompt;
+    const inpaint = Gen.isLocal(account.service) && Gen.modelOf(account) === "lama-manga";
+    if (Mask && oneGeneration(account)) {
+      if (!described) ({ plain, targets } = onePageTargets(doc, selection));
+    } else if (Mask) {
+      const full = ops.selectionFullMask(selection);
+      const areas = described || inpaint ? Mask.split(full, doc.width, doc.height, textLink(doc)) : selectionAreas(doc, full, ops.reshapePage());
       plain = areas.filter((area) => area.plain);
-      toGenerate = areas.filter((area) => !area.plain);
-      if (plain.length && !toGenerate.length) {
-        fillPlainAreas(doc, plain, "Generative Fill");
-        ops.deselect();
-        schedule(false);
-        return;
-      }
+      const art = areas.filter((area) => !area.plain);
+      // A single part keeps the selection as it was drawn
+      if (art.length > 1 || plain.length) targets = art.map((area) => ops.maskSelection(area.data, area.width, area.height, area.left, area.top, "mask"));
+    }
+    if (!targets.length) {
+      if (plain.length) fillPlainAreas(doc, plain, "Generative Fill", true);
+      schedule(false);
+      return;
     }
     if (!Gen.ready(account)) {
-      account = await generativeSettings();
-      if (!account || !Gen.ready(account) || app.doc !== doc || doc.state.selection !== selection) return;
+      const ready = await generativeSettings();
+      if (!ready || !Gen.ready(ready) || app.doc !== doc || doc.state.selection !== selection) return;
+      // The service or the way it sees the selection may have changed in Settings.
+      return runGenerative();
     }
-    // Use the final model in case it was changed in Settings. Each separate part gets its
-    // own generation, and a single part keeps the selection as it was drawn.
-    if (Mask && useModelForAll(account)) {
-      plain = [];
-      toGenerate = Mask.split(full, doc.width, doc.height, textLink(doc));
-    }
-    const targets = toGenerate.length > 1 || plain.length
-      ? toGenerate.map((area) => ops.maskSelection(area.data, area.width, area.height, area.left, area.top, "mask"))
-      : [selection];
     if (!(await agreeToDownload(account)) || app.doc !== doc || doc.state.selection !== selection) return;
     // A paid model, several parts: what it will cost, asked first
     const price = Gen.priceOf(account, account.service, Gen.modelOf(account));
@@ -7703,6 +7787,7 @@
         id: ++genJobCount,
         doc,
         selection: target,
+        wholePage: oneGeneration(account),
         // The selection it was asked from: its bar steps aside until it's over
         from: selection,
         activeIds,
@@ -7720,16 +7805,158 @@
     schedule(false);
   };
   // Parts of a selection on a plain background, painted over with that colour on TypeR Clean
-  const fillPlainAreas = (doc, areas, name) => {
-    const result = ops.fillPlain(doc, areas, name);
+  const fillPlainAreas = (doc, areas, name, deselect = false) => {
+    const result = ops.fillPlain(doc, areas, name, deselect);
     if (result && result.hidden) toast(T("Cleaned, but the TypeR Clean layer is hidden. Show it in the Layers panel to see the result."), true);
   };
 
   /* --------------------------- Detect Text, Remove Text --------------------------- */
 
-  // Select > Text finds letters in the selection, or on the whole page if none is active.
-  // The answer is kept while the input pixels, selection and confidence stay the same.
-  const textFind = { running: false, landing: false, doc: null, data: null, selection: null, confidence: null, mask: null };
+  // Select > Text: the page, without its texts, goes to the text detection model; where it
+  // finds letters becomes the selection, a little grown so their edges and outlines go too. Its
+  // answer is kept while the page's pixels don't change: asking again costs nothing.
+  const textFind = { running: false, landing: false, controller: null };
+  // Background pages drop their sampled pixels. Their immutable layer signature
+  // survives, so switching tabs neither keeps an RGBA copy nor loses corrections.
+  const detections = new WeakMap();
+  const textSteps = new WeakMap();
+  let typeMode = TextMask?.load().engine === "typer";
+  const textStep = (doc = app.doc) => doc && (typeMode || (textBatch?.review && textBatch.detection.engine === "typer")) && textSteps.get(doc.history[doc.historyIndex]);
+  const detectPage = async (doc, pixels, options) => {
+    const { engine, confidence } = options;
+    const key = [pixels.width, pixels.height, pixels.key, engine, confidence].join("|");
+    let cache = detections.get(doc);
+    if (!cache) detections.set(doc, cache = new Map());
+    const held = cache.get(engine);
+    if (held?.key === key) return held;
+    const found = await TextMask.detect(pixels, { ...options, grow: textGrow(doc) });
+    found.key = key;
+    // Keep at most one result per engine. Only TypeR has corrections.
+    if (found.blocks || doc === app.doc) cache.set(engine, found);
+    return found;
+  };
+  // The two-pixel inward feather must fall beyond outlines, including the pale fringe
+  // of a sound effect. Grow only the detection, before applying any hand edits.
+  const detectedMask = (doc, found, types, once) => {
+    const extra = once ? 3 : 0;
+    if (!found.blocks) return TextMask.dilate(found.mask, doc.width, doc.height, textGrow(doc) + extra);
+    const full = TextMask.combineBlocks(doc, found.blocks, types);
+    return extra ? TextMask.dilate(full, doc.width, doc.height, extra) : full;
+  };
+  const typedSelection = (step, coalesce) => {
+    const doc = app.doc;
+    const { blocks, types, found } = step;
+    const full = detectedMask(doc, { blocks }, types, step.once);
+    if (step.edits) {
+      for (const [start, end, value] of step.edits) full.fill(value, start, end);
+    }
+    const selection = ops.fullMaskSelection(full, "text");
+    ops.quietSelection(selection, "Detect Text", coalesce);
+    textSteps.set(doc.history[doc.historyIndex], step);
+    found.blocks = blocks;
+    taskBarKey = reviewBarKey = "";
+    schedule(false);
+  };
+  // A mode change after Detect Text updates the visible selection from the same raw
+  // detection. Never repeatedly dilate the current selection or grow a manual lasso.
+  const detectedSelections = new WeakMap();
+  const selectDetectedMask = (doc, full, cores, once, coalesce) => {
+    const selection = ops.fullMaskSelection(full, "text");
+    ops.quietSelection(selection, "Detect Text", coalesce);
+    textCores.set(doc, cores);
+    if (selection) detectedSelections.set(selection, { mask: cores, once });
+  };
+  const refreshDetectedMargin = (account) => {
+    const doc = app.doc;
+    if (!TextMask || !doc || textBatch?.review || doc.state.quickMask) return;
+    const once = oneGeneration(account);
+    const step = textStep();
+    if (step) {
+      if (step.once !== once) typedSelection({ ...step, once }, "text-margin");
+      return;
+    }
+    const found = detectedSelections.get(doc.state.selection);
+    if (found && found.once !== once) selectDetectedMask(doc, detectedMask(doc, found, null, once), found.mask, once, "text-margin");
+  };
+  // Follow Undo/Redo, and remember additions and subtractions separately from
+  // the generated masks. A new, unrelated selection ends block editing.
+  const syncTextStep = () => {
+    const doc = app.doc;
+    if (!doc) return;
+    const current = doc.history[doc.historyIndex];
+    const step = textSteps.get(current);
+    if (step) {
+      step.found.blocks = step.blocks;
+      return;
+    }
+    if (!current || !["Add to Selection", "Subtract from Selection", "Intersect Selection"].includes(current.name)) return;
+    const before = doc.history[doc.historyIndex - 1];
+    const prior = textSteps.get(before);
+    if (!prior || !before.state.selection || !doc.state.selection) return;
+    const old = ops.selectionFullMask(before.state.selection), next = ops.selectionFullMask(doc.state.selection);
+    // Runs keep a large lasso cheap even on a long strip.
+    const edits = prior.edits ? prior.edits.slice() : [];
+    for (let i = 0; i < next.length;) {
+      if (old[i] === next[i]) { i++; continue; }
+      const start = i, value = next[i++];
+      while (i < next.length && old[i] !== next[i] && next[i] === value) i++;
+      edits.push([start, i, value]);
+    }
+    textSteps.set(current, { ...prior, edits });
+  };
+  const typeNames = ["Bubbles", "Outside bubbles", "SFX", "Text on objects"];
+  const typeLetters = ["B", lang === "fr" ? "H" : "F", "S", "O"];
+  const typeLabel = (i) => i === 3 ? T("Text on objects (signs, screens, clothing…)") : T(typeNames[i]);
+  const toggleType = (i) => {
+    const step = textStep();
+    if (!step || pageBusy()) return;
+    const types = step.types.slice();
+    types[i] = !types[i];
+    TextMask.setTypes(types);
+    if (reviewShown()) textBatch.detection.types = types;
+    typedSelection({ ...step, types }, "text-types");
+  };
+  const typeChecks = (step) => {
+    const group = document.createElement("div");
+    group.className = "text-types";
+    const types = step ? step.types : TextMask.load().types;
+    typeNames.forEach((name, i) => {
+      const label = document.createElement("label");
+      label.title = typeLabel(i) + (step ? " (" + keyLabel("Alt+" + (i + 1)) + ")" : "");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = types[i];
+      input.addEventListener("change", () => {
+        if (step) toggleType(i);
+        else {
+          types[i] = input.checked;
+          TextMask.setTypes(types);
+        }
+      });
+      const badge = document.createElement("b");
+      badge.dataset.kind = i;
+      badge.textContent = typeLetters[i];
+      label.append(input, badge, T(name));
+      if (step) label.append(" (" + step.blocks.filter((b) => b.type === i).length + ")");
+      group.append(label);
+    });
+    return group;
+  };
+  const editBlock = (step, block, type) => {
+    if (textStep() !== step || pageBusy() || type === block.type) return;
+    const blocks = TextMask.correctBlock(step.blocks, block, type);
+    typedSelection({ ...step, blocks }, "text-blocks");
+  };
+  const blockMenu = (event, step, block) => {
+    const items = typeNames.map((label, type) => ({
+      label, tooltip: typeLabel(type) + " (" + (type + 1) + ")", keys: String(type + 1),
+      check: () => block.type === type, action: () => editBlock(step, block, type),
+    }));
+    items.push(null, { label: "Remove", keys: "Delete", action: () => editBlock(step, block, -1) });
+    openContextMenu(event.clientX, event.clientY, items);
+    contextMenu.textBlock = { step, block };
+  };
+
   // Where the detection found a page's letters, before they were grown: what tells apart two
   // texts the selection joins, so a click leaves out only the one under it
   const textCores = new WeakMap();
@@ -7744,13 +7971,23 @@
   // is grown by `link` to be joined). Further apart, as the eye sees them, they're two areas: a
   // sound effect beside a balloon, two sound effects across a panel's border.
   const textLink = (doc) => Math.max(1, Math.round(textGrow(doc) / 2));
-  const grownTextMask = (mask, page, doc) => TextMask.dilate(TextMask.bridge(mask, page.data, page.width, page.height), page.width, page.height, textGrow(doc));
-  const textMaskMessage = (error) => {
-    return T("The text detection didn't go through.") + ` (${error?.message || error})`;
+  const grownTextMask = (mask, page, doc, once = false) => TextMask.dilate(TextMask.bridge(mask, page.data, page.width, page.height), page.width, page.height, textGrow(doc) + (once ? 3 : 0));
+  const textMaskMessage = (error, engine) => {
+    const detail = error && error.detail ? ` (${error.detail})` : "";
+    switch (error && error.kind) {
+      case "download": return fill(T("{model} couldn't be downloaded. Check the connection and try again."), { model: engine === "typer" ? "TypeR" : "SafInk" });
+      case "local": return (engine === "typer" ? "TypeR" : "SafInk") + " · " + T("The text detection didn't go through.") + detail;
+      case "network": return T("The text detection couldn't be reached.");
+      case "key": return T("The text detection refused the request.") + detail;
+      case "quota": return error.retry ? fill(T("Too many pages sent to the text detection for now. Try again in {seconds} s."), { seconds: error.retry }) : T("Too many pages sent to the text detection for now. Try again in a moment.");
+      case "big": return T("This page is too large for the text detection.");
+      default: return T("The text detection didn't go through.") + (detail || ` (${String((error && error.message) || error)})`);
+    }
   };
   // The selection's areas, each told whether it lies on a plain background (one colour or a
   // smooth shading), which TypeR paints over itself, without the model
-  const selectionAreas = (doc, full, page) => Mask.areasOf(full, page.data, doc.width, doc.height, textLink(doc), textGrow(doc));
+  const selectionAreas = (doc, full, page, least) => Mask.areasOf(full, page.data, doc.width, doc.height, textLink(doc), textGrow(doc), least);
+  const detectOrCancel = () => textFind.controller ? textFind.controller.abort() : selectText();
   const clipTextCrop = (mask, crop) => {
     if (crop?.inside) {
       for (let i = 0; i < mask.length; i++) mask[i] &= crop.inside[i];
@@ -7768,41 +8005,49 @@
   // While the text is looked for, a small note at the bottom left of the page: nothing waits on it
   const selectText = async () => {
     if (!TextMask || textFind.running || textFind.landing || pixelsOnly()) return;
+    if (!TextMask.available()) {
+      toast(T("Detect Text isn't available for the moment. Try again later."));
+      return;
+    }
     const doc = app.doc;
     if (!doc || doc.state.quickMask) return;
     const page = ops.reshapePage();
+    const { confidence, engine, types } = TextMask.load();
+    typeMode = engine === "typer";
     const selection = doc.state.selection;
-    const crop = selection ? ops.selectionCrop(page, selection, doc) : null;
-    if (selection && !crop) return;
-    const input = crop || page;
-    const { confidence } = TextMask.load();
-    const cached = textFind.doc === doc && textFind.data === page.data && textFind.selection === selection && textFind.confidence === confidence;
-    let mask = cached ? textFind.mask : null;
-    if (!mask) {
-      textFind.running = true;
-      const task = background(onPage(T("Finding the text…"), doc));
+    const crop = engine === "comic" && selection ? ops.selectionCrop(page, selection, doc) : null;
+    if (engine === "comic" && selection && !crop) return;
+    let found;
+    textFind.controller = new AbortController();
+    textFind.running = true;
+    const task = background(onPage(T("Finding the text…"), doc));
+    taskBarKey = "";
+    renderOptions();
+    schedule(false);
+    try {
+      if (crop) {
+        found = await TextMask.detect(crop, { engine, confidence, signal: textFind.controller.signal, referenceSize: textSize(doc) });
+        clipTextCrop(found.mask, crop);
+      } else found = await detectPage(doc, page, {
+        confidence, engine, signal: textFind.controller.signal,
+        progress: ({ phase, loaded, total }) => task.say(onPage(phase === "download"
+          ? fill(T("Downloading the model… {percent} %"), { percent: Math.floor(100 * loaded / total) })
+          : T("Finding the text…"), doc)),
+      });
+      if (engine === "comic") console.info(`TypeR web: local text detection finished in ${found.seconds.toFixed(2)} s (${found.device})`);
+    } catch (error) {
+      if (error?.name !== "AbortError") {
+        console.warn("TypeR web: Detect Text failed", error);
+        toast(textMaskMessage(error, engine), true);
+      }
+      return;
+    } finally {
+      textFind.running = false;
+      textFind.controller = null;
+      task.done();
       taskBarKey = "";
       renderOptions();
       schedule(false);
-      try {
-        const found = await TextMask.detect(input, { confidence, referenceSize: crop ? textSize(doc) : undefined });
-        mask = found.mask;
-        clipTextCrop(mask, crop);
-        Object.assign(textFind, { doc, data: page.data, selection, confidence, mask });
-        console.info(`TypeR web: local text detection finished in ${found.seconds.toFixed(2)} s (${found.device})`);
-      } catch (error) {
-        if (!error || error.name !== "AbortError") {
-          console.warn("TypeR web: Detect Text failed", error);
-          toast(textMaskMessage(error), true);
-        }
-        return;
-      } finally {
-        textFind.running = false;
-        task.done();
-        taskBarKey = "";
-        renderOptions();
-        schedule(false);
-      }
     }
     // Found while something is under way on the page: the selection comes once it's over
     textFind.landing = true;
@@ -7814,63 +8059,99 @@
       toast(fill(T("The text of {name} is found: choose Detect Text again on it."), { name: doc.name }));
       return;
     }
-    // An edit made while detection was running takes precedence over its answer.
-    if (doc.state.selection !== selection || doc.state.quickMask || ops.reshapePage().data !== page.data) return;
-    const grown = grownTextMask(mask, input, doc);
-    clipTextCrop(grown, crop);
-    const full = placeTextCrop(grown, crop, page);
-    const areas = selectionAreas(doc, full, page);
+    if (doc.state.selection !== selection || doc.state.quickMask) return;
+    if (ops.reshapePage().key !== page.key || page.width !== doc.width || page.height !== doc.height || TextMask.load().engine !== engine) return;
+    const once = oneGeneration(Gen && Gen.load());
+    if (found.blocks) {
+      if (!found.blocks.length) return toast(T("No text found on this page."));
+      gen.open = false;
+      typedSelection({ found, blocks: found.blocks, types, once });
+      return;
+    }
+    const mask = placeTextCrop(found.mask, crop, page);
+    let grown;
+    if (engine === "comic") {
+      const input = crop || page;
+      const expanded = grownTextMask(found.mask, input, doc, once);
+      clipTextCrop(expanded, crop);
+      grown = placeTextCrop(expanded, crop, page);
+    } else grown = detectedMask(doc, found, types, once);
+    const areas = selectionAreas(doc, grown, page);
     if (!areas.length) {
       toast(crop ? T("No text found in the selection.") : T("No text found on this page."));
       return;
     }
-    ops.quietSelection(ops.fullMaskSelection(full, "text"), "Detect Text");
-    textCores.set(doc, placeTextCrop(mask, crop, page));
+    selectDetectedMask(doc, grown, mask, once);
     const plain = areas.filter((area) => area.plain).length;
     toast(fill(T("{count} text areas: {plain} on a plain background, {art} over the art."), { count: areas.length, plain, art: areas.length - plain }), true);
     gen.open = false;
     taskBarKey = "";
     schedule(false);
   };
-  // Remove Text: the selection split into its areas. Those on a plain background are painted
-  // over with it at once (one colour or a shading), on TypeR Clean, in one step; those over the
-  // art are redrawn by Generative Fill with its model, each on its own layer in a "Text removed"
-  // folder.
+  // Check even tiny marks before deciding the entire selection can be painted locally.
+  // If any part needs drawing, keep the page and the original selection intact for Gemini.
+  const onePageTargets = (doc, selection, mask) => {
+    const target = selection || ops.fullMaskSelection(mask, "text", doc);
+    if (!target) return { plain: [], targets: [] };
+    const full = mask || ops.selectionFullMask(selection, doc);
+    const areas = selectionAreas(doc, full, ops.reshapePage(null, doc), 1);
+    if (areas.length && areas.every((area) => area.plain)) return { plain: areas, targets: [] };
+    return { plain: [], targets: [target] };
+  };
+  // The batch can pass the detector's page mask directly, without changing the open selection.
+  const removalTargets = (doc, which, account, selection, mask) => {
+    if (oneGeneration(account) && which === "all") return onePageTargets(doc, selection, mask);
+    const full = mask || ops.selectionFullMask(selection, doc);
+    const areas = selectionAreas(doc, full, ops.reshapePage(null, doc));
+    const plain = which === "art" ? [] : areas.filter((area) => area.plain);
+    const art = which === "plain" ? [] : areas.filter((area) => !area.plain);
+    if (oneGeneration(account) && art.length) {
+      // Only Over the Art still excludes plain backgrounds, even on the same page.
+      const selected = new Uint8Array(full.length);
+      for (const area of art) {
+        for (let y = 0; y < area.height; y++) {
+          const row = (area.top + y) * doc.width + area.left;
+          for (let x = 0; x < area.width; x++) {
+            if (area.data[y * area.width + x]) selected[row + x] = full[row + x];
+          }
+        }
+      }
+      return { plain, targets: [ops.fullMaskSelection(selected, "text", doc)].filter(Boolean) };
+    }
+    return { plain, targets: art.map((area) => ops.maskSelection(area.data, area.width, area.height, area.left, area.top, "text")) };
+  };
   // `which`: "all", "art" (over the art only) or "plain" (plain backgrounds only).
   const removeText = async (which = "all") => {
     if (!TextMask || pixelsOnly()) return;
     const doc = app.doc;
     const selection = doc && doc.state.selection;
     if (!selection || doc.state.quickMask) return;
-    const full = ops.selectionFullMask(selection);
-    const areas = selectionAreas(doc, full, ops.reshapePage());
-    const plain = which === "art" ? [] : areas.filter((area) => area.plain);
-    const art = which === "plain" ? [] : areas.filter((area) => !area.plain);
-    if (!plain.length && !art.length) {
+    const account = Gen && Gen.load();
+    const { plain, targets } = removalTargets(doc, which, account, selection);
+    if (!plain.length && !targets.length) {
       toast(which === "art" ? T("No text over the art in the selection.") : which === "plain" ? T("No text on a plain background in the selection.") : T("Nothing to fill."));
       return;
     }
-    let account = null;
-    if (art.length) {
+    if (targets.length) {
       if (!Gen) return;
-      account = Gen.load();
       if (!Gen.ready(account)) {
-        account = await generativeSettings();
-        if (!account || !Gen.ready(account) || app.doc !== doc || doc.state.selection !== selection) return;
+        const ready = await generativeSettings();
+        if (!ready || !Gen.ready(ready) || app.doc !== doc || doc.state.selection !== selection) return;
+        return removeText(which);
       }
       if (!(await agreeToDownload(account)) || app.doc !== doc || doc.state.selection !== selection) return;
       // A paid model, several areas: what it will cost, asked first
       const price = Gen.priceOf(account, account.service, Gen.modelOf(account));
-      if (art.length > 1 && price && !price.free && price.usd > 0) {
+      if (targets.length > 1 && price && !price.free && price.usd > 0) {
         const answer = await dialog({
           title: T("Remove Text"),
-          body: fill(T("{count} areas over the art will be redrawn with {model}, for about {total} billed by {service}."), { count: art.length, model: modelName(account), total: money(price.usd * art.length), service: serviceName(account.service) }),
+          body: fill(T("{count} areas over the art will be redrawn with {model}, for about {total} billed by {service}."), { count: targets.length, model: modelName(account), total: money(price.usd * targets.length), service: serviceName(account.service) }),
           ok: T("Remove Text"),
         });
         if (!answer || app.doc !== doc || doc.state.selection !== selection) return;
       }
     }
-    handOutRemoval(doc, plain, art, account, false);
+    handOutRemoval(doc, plain, targets, account, false, selection);
     // Its work is handed out: the selection goes, so it isn't removed twice
     ops.deselect();
     schedule(false);
@@ -7878,20 +8159,21 @@
   // Remove Text's work on `doc`: plain backgrounds filled now, the art handed to Generative
   // Fill, each area on its own layer in a "Text removed" folder. `patient`: it waits out a
   // service that says too many requests, instead of failing.
-  const handOutRemoval = (doc, plain, art, account, patient) => {
-    if (plain.length) fillPlainAreas(doc, plain, "Remove Text");
-    if (!art.length) return;
+  const handOutRemoval = (doc, plain, targets, account, patient, selection) => {
+    if (plain.length) fillPlainAreas(doc, plain, "Remove Text", Boolean(selection) && !targets.length);
+    if (!targets.length || !account) return;
     const folder = { name: T("Text removed"), id: null };
     const activeIds = doc.state.activeIds.slice();
-    art.forEach((area, index) => {
+    targets.forEach((selection, index) => {
       genJobs.push({
         id: ++genJobCount,
         doc,
-        selection: ops.maskSelection(area.data, area.width, area.height, area.left, area.top, "text"),
+        selection,
+        wholePage: oneGeneration(account),
         activeIds,
         size: [doc.width, doc.height],
         prompt: "",
-        name: fill(T("Text removed {number}"), { number: index + 1 }),
+        name: oneGeneration(account) ? T("One Generation") : fill(T("Text removed {number}"), { number: index + 1 }),
         folder,
         account,
         patient,
@@ -7928,6 +8210,7 @@
         now.service = name;
         now.models[name] = id;
         if (!Gen.save(now)) toast(keyNotKeptText(), true);
+        else refreshDetectedMargin(now);
         genAccountRead.at = -Infinity;
         taskBarKey = "";
         schedule(false);
@@ -7982,6 +8265,29 @@
     const count = pickedDocs().length;
     return { label: "Remove Text on Several Pages…", title: () => (count ? fill(T("Remove Text on {count} Pages…"), { count }) : "Remove Text on Several Pages…"), action: () => startTextBatch() };
   };
+  const chooseDetection = (engine) => {
+    textFind.controller?.abort();
+    TextMask.setEngine(engine);
+    typeMode = engine === "typer";
+    taskBarKey = "";
+    renderOptions();
+    schedule(false);
+  };
+  const engineItem = (engine, label, title) => ({
+    label, title, check: () => TextMask.load().engine === engine, action: () => chooseDetection(engine),
+  });
+  const engineItems = [
+    ...(window.location.protocol === "typer:" ? [engineItem("comic", "Comic Text Detector", () => "Comic Text Detector · Local")] : []),
+    engineItem("typer", "TypeR", () => "TypeR · " + T("Recommended · Local · 68 MB")),
+    engineItem("safink", "SafInk", () => "SafInk · " + T("Local · 117 MB") + " · CC BY-NC 4.0"),
+    engineItem("online", "Online (Temizle API, free)", () => T("Online (Temizle API, free)") + " · SafInk"),
+  ];
+  const detectionTitle = () => engineItems.find((item) => item.check()).title();
+  const detectionHint = () => TextMask.load().engine === "typer" ? T("Designed for TypeR") : T("Filtering by type requires TypeR.");
+  const detectionOptions = () => [
+    { heading: T("Detection engine") }, ...engineItems, { heading: detectionHint() },
+    null, batchItem(),
+  ];
   // Remove Text in the selection's bar, its menu for the part to take
   const removeTextButton = () => {
     const main = document.createElement("button");
@@ -7989,14 +8295,14 @@
     main.className = "ctxbar__gen";
     main.innerHTML = ICON.clean;
     main.append(T("Remove Text"));
-    main.title = T("Plain backgrounds are filled at once, the art is redrawn by Generative Fill");
+    main.title = oneGeneration(Gen.load()) ? oneGenerationHint() : T("Plain backgrounds are filled at once, the art is redrawn by Generative Fill");
     main.addEventListener("click", () => removeText("all"));
     const more = moreButton(T("Remove Text options"), () => [
       { label: "Remove All Text", action: () => removeText("all") },
       { label: "Only Over the Art (Generative Fill)", action: () => removeText("art") },
       { label: "Only on Plain Backgrounds", action: () => removeText("plain") },
       null,
-      batchItem(),
+      ...detectionOptions(),
     ]);
     return [main, more];
   };
@@ -8017,9 +8323,9 @@
       find.type = "button";
       find.className = "ctxbar__gen";
       find.innerHTML = ICON.sparkles;
-      find.append(textFind.running ? T("Finding the text…") : T("Detect Text"));
-      find.disabled = textFind.running;
-      find.addEventListener("click", () => selectText());
+      find.append(textFind.running ? T("Cancel") : T("Detect Text"));
+      find.title = textFind.running ? T("Cancel") + " (Esc)" : detectionTitle() + " · " + detectionHint();
+      find.addEventListener("click", detectOrCancel);
       const line = document.createElement("span");
       line.className = "ctxbar__sep";
       const hide = iconButton("close", T("Hide the contextual task bar"), false, () => setTaskBar(false));
@@ -8027,7 +8333,7 @@
       taskBar.append(taskBarGrip(), find);
       // Detect Text's ▾: Remove Text on several pages, the open ones, those picked in the tabs, or
       // more added from its window, with or without a look at each first
-      const more = moreButton(`${T("Detect Text options")} · ${fill(T("{key} or Shift + click the tabs to pick the pages"), { key: IS_MAC ? "Cmd" : "Ctrl" })}`, () => [batchItem()]);
+      const more = moreButton(`${T("Detect Text options")} · ${fill(T("{key} or Shift + click the tabs to pick the pages"), { key: IS_MAC ? "Cmd" : "Ctrl" })}`, detectionOptions);
       more.disabled = textFind.running;
       taskBar.append(more, line, hide);
     }
@@ -8101,9 +8407,10 @@
     genTray.hidden = false;
     genTray.textContent = "";
     // Remove Text on several pages, above its generations
-    if (textBatch) {
-      textBatchRow();
-      if (!genJobs.length) return;
+    const batchStatus = textBatch ? textBatchRow() : null;
+    if (batchStatus && !genJobs.length) {
+      tickTextBatch(batchStatus);
+      return;
     }
     const running = genJobs.filter((job) => job.state === "drawing" || job.state === "aligning" || job.state === "settling").length;
     const waiting = genJobs.filter((job) => job.state === "waiting").length;
@@ -8140,7 +8447,7 @@
         const text = document.createElement("div");
         text.className = "gentray__text";
         const what = document.createElement("b");
-        what.textContent = job.prompt || T("Remove the text");
+        what.textContent = job.prompt || (job.wholePage ? T("One Generation") : T("Remove the text"));
         const status = document.createElement("span");
         status.textContent = app.docs.length > 1 ? `${job.doc.name} · ${genStatus(job)}` : genStatus(job);
         status.title = status.textContent;
@@ -8164,7 +8471,8 @@
           if (job.kind === "key" || job.kind === "nokey" || job.kind === "adobeauth" || job.kind === "googleauth") actions.appendChild(iconButton("key", T("Generative Fill settings"), false, () => generativeSettings()));
           if (app.docs.includes(job.doc)) {
             actions.appendChild(iconButton("redo", T("Try again"), false, () => {
-              const account = Gen.load();
+              // Retrying a whole page must never send it to a different service.
+              const account = job.wholePage ? job.account : Gen.load();
               if (Gen.isLocal(account.service)) {
                 genJobs.splice(genJobs.indexOf(job), 1);
                 genJobs.push(job);
@@ -8188,8 +8496,9 @@
       });
       genTray.appendChild(list);
       // Seconds and bars move on their own while something is under way
-      if (bars.some(({ job }) => job.state === "drawing" || job.state === "aligning" || (job.state === "waiting" && genWaitLeft(job)))) {
+      if ((batchStatus && textBatch.waitUntil > Date.now()) || bars.some(({ job }) => job.state === "drawing" || job.state === "aligning" || (job.state === "waiting" && genWaitLeft(job)))) {
         genTicker = setInterval(() => {
+          if (batchStatus && textBatch) batchStatus.textContent = textBatchStatus(textBatch);
           bars.forEach(({ job, filled, status }) => {
             filled.style.width = `${Math.round(genFraction(job) * 100)}%`;
             status.textContent = app.docs.length > 1 ? `${job.doc.name} · ${genStatus(job)}` : genStatus(job);
@@ -8197,6 +8506,11 @@
         }, 500);
       }
     }
+    if (batchStatus && !genTicker) tickTextBatch(batchStatus);
+  };
+  // The seconds left before the text detection is asked again, counted down
+  const tickTextBatch = (status) => {
+    if (textBatch && textBatch.waitUntil > Date.now()) genTicker = setInterval(() => { status.textContent = textBatch ? textBatchStatus(textBatch) : ""; }, 1000);
   };
   // On the page: where each generation of this page goes, until it lands
   const genAreas = document.createElementNS("http://www.w3.org/2000/svg", "g");
@@ -8242,7 +8556,7 @@
     if (!promptless) gen.prompt = values.prompt;
     runGenerative();
   };
-  const textSelection = () => Boolean(TextMask && app.doc && app.doc.state.selection && app.doc.state.selection.source === "text");
+  const textSelection = () => Boolean(textStep() || (TextMask && app.doc?.state.selection?.source === "text"));
   const buildSelectionBar = () => {
     const separator = () => {
       const line = document.createElement("span");
@@ -8259,14 +8573,22 @@
     deselect.className = "ctxbar__gen";
     deselect.textContent = T("Deselect");
     deselect.title = `${T("Deselect")} (${keyLabel("Cmd+D")})`;
-    deselect.addEventListener("click", () => ops.deselect());
-    if (!Gen) {
+    deselect.addEventListener("click", () => app.doc.state.selection ? ops.deselect() : ops.quietSelection(null, "Deselect"));
+    const step = textStep();
+    if (step) taskBar.append(typeChecks(step));
+    else if (textSelection() && TextMask.load().engine !== "typer") {
+      const note = document.createElement("small");
+      note.className = "text-engine-note";
+      note.textContent = detectionHint();
+      taskBar.append(note);
+    }
+    if (!Gen || (step && !app.doc.state.selection)) {
       taskBar.append(deselect, separator(), hide);
       return;
     }
     const account = Gen.load();
     const modelButtons = () => {
-      const buttons = [genModelButton(account)];
+      const buttons = generationControls(account);
       if (Gen.isLocal(account.service)) buttons.push(localModels.control(Gen.modelOf(account), "toolbar"));
       return buttons;
     };
@@ -8343,19 +8665,19 @@
   const placeSelectionBar = () => {
     const doc = app.doc;
     const selection = doc && doc.state.selection;
-    if (!selection && TextMask && TEXT_BAR_TOOLS.has(app.tool) && doc && !doc.state.quickMask && !gesture && !polygon && !transformOf() && !cropOf() && !warpedLayer() && !pixelsOnly()) {
+    if (!selection && !textStep() && TextMask && TEXT_BAR_TOOLS.has(app.tool) && doc && !doc.state.quickMask && !gesture && !polygon && !transformOf() && !cropOf() && !warpedLayer() && !pixelsOnly()) {
       placeTextBar(doc);
       return;
     }
     // A selection being generated has nothing left to ask: the bar leaves the tray in view, and
     // comes back once it's over, or with the next selection
     const generating = selection && genJobs.some((job) => job.from === selection && job.state !== "done" && job.state !== "failed");
-    if (!selection || generating || doc.state.quickMask || gesture || polygon || transformOf() || cropOf() || warpedLayer()) {
+    if ((!selection && !textStep()) || generating || doc.state.quickMask || gesture || polygon || transformOf() || cropOf() || warpedLayer()) {
       taskBar.hidden = true;
       return;
     }
     const account = Gen && genAccount();
-    const key = JSON.stringify(["selection", textSelection(), gen.open, settings.spellcheck, Boolean(Gen), Boolean(Gen) && [account.service, Gen.modelOf(account), account.custom]]);
+    const key = JSON.stringify(["selection", textSelection(), tokenOf(textStep()), gen.open, settings.spellcheck, Boolean(Gen), Boolean(Gen) && [account.service, Gen.modelOf(account), account.custom, account.oneGeneration]]);
     if (key !== taskBarKey) {
       const typing = taskBar.contains(document.activeElement) && document.activeElement.tagName === "INPUT";
       taskBarKey = key;
@@ -8364,7 +8686,7 @@
       taskBar.prepend(taskBarGrip());
     }
     taskBar.hidden = false;
-    const b = selection.bounds;
+    const b = selection?.bounds || { left: 0, top: 0, right: doc.width, bottom: doc.height };
     const [x0, y0] = toScreen(b.left, b.top);
     const [x1, y1] = toScreen(b.right, b.bottom);
     // Clear of the generations' tray when there's room above the selection
@@ -8377,18 +8699,37 @@
     const find = document.createElement("button");
     find.type = "button";
     find.className = "btn btn--small";
-    find.textContent = textFind.running ? T("Finding the text…") : T("Detect Text");
-    find.disabled = textFind.running;
-    find.addEventListener("click", () => selectText());
-    return find;
+    find.textContent = textFind.running ? T("Cancel") : T("Detect Text");
+    find.title = textFind.running ? T("Cancel") + " (Esc)" : detectionTitle() + " · " + detectionHint();
+    if (!TextMask.available()) {
+      find.classList.add("is-unavailable");
+      find.setAttribute("aria-disabled", "true");
+      find.title = T("Detect Text isn't available for the moment. Try again later.");
+    }
+    find.addEventListener("click", detectOrCancel);
+    const buttons = document.createDocumentFragment();
+    buttons.append(find, moreButton(T("Detect Text options"), detectionOptions));
+    return buttons;
   };
+  // The text detection gone or back: the bars follow
+  if (TextMask) {
+    TextMask.watch(() => {
+      taskBarKey = "";
+      renderOptions();
+      schedule(false);
+    });
+  }
+
   /* ----------------------- Remove Text on several pages ----------------------- */
 
-  // Detect Text then Remove Text, page after page. The detector reads one page at a time.
-  // The art goes to Generative Fill. Start Now removes the text of each page as soon
+  // Detect Text then Remove Text, page after page, alongside the work. The text detection reads
+  // one page at a time and, told too many pages, waits and asks again; the art goes to
+  // Generative Fill, whose tray follows it all. Start Now removes the text of each page as soon
   // as it's found. Review Page by Page brings the pages forward one at a time, their text
   // selected, to correct the selection before Remove Text, Next Page hands it over.
   const TEXT_BATCH_STORE = "typer.web.textBatch";
+  // How many times a page is asked again when the text detection is busy or out of reach
+  const TEXT_BATCH_TRIES = 8;
   let textBatch = null;
   const textBatchSaved = () => {
     try {
@@ -8524,7 +8865,11 @@
     const saving = document.createElement("p");
     saving.className = "tbatch__saving";
     saving.textContent = T("Chapter pages are saved as PSD beside the originals and closed.");
-    body.append(intro, head, list, adding, saving);
+    intro.textContent += " " + detectionTitle();
+    body.append(intro);
+    if (TextMask.load().engine === "typer") body.append(typeChecks());
+    else intro.textContent += " · " + detectionHint();
+    body.append(head, list, adding, saving);
     let inputs = null;
     let buttons = [];
     const sync = () => {
@@ -8535,6 +8880,11 @@
       all.indeterminate = count > 0 && count < pages.length;
       buttons.forEach((button) => { button.disabled = !count; });
       if (inputs && inputs.model) inputs.model.disabled = inputs.which.value === "plain";
+      if (inputs?.once) {
+        const hidden = inputs.model.disabled || !inputs.model.value.startsWith("gemini|");
+        inputs.once.parentElement.hidden = hidden;
+        inputs.once.parentElement.nextElementSibling.hidden = hidden;
+      }
     };
     all.addEventListener("change", () => {
       pages.forEach(({ box }) => { box.checked = all.checked; });
@@ -8545,6 +8895,7 @@
     const current = Gen ? `${account.service}|${Gen.modelOf(account)}` : "";
     const fields = [{ id: "which", label: T("Text to remove"), value: Gen ? (["all", "art", "plain"].includes(saved.which) ? saved.which : "all") : "plain", options: Gen ? [["all", T("All the text")], ["art", T("Only Over the Art (Generative Fill)")], ["plain", T("Only on Plain Backgrounds")]] : [["plain", T("Only on Plain Backgrounds")]] }];
     if (Gen) fields.push({ id: "model", label: T("Generative Fill"), value: choices.some(([id]) => id === saved.model) ? saved.model : current, options: choices, hint: (value) => removalPrice(accountFor(value)) });
+    if (Gen?.SERVICES.gemini) fields.push({ id: "once", type: "checkbox", checked: account.oneGeneration, label: T("One Generation"), hint: oneGenerationHint });
     const answer = (values, review) => {
       const docs = pages.filter(({ box, doc, ref }) => box.checked && (ref ? chapter && chapter.pages.includes(ref) : app.docs.includes(doc))).map(({ doc, ref }) => (ref ? { ref } : { doc }));
       if (!values || !docs.length) {
@@ -8558,7 +8909,7 @@
       } catch (error) {
         // Asked again next time
       }
-      resolve({ docs, which, model, review });
+      resolve({ docs, which, model, review, once: inputs.once?.checked });
     };
     dialog({
       title: T("Remove Text on Several Pages"),
@@ -8569,6 +8920,7 @@
       ready: (found) => {
         inputs = found;
         inputs.which.addEventListener("change", sync);
+        inputs.model?.addEventListener("change", sync);
       },
     }).then((values) => answer(values, Boolean(values && values.also)));
     ui.modal.classList.add("modal--tbatch");
@@ -8585,20 +8937,27 @@
       return;
     }
     if (!app.docs.length) return;
+    if (!TextMask.available()) {
+      toast(T("Detect Text isn't available for the moment. Try again later."));
+      return;
+    }
     const choice = await askTextBatch(preset.length ? preset : null);
     if (!choice || textBatch) return;
+    const detection = TextMask.load();
     // The chapter's pages are saved where they are: asked now, while the click that started it
     // still allows the browser to ask
     await allowBatchSaves(choice.docs.filter((item) => item.ref).map((item) => item.ref));
     let account = null;
     if (Gen && choice.which !== "plain") {
       account = accountFor(choice.model);
-      if (!Gen.ready(account)) {
+      // One Generation may finish every page locally, even without a Google session.
+      if (!(account.service === "gemini" && choice.once) && !Gen.ready(account)) {
         await generativeSettings();
         // The keys as they're now, the model as chosen
         account = accountFor(choice.model);
         if (!Gen.ready(account)) return;
       }
+      if (account.service === "gemini") account.oneGeneration = choice.once;
       if (!(await agreeToDownload(account))) return;
     }
     // A page of the chapter opened meanwhile is an open page like the others
@@ -8610,11 +8969,14 @@
     const batch = {
       // `ref`: a page of the chapter no tab showed, opened by the batch (`opened`) when its turn
       // comes, saved and closed once done
-      pages: items.map((item) => ({ doc: item.doc || null, ref: item.ref || null, opened: false, state: "waiting", mask: null, message: "" })),
+      pages: items.map((item) => ({ doc: item.doc || null, ref: item.ref || null, opened: false, state: "waiting", tries: 0, mask: null, message: "" })),
+      detection,
       review: choice.review,
       which: choice.which,
       account,
       at: 0,
+      waitUntil: 0,
+      waitKind: "",
       controller: new AbortController(),
       // While reviewing, a drawn selection adds to the text found rather than replacing it, and a
       // click on a text leaves it out: with a selection tool, given back at the end with the
@@ -8854,11 +9216,13 @@
           ops.dropDetached(detached);
           detached = null;
         }
-        const found = await TextMask.detect(pixels, { confidence: TextMask.load().confidence, signal: batch.controller.signal });
+        const found = await detectPage(doc, pixels, { ...batch.detection, signal: batch.controller.signal });
         if (textBatch !== batch) return;
         // Skipped meanwhile, or closed
         if (page.state !== "finding") continue;
-        page.mask = TextMask.dilate(TextMask.bridge(found.mask, pixels.data, pixels.width, pixels.height), pixels.width, pixels.height, textGrow(doc));
+        page.mask = batch.detection.engine === "comic" ? grownTextMask(found.mask, pixels, doc, oneGeneration(batch.account))
+          : detectedMask(pixels, found, batch.detection.types, oneGeneration(batch.account));
+        if (batch.review && found.blocks) page.found = found;
         page.cores = found.mask;
         page.state = "found";
         if (!batch.review) await removeFoundText(batch, page);
@@ -8866,9 +9230,22 @@
         if (detached) ops.dropDetached(detached);
         if (textBatch !== batch || (error && error.name === "AbortError")) return;
         if (page.state !== "finding") continue;
+        const kind = error && error.kind;
+        if ((kind === "quota" || kind === "network") && page.tries < TEXT_BATCH_TRIES) {
+          page.tries += 1;
+          page.state = "waiting";
+          const wait = Math.min(300, error.retry || 20 * 2 ** (page.tries - 1));
+          batch.waitUntil = Date.now() + wait * 1000;
+          batch.waitKind = kind;
+          renderGenTray();
+          schedule(false);
+          await batchSleep(wait * 1000, batch.controller.signal);
+          batch.waitUntil = 0;
+          continue;
+        }
         console.warn("TypeR web: Detect Text failed on a page", error);
         page.state = "failed";
-        page.message = textMaskMessage(error);
+        page.message = textMaskMessage(error, batch.detection.engine);
       }
       renderGenTray();
       schedule(false);
@@ -8876,10 +9253,9 @@
     if (!batch.review) finishTextBatch(batch);
   };
   // What a page's text becomes: plain backgrounds filled, the art handed to Generative Fill
-  const removeBatchAreas = (batch, page, areas) => {
-    const plain = batch.which === "art" ? [] : areas.filter((area) => area.plain);
-    const art = batch.which === "plain" || !batch.account ? [] : areas.filter((area) => !area.plain);
-    handOutRemoval(page.doc, plain, art, batch.account, true);
+  const removeBatchAreas = (batch, page, selection, mask) => {
+    const { plain, targets } = removalTargets(page.doc, batch.which, batch.account, selection, mask);
+    handOutRemoval(page.doc, plain, targets, batch.account, true, selection);
     page.state = "done";
   };
   // Start Now: the text found is removed at once, once nothing is under way on that page
@@ -8899,7 +9275,7 @@
       page.message = T("The page changed size meanwhile.");
       return;
     }
-    removeBatchAreas(batch, page, selectionAreas(doc, mask, ops.reshapePage(null, doc)));
+    removeBatchAreas(batch, page, null, mask);
   };
   const finishTextBatch = (batch, stopped) => {
     if (textBatch !== batch) return;
@@ -8928,6 +9304,8 @@
   };
   // The tray's row: how far it got, what it's doing, and Stop
   const textBatchStatus = (batch) => {
+    const left = Math.ceil((batch.waitUntil - Date.now()) / 1000);
+    if (left > 0) return fill(T(batch.waitKind === "network" ? "The text detection couldn't be reached: trying again in {seconds} s" : "Too many pages sent to the text detection: trying again in {seconds} s"), { seconds: left });
     if (batch.review) {
       const page = batch.pages[batch.at];
       return page && app.doc !== page.doc ? fill(T("Page {number} of {count} waits for your review"), { number: batch.at + 1, count: batch.pages.length }) : fill(T("Reviewing page {number} of {count}"), { number: batch.at + 1, count: batch.pages.length });
@@ -8960,6 +9338,7 @@
     actions.appendChild(iconButton("close", T("Stop"), false, () => finishTextBatch(batch, true)));
     row.append(text, actions);
     genTray.appendChild(row);
+    return status;
   };
 
   /* ---- Review Page by Page ---- */
@@ -8990,7 +9369,7 @@
       const doc = page.doc;
       const selection = doc.state.quickMask ? null : doc.state.selection;
       if (!skip && selection) {
-        removeBatchAreas(batch, page, selectionAreas(doc, ops.selectionFullMask(selection), ops.reshapePage()));
+        removeBatchAreas(batch, page, selection);
         ops.deselect();
       } else {
         page.state = "skipped";
@@ -8998,7 +9377,7 @@
       }
     } else if (page && page.state === "review") return;
     else if (page && page.state !== "done" && page.state !== "failed") page.state = "skipped";
-    if (page) page.mask = page.cores = null;
+    if (page) page.mask = page.cores = page.found = null;
     batch.at += 1;
     // A page closed meanwhile is passed by; the chapter's closed pages open when they come
     while (batch.at < batch.pages.length && !(batch.pages[batch.at].ref && !batch.pages[batch.at].doc) && !app.docs.includes(batch.pages[batch.at].doc)) {
@@ -9046,9 +9425,11 @@
       }
       page.state = "review";
       fitUnderReviewBar(doc);
-      if (mask.some((value) => value)) {
-        ops.quietSelection(ops.fullMaskSelection(mask, "text"), "Detect Text");
-        if (cores) textCores.set(doc, cores);
+      if (page.found?.blocks.length) {
+        typedSelection({ found: page.found, blocks: page.found.blocks, types: batch.detection.types, once: oneGeneration(batch.account) });
+        page.found = null;
+      } else if (mask.some((value) => value)) {
+        selectDetectedMask(doc, mask, cores, oneGeneration(batch.account));
       } else toast(T("No text found on this page."));
       renderGenTray();
       schedule(false);
@@ -9075,6 +9456,7 @@
   ui.stage.appendChild(reviewBar);
   ["pointerdown", "dblclick", "wheel", "contextmenu"].forEach((type) => reviewBar.addEventListener(type, (event) => event.stopPropagation()));
   let reviewBarKey = "";
+  let reviewTick = 0;
   // Add and Subtract: the selection tools draw on the text found, the lasso when none is held
   const reviewMode = (mode) => {
     app.selectionMode = mode;
@@ -9083,7 +9465,7 @@
     reviewBarKey = "";
     schedule(false);
   };
-  const buildReviewBar = (batch, page) => {
+  const buildReviewBar = (batch, page, left) => {
     reviewBar.textContent = "";
     const separator = () => {
       const line = document.createElement("span");
@@ -9097,14 +9479,15 @@
     reviewBar.append(count, separator());
     if (page.state === "review") {
       // How to correct it, said on hover: the bar stays short, over as little of the page as can be
-      const hint = Shell.touch ? T("Draw to add, tap a text to leave it") : T("Draw to add, Alt to take away, click a text to leave it");
+      const hint = textStep() ? T("Click a block to change its type or remove it.") : Shell.touch ? T("Draw to add, tap a text to leave it") : T("Draw to add, Alt to take away, click a text to leave it");
       const add = iconButton("modeAdd", `${T("Add to selection")} · ${hint}`, app.selectionMode !== "subtract", () => reviewMode("add"));
       const take = iconButton("modeSub", `${T("Subtract from selection")} · ${hint}`, app.selectionMode === "subtract", () => reviewMode("subtract"));
+      if (textStep()) reviewBar.append(typeChecks(textStep()));
       reviewBar.append(add, take);
     } else {
       const state = document.createElement("span");
       state.className = "reviewbar__hint";
-      state.textContent = page.state === "failed" ? page.message : T("Finding the text…");
+      state.textContent = left > 0 ? textBatchStatus(batch) : page.state === "failed" ? page.message : T("Finding the text…");
       state.title = state.textContent;
       reviewBar.append(state);
     }
@@ -9133,12 +9516,18 @@
       return;
     }
     const batch = textBatch;
-    const key = JSON.stringify([batch.at, page.state, app.selectionMode, page.message]);
+    const left = Math.max(0, Math.ceil((batch.waitUntil - Date.now()) / 1000));
+    const key = JSON.stringify([batch.at, page.state, tokenOf(textStep()), app.selectionMode, left, page.message]);
     if (key !== reviewBarKey) {
       reviewBarKey = key;
-      buildReviewBar(batch, page);
+      buildReviewBar(batch, page, left);
     }
     reviewBar.hidden = false;
+    // Its countdown, while the text detection makes it wait
+    if (left > 0 && !reviewTick) reviewTick = setTimeout(() => {
+      reviewTick = 0;
+      schedule(false);
+    }, 1000);
   };
 
   // Over a selection made by Detect Text, in the review or not: the text a click would leave out,
@@ -9147,6 +9536,46 @@
   reviewMarks.className = "review-marks";
   reviewMarks.hidden = true;
   ui.stage.appendChild(reviewMarks);
+  const blockLayer = document.createElement("div");
+  blockLayer.className = "review-marks";
+  ui.stage.appendChild(blockLayer);
+  let shownStep;
+  const placeBlocks = (step) => {
+    blockLayer.hidden = !step;
+    if (!step) {
+      if (shownStep) blockLayer.replaceChildren();
+      shownStep = null;
+      return;
+    }
+    if (shownStep !== step) {
+      shownStep = step;
+      blockLayer.replaceChildren();
+      for (const block of step.blocks) {
+        const frame = document.createElement("button");
+        frame.type = "button";
+        frame.className = "text-block";
+        frame.dataset.kind = block.type;
+        frame.setAttribute("aria-pressed", step.types[block.type]);
+        frame.title = typeLabel(block.type) + " · " + T("Click a block to change its type or remove it.") + " (1–4)";
+        frame.dataset.letter = typeLetters[block.type];
+        frame.setAttribute("aria-label", frame.title);
+        frame.addEventListener("pointerdown", (event) => {
+          if (event.button === 0 && !event.altKey && !event.shiftKey && !spacing && !moveLent(event)) event.stopPropagation();
+        });
+        frame.addEventListener("click", (event) => {
+          if (!event.altKey && !event.shiftKey && !spacing && !moveLent(event)) blockMenu(event, step, block);
+        });
+        blockLayer.append(frame);
+      }
+    }
+    const { zoom } = view();
+    step.blocks.forEach((block, i) => {
+      const [x, y] = toScreen(block.left, block.top);
+      Object.assign(blockLayer.children[i].style, {
+        left: x + "px", top: y + "px", width: (block.right - block.left) * zoom + "px", height: (block.bottom - block.top) * zoom + "px",
+      });
+    });
+  };
   let marks = { selection: null, areas: [], hover: null, review: false };
   // Painted over the text's own pixels, edged: a box around it would take in the texts beside it
   const markBox = document.createElement("canvas");
@@ -9208,6 +9637,13 @@
   // by hand; in the review, whatever is drawn is split into areas too
   const placeReviewMarks = (page) => {
     const doc = page ? page.doc : app.doc;
+    const step = textStep();
+    placeBlocks(step && !doc.state.quickMask && !gesture && !polygon && !transformOf() && !cropOf() && !warpedLayer() ? step : null);
+    if (step) {
+      reviewMarks.hidden = true;
+      marks.selection = null;
+      return;
+    }
     const shown = page ? page.state === "review" : textSelection() && !transformOf() && !cropOf() && !warpedLayer();
     const selection = shown && !doc.state.quickMask && !gesture && !polygon ? doc.state.selection : null;
     if (!selection) {
@@ -18746,7 +19182,7 @@
           try {
             if (!TextMask) throw new Error(T("Local text detection is unavailable."));
             const page = ops.reshapePage(null, prepared);
-            const found = await TextMask.detect(page, { confidence: TextMask.load().confidence });
+            const found = await TextMask.detect(page, { engine: "comic" });
             mask = grownTextMask(found.mask, page, prepared);
           } catch (error) {
             console.warn("TypeR web: Prepare CLRD text detection failed", error);
@@ -22954,6 +23390,7 @@
       { label: "Fill with Background Colour", keys: "Cmd+Backspace", enabled: () => hasSelection() || Boolean(maskPainting()) || fillsTexts(), action: () => fillSelectionCheck(toRgb(app.bg)) },
       { label: "Content-Aware Fill…", keys: "Shift+Backspace", enabled: hasSelection, action: contentAwareFill },
       { label: "Generative Fill…", enabled: () => Boolean(Gen) && hasSelection(), action: openGenerative },
+      ...(Gen?.SERVICES.gemini ? [{ label: "One Generation", keys: "Alt+Shift+G", enabled: () => genAccount().service === "gemini", check: () => oneGeneration(genAccount()), action: toggleOneGeneration }] : []),
       ...(TextMask ? [{ label: "Remove Text on Several Pages…", enabled: hasDoc, action: startTextBatch }] : []),
       { label: "Clear", keys: "Backspace", enabled: () => hasSelection() || hasLayer(), action: () => clearOrDelete() },
       // What the Pen's path becomes (pen.js): also in the Pen's options bar, and on a right click
@@ -23112,7 +23549,7 @@
       { label: "Inverse", keys: "Shift+Cmd+I", enabled: hasSelection, action: () => ops.invert() },
       null,
       { label: "Colour Range…", id: "Color Range…", enabled: hasDoc, action: () => openColorRange() },
-      ...(TextMask ? [{ label: "Text", id: "Select: Text", enabled: () => hasDoc() && !textFind.running, action: () => selectText() }] : []),
+      ...(TextMask ? [{ label: "Text", id: "Select: Text", enabled: () => hasDoc() && !textFind.running && TextMask.available(), action: () => selectText() }, { label: "Detection engine", submenu: engineItems }] : []),
       null,
       { label: "Expand…", enabled: hasSelection, action: () => askRadius(T("Expand selection"), (r) => ops.grow(r)) },
       { label: "Contract…", enabled: hasSelection, action: () => askRadius(T("Contract selection"), (r) => ops.grow(-r)) },
@@ -24224,6 +24661,7 @@
       row.type = "button";
       row.className = "menu__item";
       row.setAttribute("role", "menuitem");
+      if (item.tooltip) row.title = item.tooltip;
       const label = document.createElement("span");
       label.textContent = item.check ? `${item.check() ? "✓ " : "   "}${menuLabel(item)}` : menuLabel(item);
       // A colour label's swatch, before its name
@@ -24607,6 +25045,26 @@
         if (on) file.action();
       }
       return;
+    }
+    if (!fromPanel && !command && !event.shiftKey && !event.defaultPrevented && (textStep() || textFind.controller) && !typerShortcutFor(event)) {
+      const digit = /^(Digit|Numpad)[1-4]$/.test(event.code) ? Number(event.code.slice(-1)) - 1 : -1;
+      const chosen = contextMenu?.textBlock;
+      if (chosen && !event.altKey && (digit >= 0 || event.key === "Delete" || event.key === "Backspace")) {
+        event.preventDefault();
+        closeContextMenu();
+        editBlock(chosen.step, chosen.block, digit);
+        return;
+      }
+      if (!inMenu && event.altKey && digit >= 0 && textStep() && !pageBusy()) {
+        event.preventDefault();
+        if (!event.repeat) toggleType(digit);
+        return;
+      }
+      if (!inMenu && event.key === "Escape" && textFind.controller && !pageBusy()) {
+        event.preventDefault();
+        textFind.controller.abort();
+        return;
+      }
     }
     const key = event.key.toLowerCase();
     // TypeR's cleaning layers shortcut: Windows browsers would open their history
@@ -25350,6 +25808,7 @@
     if ((app.tool === "move" || app.tool === "text") && optionsSignature() !== optionsShown) renderOptions();
   };
   PS.on((type, detail) => {
+    if (type === "history") syncTextStep();
     if (type === "saved" || type === "history" || type === "document") watchSpreads(type, detail);
     if (type === "saved" || type === "document") watchSplits(type, detail);
     // Part of a page during a drag or a stroke: nothing else can have changed, so nothing

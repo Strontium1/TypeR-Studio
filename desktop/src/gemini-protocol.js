@@ -214,7 +214,11 @@ const usageRequest = (session) => {
 };
 // A drawn picture's address at the size Gemini drew it (about four megapixels), its size options
 // taken off: Google's own address shows it smaller
-const nativeUrl = (url) => `${url.replace(/=[\w-]*$/, "")}=s0`;
+const nativeUrl = (url, png = false) => {
+  const address = new URL(url);
+  address.pathname = address.pathname.replace(/=[\w-]*$/, "") + (png ? "=s0-rp" : "=s0");
+  return address.href;
+};
 
 const readUsage = (text) => {
   const body = readRpc(text, RPC.usage);

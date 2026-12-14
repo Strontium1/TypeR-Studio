@@ -243,11 +243,14 @@ const createGeminiWeb = ({ changed = () => {}, parent = () => null } = {}) => {
     if (reply.error) throw protocol.errorOf(reply.error);
     const image = reply.images[0];
     if (!image) throw new GeminiError("noimage", reply.text ? reply.text.slice(0, 300) : "Gemini answered without a picture.");
-    // The picture as Gemini drew it, then Download full size's, then the chat's at 2,048 pixels
-    try {
-      return await download(protocol.nativeUrl(image.url), signal);
-    } catch (error) {
-      if (signal.aborted) throw error;
+    // At native size, prefer PNG to avoid another JPEG pass over the line art and screentones.
+    // Some temporary chats have no separate "Download full size" link.
+    for (const png of [true, false]) {
+      try {
+        return await download(protocol.nativeUrl(image.url, png), signal);
+      } catch (error) {
+        if (signal.aborted) throw error;
+      }
     }
     if (image.id && reply.cid && reply.rid && reply.rcid) {
       try {

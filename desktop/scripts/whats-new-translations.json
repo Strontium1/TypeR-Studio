@@ -1,5 +1,6 @@
 {
   "en": {
+    "d4bbe74895b1": "TypeR enables One Generation (Alt+Shift+G) by default when you use the Gemini app. Remove Text uses at most one generation per page and none for plain backgrounds. You can edit the prompt in Generative Fill settings",
     "5a295110e11a": "PSD files saved by TypeR open in Photoshop without an error",
     "84575b9cd682": "The caret and the selection sit right on the letters",
     "78e7db038821": "Faster on big pages, lighter on memory, and a chapter workflow",
@@ -15,6 +16,7 @@
     "555a81522e60": "Scale text box with size is now an option for paragraph text, under Size in the Character panel"
   },
   "fr": {
+    "d4bbe74895b1": "Le mode « Une seule génération par page » (Alt+Maj+G) est activé par défaut avec l’application Gemini. Effacer le texte utilise au maximum une génération par page et aucune sur les fonds unis. Vous pouvez modifier le prompt dans les réglages du Remplissage génératif",
     "2426e6b1a4e8": "Remplissage génératif avec LaMa Manga, calculé sur l’appareil",
     "e1dec517df79": "Export des pages en WebP, une à une ou avec Enregistrer par lot",
     "5a295110e11a": "Les PSD enregistrés par TypeR s’ouvrent dans Photoshop sans erreur",
