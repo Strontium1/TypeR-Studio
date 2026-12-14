@@ -16818,6 +16818,25 @@
       const doc = of || app.doc;
       return doc && selection ? fullMaskOf(doc, selection) : null;
     },
+    selectionCrop(page, selection, doc) {
+      const box = selectionBox(doc, selection);
+      const { left, top, right, bottom } = box;
+      const width = right - left;
+      const height = bottom - top;
+      if (!width || !height) return null;
+      const inside = selection.mask ? boxMaskOf(doc, selection, box) : null;
+      const data = new Uint8ClampedArray(width * height * 4);
+      for (let y = 0; y < height; y++) {
+        const start = ((top + y) * page.width + left) * 4;
+        data.set(page.data.subarray(start, start + width * 4), y * width * 4);
+      }
+      if (inside) {
+        for (let i = 0; i < inside.length; i++) {
+          if (!inside[i]) data.fill(255, i * 4, i * 4 + 4);
+        }
+      }
+      return { data, width, height, left, top, inside };
+    },
     fullMaskSelection(full, source, of) {
       const doc = of || app.doc;
       return doc ? fromFullMask(doc, full, source) : null;

@@ -476,14 +476,23 @@
     const x = Math.max(0, box.left - grow), y = Math.max(0, box.top - grow);
     const w = Math.min(page.width, box.right + grow) - x, h = Math.min(page.height, box.bottom + grow) - y;
     const letters = letterMask(page, box);
+    const stride = box.right - box.left;
+    // A prediction in a lasso hole must not grow back into the selection or
+    // leave a clickable block for a region that wasn't sent to the model.
+    if (page.inside) {
+      for (let j = 0; j < box.bottom - box.top; j++) {
+        const row = (j + box.top) * page.width + box.left;
+        for (let i = 0; i < stride; i++) letters[j * stride + i] &= page.inside[row + i];
+      }
+      if (!letters.some(Boolean)) return null;
+    }
     if (!grow) return { ...box, x, y, w, h, mask: letters };
     const mask = new Uint8Array(w * h);
-    const stride = box.right - box.left;
     for (let j = 0; j < box.bottom - box.top; j++) {
       mask.set(letters.subarray(j * stride, (j + 1) * stride), (j + box.top - y) * w + box.left - x);
     }
     return { ...box, x, y, w, h, mask: dilate(mask, w, h, grow) };
-  });
+  }).filter(Boolean);
   const correctBlock = (blocks, block, type) => type < 0
     ? blocks.filter((b) => b !== block)
     : blocks.map((b) => b === block ? { ...b, type } : b);
