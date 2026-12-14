@@ -7812,9 +7812,8 @@
 
   /* --------------------------- Detect Text, Remove Text --------------------------- */
 
-  // Select > Text: the page, without its texts, goes to the text detection model; where it
-  // finds letters becomes the selection, a little grown so their edges and outlines go too. Its
-  // answer is kept while the page's pixels don't change: asking again costs nothing.
+  // Select > Text sends only the active selection to the chosen detector. With no
+  // selection, reuse the whole-page result while the page's pixels don't change.
   const textFind = { running: false, landing: false, controller: null };
   // Background pages drop their sampled pixels. Their immutable layer signature
   // survives, so switching tabs neither keeps an RGBA copy nor loses corrections.
@@ -7839,14 +7838,16 @@
   // of a sound effect. Grow only the detection, before applying any hand edits.
   const detectedMask = (doc, found, types, once) => {
     const extra = once ? 3 : 0;
-    if (!found.blocks) return TextMask.dilate(found.mask, doc.width, doc.height, textGrow(doc) + extra);
-    const full = TextMask.combineBlocks(doc, found.blocks, types);
-    return extra ? TextMask.dilate(full, doc.width, doc.height, extra) : full;
+    const size = found.crop || doc;
+    const mask = found.blocks ? TextMask.combineBlocks(size, found.blocks, types) : found.mask;
+    const grow = found.blocks ? extra : textGrow(doc) + extra;
+    const grown = grow ? TextMask.dilate(mask, size.width, size.height, grow) : mask;
+    return placeTextCrop(grown, found.crop, doc);
   };
   const typedSelection = (step, coalesce) => {
     const doc = app.doc;
     const { blocks, types, found } = step;
-    const full = detectedMask(doc, { blocks }, types, step.once);
+    const full = detectedMask(doc, step, types, step.once);
     if (step.edits) {
       for (const [start, end, value] of step.edits) full.fill(value, start, end);
     }
@@ -7860,11 +7861,11 @@
   // A mode change after Detect Text updates the visible selection from the same raw
   // detection. Never repeatedly dilate the current selection or grow a manual lasso.
   const detectedSelections = new WeakMap();
-  const selectDetectedMask = (doc, full, cores, once, coalesce) => {
+  const selectDetectedMask = (doc, full, { mask, crop }, once, coalesce) => {
     const selection = ops.fullMaskSelection(full, "text");
     ops.quietSelection(selection, "Detect Text", coalesce);
-    textCores.set(doc, cores);
-    if (selection) detectedSelections.set(selection, { mask: cores, once });
+    textCores.set(doc, placeTextCrop(mask, crop, doc));
+    if (selection) detectedSelections.set(selection, { mask, once, crop });
   };
   const refreshDetectedMargin = (account) => {
     const doc = app.doc;
@@ -7876,7 +7877,7 @@
       return;
     }
     const found = detectedSelections.get(doc.state.selection);
-    if (found && found.once !== once) selectDetectedMask(doc, detectedMask(doc, found, null, once), found.mask, once, "text-margin");
+    if (found && found.once !== once) selectDetectedMask(doc, detectedMask(doc, found, null, once), found, once, "text-margin");
   };
   // Follow Undo/Redo, and remember additions and subtractions separately from
   // the generated masks. A new, unrelated selection ends block editing.
@@ -7995,6 +7996,7 @@
   };
   const placeTextCrop = (mask, crop, page) => {
     if (!crop) return mask;
+    clipTextCrop(mask, crop);
     const full = new Uint8Array(page.width * page.height);
     for (let y = 0; y < crop.height; y++) {
       const start = y * crop.width;
@@ -8015,8 +8017,8 @@
     const { confidence, engine, types } = TextMask.load();
     typeMode = engine === "typer";
     const selection = doc.state.selection;
-    const crop = engine === "comic" && selection ? ops.selectionCrop(page, selection, doc) : null;
-    if (engine === "comic" && selection && !crop) return;
+    const crop = selection ? ops.selectionCrop(page, selection, doc) : null;
+    if (selection && !crop) return;
     let found;
     textFind.controller = new AbortController();
     textFind.running = true;
@@ -8025,15 +8027,20 @@
     renderOptions();
     schedule(false);
     try {
-      if (crop) {
-        found = await TextMask.detect(crop, { engine, confidence, signal: textFind.controller.signal, referenceSize: textSize(doc) });
-        clipTextCrop(found.mask, crop);
-      } else found = await detectPage(doc, page, {
+      const options = {
         confidence, engine, signal: textFind.controller.signal,
         progress: ({ phase, loaded, total }) => task.say(onPage(phase === "download"
           ? fill(T("Downloading the model… {percent} %"), { percent: Math.floor(100 * loaded / total) })
           : T("Finding the text…"), doc)),
-      });
+      };
+      if (crop) {
+        // Keep crop coordinates through filtering and margin changes. Never cache
+        // a partial answer as a whole page or hold its RGBA pixels in history.
+        found = await TextMask.detect(crop, { ...options, grow: textGrow(doc), referenceSize: textSize(doc) });
+        const { left, top, width, height, inside } = crop;
+        found.crop = { left, top, width, height, inside };
+        if (found.mask) clipTextCrop(found.mask, crop);
+      } else found = await detectPage(doc, page, options);
       if (engine === "comic") console.info(`TypeR web: local text detection finished in ${found.seconds.toFixed(2)} s (${found.device})`);
     } catch (error) {
       if (error?.name !== "AbortError") {
@@ -8063,17 +8070,15 @@
     if (ops.reshapePage().key !== page.key || page.width !== doc.width || page.height !== doc.height || TextMask.load().engine !== engine) return;
     const once = oneGeneration(Gen && Gen.load());
     if (found.blocks) {
-      if (!found.blocks.length) return toast(T("No text found on this page."));
+      if (!found.blocks.length) return toast(crop ? T("No text found in the selection.") : T("No text found on this page."));
       gen.open = false;
-      typedSelection({ found, blocks: found.blocks, types, once });
+      typedSelection({ found, blocks: found.blocks, crop: found.crop, types, once });
       return;
     }
-    const mask = placeTextCrop(found.mask, crop, page);
     let grown;
     if (engine === "comic") {
       const input = crop || page;
       const expanded = grownTextMask(found.mask, input, doc, once);
-      clipTextCrop(expanded, crop);
       grown = placeTextCrop(expanded, crop, page);
     } else grown = detectedMask(doc, found, types, once);
     const areas = selectionAreas(doc, grown, page);
@@ -8081,7 +8086,7 @@
       toast(crop ? T("No text found in the selection.") : T("No text found on this page."));
       return;
     }
-    selectDetectedMask(doc, grown, mask, once);
+    selectDetectedMask(doc, grown, found, once);
     const plain = areas.filter((area) => area.plain).length;
     toast(fill(T("{count} text areas: {plain} on a plain background, {art} over the art."), { count: areas.length, plain, art: areas.length - plain }), true);
     gen.open = false;
@@ -9429,7 +9434,7 @@
         typedSelection({ found: page.found, blocks: page.found.blocks, types: batch.detection.types, once: oneGeneration(batch.account) });
         page.found = null;
       } else if (mask.some((value) => value)) {
-        selectDetectedMask(doc, mask, cores, oneGeneration(batch.account));
+        selectDetectedMask(doc, mask, { mask: cores }, oneGeneration(batch.account));
       } else toast(T("No text found on this page."));
       renderGenTray();
       schedule(false);
@@ -9570,7 +9575,7 @@
     }
     const { zoom } = view();
     step.blocks.forEach((block, i) => {
-      const [x, y] = toScreen(block.left, block.top);
+      const [x, y] = toScreen(block.left + (step.crop?.left || 0), block.top + (step.crop?.top || 0));
       Object.assign(blockLayer.children[i].style, {
         left: x + "px", top: y + "px", width: (block.right - block.left) * zoom + "px", height: (block.bottom - block.top) * zoom + "px",
       });

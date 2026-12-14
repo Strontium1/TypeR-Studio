@@ -123,21 +123,25 @@ function* tiles(width, height, limit = Infinity) {
   }
 }
 
-const run = async ({ data, width, height, confidence }) => {
+const run = async ({ data, width, height, confidence, referenceSize }) => {
   let { ort, session, device } = await load();
   const started = performance.now();
   const blocks = MODEL === TYPER ? [] : null;
   const mask = blocks ? null : new Uint8Array(width * height);
   let count = 0;
   for (const tile of tiles(width, height, blocks ? 2048 : Infinity)) {
-    const scale = SIZE / Math.max(tile.width, tile.height);
+    // Fitting a tight selection to 1280 makes individual glyphs enormous.
+    // Keep the page's lettering scale and supply blank context around small crops.
+    const fit = SIZE / Math.max(tile.width, tile.height);
+    const scale = referenceSize > 0 ? Math.min(fit, 1, 1.45 * SIZE / referenceSize) : fit;
     const w = Math.max(1, Math.round(tile.width * scale)), h = Math.max(1, Math.round(tile.height * scale));
-    const inputW = Math.ceil(w / 32) * 32, inputH = Math.ceil(h / 32) * 32;
+    const minimum = referenceSize > 0 ? 512 : 0;
+    const inputW = Math.max(minimum, Math.ceil(w / 32) * 32), inputH = Math.max(minimum, Math.ceil(h / 32) * 32);
     const padX = Math.floor((inputW - w) / 2), padY = Math.floor((inputH - h) / 2);
     const source = new OffscreenCanvas(tile.width, tile.height);
     source.getContext("2d").putImageData(new ImageData(data, width, height), -tile.x, -tile.y);
     const ctx = new OffscreenCanvas(inputW, inputH).getContext("2d");
-    ctx.fillStyle = "#727272";
+    ctx.fillStyle = referenceSize > 0 ? "#fff" : "#727272";
     ctx.fillRect(0, 0, inputW, inputH);
     ctx.drawImage(source, padX, padY, w, h);
     const rgba = ctx.getImageData(0, 0, inputW, inputH).data;
