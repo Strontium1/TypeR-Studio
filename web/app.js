@@ -8090,7 +8090,7 @@
       if (crop) {
         // Keep crop coordinates through filtering and margin changes. Never cache
         // a partial answer as a whole page or hold its RGBA pixels in history.
-        found = await TextMask.detect(crop, { ...options, grow: textGrow(doc) });
+        found = await TextMask.detect(crop, { ...options, grow: textGrow(doc), referenceSize: textSize(doc) });
         const { left, top, width, height, inside } = crop;
         found.crop = { left, top, width, height, inside };
         if (found.mask) clipTextCrop(found.mask, crop);

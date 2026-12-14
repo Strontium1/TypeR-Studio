@@ -225,14 +225,14 @@ async function checkSelectionEngines(page) {
     const worker = window.Worker, request = window.fetch;
     const settings = TypeRGenerative.load(), prefs = localStorage.getItem("typer.web.textmask");
     const inputs = [], results = [];
-    const inspect = ({ data, width, height }) => {
+    const inspect = ({ data, width, height, referenceSize }) => {
       let ink = 0, hidden = 0;
       for (let i = 0; i < width * height; i++) {
         const x = i % width, y = Math.floor(i / width);
         if (data[4 * i] < 100) ink++;
         if (x >= 90 && x < 180 && y >= 20 && y < 90 && data[4 * i] !== 255) hidden++;
       }
-      inputs.push({ width, height, ink, hidden });
+      inputs.push({ width, height, ink, hidden, referenceSize });
     };
     window.Worker = class {
       constructor(url, options) { this.engine = options.name; }
@@ -309,6 +309,8 @@ async function checkSelectionEngines(page) {
     const { whole, crop, engine } = result;
     assert.deepEqual([whole.width, whole.height], [width, height]);
     assert(crop && crop.width === 580 && crop.height === 120 && crop.ink && !crop.hidden, JSON.stringify(result));
+    assert.equal(whole.referenceSize, undefined);
+    if (engine !== "online") assert.equal(crop.referenceSize, 1100);
     assert(result.clipped && result.margin && result.filtered && result.positioned, JSON.stringify(result));
     console.log("ok", engine, "selection input, clipping and margin changes");
   }
