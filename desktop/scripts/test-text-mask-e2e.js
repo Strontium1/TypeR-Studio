@@ -288,6 +288,8 @@ async function main() {
     await detect();
     await check();
 
+    await checkSelectionEngines(page);
+
     // Optional private check: the two patterned bubbles on Chapter 37, page 009.
     if (process.env.TYPER_TEST_PATTERNED_PSD) {
       const bytes = fs.readFileSync(process.env.TYPER_TEST_PATTERNED_PSD).toString("base64");
@@ -342,4 +344,103 @@ async function main() {
     fs.rmSync(profile, { recursive: true, force: true });
   }
 }
+// Exercise the real menu, preprocessing, PNG encoder, block filters and margin changes.
+// Only inference and the remote service are simulated. A solid answer forces clipping
+// at the edges and inside the hole, even when the cleanup margin grows.
+async function checkSelectionEngines(page) {
+  const results = await page.evaluate(async () => {
+    const { app, ops } = TypeRPhotoshop;
+    const command = label => TypeRApp.MENUS.flatMap(entry => entry[1] || []).find(entry => entry?.label === label).action();
+    const page = ops.reshapePage();
+    const worker = window.Worker, request = window.fetch;
+    const settings = TypeRGenerative.load(), prefs = localStorage.getItem("typer.web.textmask");
+    const inputs = [], results = [];
+    const inspect = ({ data, width, height }) => {
+      let ink = 0, hidden = 0;
+      for (let i = 0; i < width * height; i++) {
+        const x = i % width, y = Math.floor(i / width);
+        if (data[4 * i] < 100) ink++;
+        if (x >= 90 && x < 180 && y >= 20 && y < 90 && data[4 * i] !== 255) hidden++;
+      }
+      inputs.push({ width, height, ink, hidden });
+    };
+    window.Worker = class {
+      constructor(url, options) { this.engine = options.name; }
+      terminate() {}
+      postMessage(input) {
+        inspect(input);
+        const { width, height } = input;
+        const mask = new Uint8Array(width * height).fill(1);
+        const blocks = [{ left: 0, top: 0, right: width, bottom: height, type: 0, mask }];
+        if (width === 580) blocks.push({ left: 100, top: 30, right: 160, bottom: 70, type: 1 });
+        this.onmessage({ data: this.engine === "typer" ? { blocks } : { mask } });
+      }
+    };
+    window.fetch = async (url, options) => {
+      if (String(url).endsWith("/health")) return Response.json({ status: "ok" });
+      if (!String(url).includes("/v1/mask?")) return request(url, options);
+      const bitmap = await createImageBitmap(options.body.get("file"));
+      const { width, height } = bitmap;
+      const canvas = new OffscreenCanvas(width, height);
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      inspect(ctx.getImageData(0, 0, width, height));
+      ctx.fillStyle = "white";
+      ctx.fillRect(0, 0, width, height);
+      return new Response(await canvas.convertToBlob());
+    };
+    try {
+      for (const engine of ["typer", "safink", "online"]) {
+        localStorage.setItem("typer.web.textmask", JSON.stringify({ engine, url: "http://127.0.0.1:18790" }));
+        TypeRGenerative.save({ ...settings, service: "gemini", oneGeneration: false });
+        ops.quietSelection(null, "Clear");
+        await command("Text");
+        const whole = inputs.pop();
+        ops.rectangle(80, 250, 660, 370, "new");
+        ops.rectangle(170, 270, 260, 340, "subtract");
+        const allowed = ops.selectionFullMask(app.doc.state.selection);
+        const check = () => {
+          const selection = app.doc.state.selection;
+          if (selection?.source !== "text") return false;
+          const selected = ops.selectionFullMask(selection);
+          return selected.some(Boolean) && !selected.some((v, i) => v && !allowed[i]);
+        };
+        await command("Text");
+        const crop = inputs.pop();
+        const clipped = check();
+        command("One Generation");
+        const margin = TypeRGenerative.load().oneGeneration && check();
+        let filtered = true, positioned = true;
+        if (engine === "typer") {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          const frames = document.querySelectorAll(".text-block");
+          const [x, y] = TypeRApp.toScreen(80, 250);
+          positioned = frames.length === 1 && Math.abs(parseFloat(frames[0].style.left) - x) < 1 &&
+            Math.abs(parseFloat(frames[0].style.top) - y) < 1;
+          const toggle = () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "1", code: "Digit1", altKey: true, bubbles: true }));
+          toggle();
+          filtered = !app.doc.state.selection;
+          toggle();
+          filtered &&= check();
+        }
+        results.push({ engine, whole, crop, clipped, margin, filtered, positioned });
+      }
+    } finally {
+      window.Worker = worker;
+      window.fetch = request;
+      TypeRGenerative.save(settings);
+      localStorage.setItem("typer.web.textmask", prefs);
+    }
+    return { results, width: page.width, height: page.height };
+  });
+  for (const result of results.results) {
+    const { whole, crop, engine } = result;
+    assert.deepEqual([whole.width, whole.height], [results.width, results.height]);
+    assert(crop && crop.width === 580 && crop.height === 120 && crop.ink && !crop.hidden, JSON.stringify(result));
+    assert(result.clipped && result.margin && result.filtered && result.positioned, JSON.stringify(result));
+    console.log("ok", engine, "selection input, clipping and margin changes");
+  }
+}
+
 main().catch(error => { console.error(error); process.exitCode = 1; });
