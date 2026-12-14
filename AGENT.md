@@ -8,19 +8,6 @@ Build content with `npm run content -- --regular-install` for the usual
 installation and profile. Use `npm run content` for the standalone test build.
 See [LOCAL-TEXT-DETECTION.md](LOCAL-TEXT-DETECTION.md) for setup and verification.
 
-## Batch Save: Prepare CLRD
-
-`feat/batch-save-clrd-action` adds **Prepare CLRD** to the Batch Save Action dropdown
-without changing recorded Actions. It requires PSD/PSB and processes detached copies:
-the normal white-backed flatten becomes `Base Image`, with an empty `CLRD` group above it.
-Text detection runs locally on the flattened pixels and applies the standard Detect Text
-margin. The group mask reveals the detected areas without altering `Base Image`. An empty
-detection leaves the group unmasked; a detector failure does the same and reports the page.
-Additional flat formats can be exported in the same batch.
-
-Run `node scripts/test-text-mask-e2e.js` from `desktop` after `npm run content` to check
-the action with synthetic lettering and an isolated profile.
-
 ## Startup page navigation loop
 
 The editor and script panel persist their starting pages independently. If the panel
@@ -526,11 +513,11 @@ copy is at `desktop/dist/local-backups/2026-11-19-001525563-before-0.1.6-refresh
 `origin/main` stayed at `a35fc10` when the `v0.1.6` tag was fetched. All eight
 working branches already descended from that tip; no branch history was rewritten.
 The regular Windows build uses `fix/startup-page-navigation-loop` at `dcb178f`
-(content `045ff14cce31a9f6`), including PSD color modes and Prepare CLRD.
+(content `045ff14cce31a9f6`), including PSD color modes.
 
 The package is at `desktop/dist/startup-page-navigation-regular/win-unpacked`.
 It passed the restart loop, chapter session, offline detection/Batch Save,
-detached CLRD, and PSD color-mode integration tests. Only the executable and
+and PSD color-mode integration tests. Only the executable and
 `resources/app.asar` differed from the existing installation. They were copied
 and hash-verified; the official updater configuration and real profile were left
 untouched. The installed executable passed the startup-loop regression in an
@@ -545,7 +532,7 @@ The regular Windows x64 package is at
 `desktop/dist/upstream-v0.1.7-regular/win-unpacked` (content `baae4a94c648754d`).
 
 All 70 focused tests passed. The package passed the startup-loop, chapter
-session, two-way TXT, PSD color mode, detached CLRD, offline text detection and
+session, two-way TXT, PSD color mode, offline text detection and
 Batch Save, and synthetic Generative Fill controls checks. The installed
 executable and `resources/app.asar` match the package; the installed executable
 also passed the startup-loop check in an isolated profile. The official update
