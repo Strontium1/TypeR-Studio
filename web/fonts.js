@@ -42,8 +42,15 @@
 
   BUILTIN.forEach((font) => put(font.postScriptName, Object.assign({ source: "builtin", css: font.family, ready: true }, font)));
 
-  const changed = () => {
+  // Adding a new local face can resolve fallbacks, but cannot change text
+  // already using exact faces unless it shadows an existing CSS family.
+  let exactGeneration = 0;
+  const changed = (added) => {
     generation++;
+    if (!added || Array.from(document.fonts).some(face =>
+      face !== added && face.family.toLowerCase() === added.family.toLowerCase())) {
+      exactGeneration = generation;
+    }
     listeners.forEach((listener) => listener());
   };
 
@@ -98,7 +105,7 @@
       put(ps, Object.assign({ name: fullName || ps, postScriptName: ps, family: named ? family : ps, style: (named && style) || "Regular", guessed: !named && !known, source: "local", weight: 400, italic: false }, known, { css, src, ready: true }));
       missing.delete(ps);
       pending.delete(ps);
-      changed();
+      changed(face);
       return true;
     }, () => {
       missing.add(ps);
@@ -125,21 +132,38 @@
     const add = (map, key, font) => {
       if (key && !map.has(key)) map.set(key, font);
     };
-    let at = 0;
-    for (const font of fonts.values()) {
-      order.set(font, at++);
-      const into = font.ready ? ready : font.source === "file" ? stored : font.source === "local" ? listed : null;
-      if (!into) continue;
+    const addNames = (into, font) => {
+      order.set(font, order.size);
       add(into.ps, normalize(font.postScriptName), font);
       add(into.loose, loose(font.postScriptName), font);
       add(into.name, normalize(font.name), font);
       add(into.familyStyle, normalize(`${font.family}${font.style}`), font);
-      if (!font.ready) continue;
+    };
+    for (const font of fonts.values()) {
+      if (!font.ready) {
+        if (font.source === "file") addNames(stored, font);
+        continue;
+      }
+      addNames(ready, font);
       if (!ready.family.has(font.family)) ready.family.set(font.family, font);
       const exact = `${font.family}\u0000${font.style}`;
       if (!ready.exact.has(exact)) ready.exact.set(exact, font);
     }
-    index = { ready, stored, listed, order };
+    // A preview changes the ready set. Only an unknown PostScript name
+    // needs aliases for the thousands of local faces still unloaded.
+    let indexed = false;
+    index = {
+      ready, stored, order,
+      get listed() {
+        if (!indexed) {
+          for (const font of fonts.values()) {
+            if (!font.ready && font.source === "local") addNames(listed, font);
+          }
+          indexed = true;
+        }
+        return listed;
+      },
+    };
     indexVersion = version;
     return index;
   };
@@ -1096,6 +1120,7 @@
   window.TypeRFonts = {
     BUILTIN,
     get generation() { return generation; },
+    get exactGeneration() { return exactGeneration; },
     openStore,
     get: (ps) => fonts.get(ps),
     list,

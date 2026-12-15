@@ -4689,7 +4689,7 @@
     const rowHeight = Shell.touch ? 50 : 30;
     const OVERSCAN = 2;
     const TRY_DELAY = 60;
-    const SETTLE_DELAY = 80;
+    const SETTLE_DELAY = 40;
     const menu = document.createElement("div");
     menu.className = "font-menu";
     const search = document.createElement("input");
@@ -4938,8 +4938,14 @@
     let renderedVisEnd = -1;
     let renderFrame = 0;
     let lastScrollTop = 0;
-    let fastScrolling = false;
+    let scrolling = false;
     let settleTimer = 0;
+    let previewFrame = 0;
+    const stopSettling = () => {
+      clearTimeout(settleTimer);
+      cancelAnimationFrame(previewFrame);
+      scrolling = false;
+    };
 
     const makeSlot = () => {
       const el = document.createElement("li");
@@ -5009,12 +5015,11 @@
         slot.el.classList.toggle("is-last-favorite", lastFav);
       }
       updateFamilyStar(slot);
-      // An installed font not used yet is reached by its name, without loading it. During a
-      // fast scroll jump, defer brand-new system font lookups until scrolling settles so the
-      // list doesn't stall on hundreds of fonts flown past.
+      // Matching a new Windows family can block layout even on a single wheel tick.
+      // Previously rendered names and loaded faces can still be shown immediately.
       const face = Fonts.get(entry.face.postScriptName) || entry.face;
       const cssFamily = face.ready ? `"${String(face.css).replace(/"/g, "")}", sans-serif` : entry.familyCss;
-      const deferPreview = fastScrolling && !seenPreviewFonts.has(cssFamily);
+      const deferPreview = scrolling && !face.ready && (face.source === "file" || !seenPreviewFonts.has(cssFamily));
       const shownFamily = deferPreview ? "" : cssFamily;
       if (!deferPreview) seenPreviewFonts.add(cssFamily);
       if (slot.fontFamily !== shownFamily) {
@@ -5032,7 +5037,7 @@
     };
 
     const loadVisibleStored = (visStart, visEnd) => {
-      if (fastScrolling) return;
+      if (scrolling) return;
       for (let i = visStart; i < visEnd; i++) {
         const entry = found[i];
         const face = Fonts.get(entry.face.postScriptName) || entry.face;
@@ -5112,21 +5117,31 @@
       loadVisibleStored(visStart, visEnd);
     };
 
+    // After a burst, avoid paying for a whole window of new faces in one
+    // layout. Look up the current slots, since a scroll can recycle any row.
+    const fillPreviews = () => {
+      if (scrolling) {
+        scrolling = false;
+        loadVisibleStored(renderedVisStart, renderedVisEnd);
+      }
+      for (const [index, slot] of rendered) {
+        if (slot.fontFamily) continue;
+        bindSlot(slot, index);
+        previewFrame = requestAnimationFrame(fillPreviews);
+        return;
+      }
+    };
+
     const scheduleRender = () => {
       if (renderFrame) return;
       renderFrame = window.requestAnimationFrame(() => {
         renderFrame = 0;
         const nextTop = list.scrollTop;
-        const delta = Math.abs(nextTop - lastScrollTop);
-        lastScrollTop = nextTop;
-        if (delta > rowHeight * 6) {
-          fastScrolling = true;
-          if (settleTimer) clearTimeout(settleTimer);
-          settleTimer = window.setTimeout(() => {
-            settleTimer = 0;
-            fastScrolling = false;
-            renderWindow(true);
-          }, SETTLE_DELAY);
+        if (nextTop !== lastScrollTop) {
+          stopSettling();
+          scrolling = true;
+          settleTimer = window.setTimeout(fillPreviews, SETTLE_DELAY);
+          lastScrollTop = nextTop;
         }
         renderWindow(false);
       });
@@ -5167,11 +5182,7 @@
     // `typed`: drawn again for what was typed in the search, whose first font shows on the texts
     const draw = (typed) => {
       hideStyles();
-      if (settleTimer) {
-        clearTimeout(settleTimer);
-        settleTimer = 0;
-      }
-      fastScrolling = false;
+      stopSettling();
       const query = folded(search.value);
       const { families, names } = getFontCatalog();
       displayedList = fontCatalogList;
@@ -5247,10 +5258,7 @@
         window.cancelAnimationFrame(renderFrame);
         renderFrame = 0;
       }
-      if (settleTimer) {
-        clearTimeout(settleTimer);
-        settleTimer = 0;
-      }
+      stopSettling();
       if (resizeObserver) resizeObserver.disconnect();
       untryFont();
       menu.remove();
@@ -5282,9 +5290,10 @@
     };
 
     const cancelHover = () => {
-      hideStyles();
+      if (owner >= 0) hideStyles();
+      else stopHover();
       lastPoint = null;
-      untryFont();
+      if (requestedPs !== null) untryFont();
     };
     list.addEventListener("wheel", cancelHover, { passive: true });
     list.addEventListener("scroll", () => {

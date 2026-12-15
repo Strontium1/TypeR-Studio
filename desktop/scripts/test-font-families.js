@@ -93,10 +93,14 @@ const run = async () => {
         const NativeFace = window.FontFace;
         window.FontFace = class extends NativeFace {
           constructor(family, source, descriptors) {
-            super(family, family.startsWith("TR-TypeRFixtureStory-") ? 'local("Arial")' : source, descriptors);
+            super(family, (family.startsWith("TR-TypeRFixtureStory-") || family.startsWith("TR-ZZScroll")) ? 'local("Arial")' : source, descriptors);
           }
         };
-        window.queryLocalFonts = async () => faces.map(({ postScriptName, family, style, fullName }) => ({
+        const scrollFaces = Array.from({ length: 120 }, (_, index) => {
+          const family = "ZZ Scroll " + String(index).padStart(3, "0");
+          return { family, fullName: family, style: "Regular", postScriptName: family.replaceAll(" ", "") };
+        });
+        window.queryLocalFonts = async () => faces.concat(scrollFaces).map(({ postScriptName, family, style, fullName }) => ({
           postscriptName: postScriptName, family, style, fullName,
         }));
       }, { faces: FACES, favoriteKey: FAVORITES, favoriteFamily: ITALIC.family });
@@ -274,6 +278,42 @@ const run = async () => {
     assert.ok(await variant(OUTLINE_ITALIC).isVisible(), "Stay open across the gap below a short list");
     await search.press("Escape");
 
+    // A short filtered list cannot actually scroll. Cross multiple windows
+    // in ordinary wheel-sized steps, then reverse into recycled rows.
+    await openPicker("ZZ Scroll");
+    const list = page.locator(".font-menu__list");
+    const scrolling = await list.evaluate(async (list) => {
+      const frame = () => new Promise(requestAnimationFrame);
+      const labels = () => Array.from(list.querySelectorAll(".font-menu__item .font-menu__name"));
+      const initial = labels().map(label => label.textContent);
+      for (let step = 0; step < 16; step++) {
+        list.scrollTop += 90;
+        await frame();
+      }
+      await frame();
+      const deferred = labels().filter(label => !label.style.fontFamily).length;
+      list.scrollTop -= 120;
+      return { initial, deferred, top: list.scrollTop };
+    });
+    assert.equal(scrolling.top, 1320);
+    assert.ok(scrolling.deferred > 0, "Do not synchronously match every new font during ordinary scrolling");
+    const settled = () => page.waitForFunction(() => {
+      const names = [...document.querySelectorAll(".font-menu__item .font-menu__name")];
+      return names.length && names.every(label => label.style.fontFamily.includes(label.textContent));
+    });
+    await settled();
+    assert.ok((await visibleFamilies()).includes("ZZ Scroll 044"));
+    assert.equal(await flyout.isVisible(), false);
+    await list.evaluate(list => { list.scrollTop = 0; });
+    await row("ZZ Scroll 000").waitFor();
+    await settled();
+    assert.deepEqual(await visibleFamilies(), scrolling.initial.sort());
+    await list.evaluate(list => { list.scrollTop = 2400; });
+    await search.fill(FAMILY);
+    await page.waitForTimeout(350);
+    assert.deepEqual(await visibleFamilies(), [FAMILY]);
+    await search.press("Escape");
+
     // Verify a real process restart using the same isolated profile.
     const delaySetting = async () => {
       await page.keyboard.press("Control+k");
@@ -331,8 +371,41 @@ const run = async () => {
     await page.waitForFunction(({ selector, ps }) => document.querySelector(selector)?.value === ps,
       { selector: STYLE_SELECT, ps: OUTLINE_ITALIC.postScriptName }, { timeout: 2000 });
     await session.detach();
+
+    // Loading a new face should keep the other text layers' rendered layouts.
+    // A fallback or an explicit refresh must still repaint.
+    const reuse = await page.evaluate(async () => {
+      const Fonts = window.TypeRFonts;
+      const { app, ops, layoutLayer } = window.TypeRPhotoshop;
+      const doc = app.doc;
+      ops.newText(150, 180, "Keep this text");
+      const layer = doc.state.layers.find(layer => doc.state.activeIds.includes(layer.id));
+      ops.undo();
+      const other = { ...layer, params: structuredClone(layer.params) };
+      const style = other.params.layerText.textStyleRange[0].textStyle;
+      style.fontPostScriptName = "ZZScroll101";
+      const layout = layer => layoutLayer(layer, doc).relative;
+      const first = layout(layer);
+      const fallback = layout(other);
+      await Fonts.ensure(style.fontPostScriptName);
+      const second = layout(layer);
+      const resolved = layout(other);
+      document.fonts.add(await new FontFace("TR-ZZScroll102", 'local("Arial")').load());
+      await Fonts.ensure("ZZScroll102");
+      const afterCollision = layout(layer);
+      Fonts.refresh();
+      return {
+        loaded: Fonts.get(style.fontPostScriptName).ready,
+        unchanged: first === second,
+        recovered: fallback !== resolved,
+        collision: second !== afterCollision,
+        refreshed: afterCollision !== layout(layer),
+      };
+    });
+    assert.deepEqual(reuse, { loaded: true, unchanged: true, recovered: true, collision: true, refreshed: true });
+
     assert.deepEqual(errors, []);
-    console.log("ok  Windows font families, style identities, search, flyout, touch, keyboard, settings and saved favourites after restart");
+    console.log("ok  Windows font families, style identities, scrolling, layout reuse, search, flyout, touch, keyboard, settings and saved favourites after restart");
   } finally {
     if (electron) await electron.close();
     if (path.dirname(work) === temp) fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

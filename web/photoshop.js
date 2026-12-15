@@ -1056,15 +1056,19 @@
       setRunFont(ctx, textStyle, INK_SIZE);
       ctx.textBaseline = "alphabetic";
       ctx.fillText(ch, left, baseline);
-      const px = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      // The first ink is usually near the eight pixels of padding. Read
+      // just that strip first, keeping the full search for unusual metrics.
       let top = baseline;
-      for (let y = 0, found = false; y < baseline && !found; y++) {
-        let most = 0;
-        for (let i = y * canvas.width * 4 + 3; i < (y + 1) * canvas.width * 4; i += 4) most = Math.max(most, px[i]);
-        // The first row with ink, less what that row's edge leaves uncovered
-        if (most) {
-          top = y + 1 - most / 255;
-          found = true;
+      const stride = canvas.width * 4;
+      for (let from = 0; from < baseline && top === baseline; from += 32) {
+        const px = ctx.getImageData(0, from, canvas.width, Math.min(32, baseline - from)).data;
+        for (let row = 0; row < px.length; row += stride) {
+          let most = 0;
+          for (let i = row + 3; i < row + stride; i += 4) most = Math.max(most, px[i]);
+          if (most) {
+            top = from + row / stride + 1 - most / 255;
+            break;
+          }
         }
       }
       inkTops.set(key, (baseline - top) / INK_SIZE);
@@ -1329,7 +1333,14 @@
     const antiAlias = lt.antiAlias || "antiAliasSmooth";
     const vertical = verticalOf(lt);
     if (known && known.generation === Fonts.generation && known.resolution === resolution && known.textKey === lt.textKey && known.ranges === lt.textStyleRange && known.paragraphs === lt.paragraphStyleRange && known.box === box && known.antiAlias === antiAlias && known.vertical === vertical) return known.layout;
-    const key = Fonts.generation + "|" + resolution + "|" + JSON.stringify([lt.textKey, lt.textStyleRange, lt.paragraphStyleRange, box, antiAlias]) + (vertical ? "|vertical" : "");
+    // Layouts also own the rendered text bitmaps. Reuse them across unrelated
+    // local font loads only if every run has its own, fully resolved face.
+    const exact = lt.textStyleRange.every(({ textStyle }) => {
+      const face = Fonts.get(textStyle.fontPostScriptName);
+      return face?.ready && !face.guessed;
+    });
+    const generation = exact ? "exact:" + Fonts.exactGeneration : Fonts.generation;
+    const key = generation + "|" + resolution + "|" + JSON.stringify([lt.textKey, lt.textStyleRange, lt.paragraphStyleRange, box, antiAlias]) + (vertical ? "|vertical" : "");
     const remember = (layout) => {
       layoutByText.set(lt, { generation: Fonts.generation, resolution, textKey: lt.textKey, ranges: lt.textStyleRange, paragraphs: lt.paragraphStyleRange, box, antiAlias, vertical, layout });
       return layout;
