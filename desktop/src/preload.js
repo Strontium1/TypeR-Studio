@@ -60,6 +60,8 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
   // bytes of one of them, read only, and a word when a font folder changes
   newFonts: () => ipcRenderer.invoke("new-fonts"),
   readFont: (file) => ipcRenderer.invoke("read-font", file),
+  // Windows typographic names for the picker, without paths or font bytes.
+  fontFamilies: () => ipcRenderer.invoke("font-families"),
   onFontsChanged: (listener) => ipcRenderer.on("fonts-changed", () => listener()),
   // A question as the window closes (web/feedback.js): said when there is one, then answered
   setFarewell: (on) => ipcRenderer.send("set-farewell", on),

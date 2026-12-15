@@ -218,6 +218,28 @@ const section = async (title, run) => {
     check(!Fonts.isMissing(font.photoshop), `${font.photoshop} is still found`);
   });
 
+  await section("Typographic labels group only verified faces without changing PSD names", async () => {
+    const regular = { system: "Ink-Regular", full: "Ink Regular", family: "Ink Regular", style: "Regular" };
+    const outline = { system: "Ink-Outline", full: "Ink Outline", family: "Ink Outline", style: "Regular" };
+    const Fonts = computer([regular, outline], true);
+    await Fonts.useInstalled();
+    const labels = new Map([
+      [regular.system, { family: "Ink", style: "Regular", fullName: regular.full }],
+      [outline.system, { family: "Ink", style: "Outline", fullName: outline.full }],
+    ]);
+    const list = Fonts.list();
+    const names = Fonts.pickerNames(list, labels);
+    check(names.size === 2 && names.get(outline.system)?.style === "Outline", "preferred style disambiguates two Regular faces");
+    check(Fonts.get(outline.system).family === outline.family, "the raw family is unchanged");
+    check(savePsd(Fonts, outline.system) === outline.system, "the PSD retains the exact face");
+    check(!Fonts.pickerNames(list, new Map()).size, "no guessing from suffixes without metadata");
+    check(!Fonts.pickerNames(list.map((face) => ({ ...face, source: "file" })), labels).size, "imports keep priority");
+    labels.get(outline.system).style = "Regular";
+    check(!Fonts.pickerNames(list, labels).size, "duplicate preferred styles do not merge distinct families");
+    labels.get(outline.system).fullName = "Unrelated";
+    check(!Fonts.pickerNames(list, labels).has(outline.system), "a mismatched file does not rename the face");
+  });
+
   await section("The spellings TypeR already took for the same font still are", async () => {
     const Fonts = computer(FONTS, true);
     await Fonts.useInstalled();

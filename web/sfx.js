@@ -2891,21 +2891,22 @@
     family.type = "button";
     family.title = T("Font");
     family.setAttribute("aria-label", T("Font"));
-    el("span", "", family, recipe.font.family || recipe.font.ps);
+    const current = App().pickerFamily(recipe.font.ps, recipe.font.family || recipe.font.ps);
+    el("span", "", family, current);
     family.addEventListener("pointerdown", (event) => event.preventDefault());
     family.addEventListener("click", () => {
       const group = activeSfx();
-      App().openFontMenu(family, recipe.font.family, (familyName) => {
+      App().openFontMenu(family, current, (familyName) => {
         const face = App().mainFace(App().facesOf(familyName));
         if (face) setFont(face);
-      }, group ? tryFontsOn(app.doc, group.id) : undefined);
+      }, group ? tryFontsOn(app.doc, group.id) : undefined, recipe.font.ps);
     });
     const faces = el("select", "");
     faces.title = T("Font style");
     faces.setAttribute("aria-label", T("Font style"));
-    const list = App().facesOf(recipe.font.family);
+    const list = App().facesOf(current);
     (list.length ? list : [{ postScriptName: recipe.font.ps, style: recipe.font.style }]).forEach((face) => {
-      const option = el("option", "", faces, face.style);
+      const option = el("option", "", faces, App().pickerStyle(face));
       option.value = face.postScriptName;
     });
     faces.value = recipe.font.ps;

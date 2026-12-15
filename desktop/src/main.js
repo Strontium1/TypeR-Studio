@@ -901,7 +901,7 @@ const fontFolders = () => {
   return [fontFolder(), path.join(home, ".fonts"), "/usr/local/share/fonts", "/usr/share/fonts"];
 };
 // Each font file in them, with its size and date: path -> "size:date"
-const scanFontFolders = async () => {
+const scanFontFolders = async ({ regularFilesOnly = false } = {}) => {
   const found = new Map();
   const walk = async (folder, depth) => {
     const entries = await fs.promises.readdir(folder, { withFileTypes: true }).catch(() => []);
@@ -910,7 +910,7 @@ const scanFontFolders = async () => {
       const file = path.join(folder, entry.name);
       if (entry.isDirectory()) {
         if (depth < 3) await walk(file, depth + 1);
-      } else if (FONT_FILE.test(entry.name)) {
+      } else if ((!regularFilesOnly || entry.isFile()) && FONT_FILE.test(entry.name)) {
         const stat = await fs.promises.stat(file).catch(() => null);
         if (stat && stat.isFile()) found.set(file, `${stat.size}:${Math.round(stat.mtimeMs)}`);
       }
@@ -919,6 +919,16 @@ const scanFontFolders = async () => {
   for (const folder of fontFolders()) await walk(folder, 0);
   return found;
 };
+// Read only display names from the system font folders. The renderer cannot
+// pass a path or request a font file through this channel.
+const readFontFamilies = process.platform === "win32" ? require("./font-family-names").createFontFamilyReader() : null;
+let familyScan = null;
+ipcMain.handle("font-families", (event) => {
+  if (!fromEditor(event) || !readFontFamilies) return [];
+  if (!familyScan) familyScan = scanFontFolders({ regularFilesOnly: true }).then(readFontFamilies).finally(() => { familyScan = null; });
+  return familyScan;
+});
+
 let fontsAtStart = null;
 const newFontFiles = new Map(); // what the page may read: path -> "size:date"
 ipcMain.handle("new-fonts", async (event) => {

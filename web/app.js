@@ -4500,7 +4500,11 @@
 
   // The face a family is picked and shown with: faces are in alphabetical order, so the
   // first one is often Bold
-  const mainFace = (faces) => faces.find((face) => /^(regular|normal|roman|book)$/i.test(face.style)) || faces.find((face) => !face.italic && !/bold|italic|oblique/i.test(face.style)) || faces[0];
+  const mainFace = (faces, names = getFontCatalog().names) => {
+    const style = (face) => names.get(face.postScriptName)?.style || face.style;
+    return faces.find((face) => /^(regular|normal|roman|book)$/i.test(style(face))) ||
+      faces.find((face) => !face.italic && !/bold|italic|oblique/i.test(style(face))) || faces[0];
+  };
 
   const NON_ASCII = /[^\x00-\x7f]/;
   const folded = (value) => {
@@ -4510,29 +4514,48 @@
 
   // Families grouped once per change of the font list, with their main face and folded names
   // ready for searching, so opening the menu or typing doesn't rescan or re-fold thousands of fonts
+  let fontMetadata = new Map();
   let fontCatalogList = null;
   let fontCatalog = null;
   const getFontCatalog = () => {
     const list = Fonts.list();
     if (list === fontCatalogList && fontCatalog) return fontCatalog;
+    const names = Fonts.pickerNames(list, fontMetadata);
     const byFamily = new Map();
-    for (let i = 0; i < list.length; i++) {
-      const font = list[i];
-      let faces = byFamily.get(font.family);
+    const aliases = new Map();
+    for (const font of list) {
+      const family = names.get(font.postScriptName)?.family || font.family;
+      if (font.family !== family) {
+        // An old favourite can follow a rename only when it has one destination.
+        const previous = aliases.get(font.family);
+        aliases.set(font.family, previous === undefined || previous === family ? family : null);
+      }
+      let faces = byFamily.get(family);
       if (!faces) {
         faces = [];
-        byFamily.set(font.family, faces);
+        byFamily.set(family, faces);
       }
       faces.push(font);
     }
+    let migrated = false;
+    for (const [old, family] of aliases) {
+      if (family && !byFamily.has(old) && favoriteFonts.families.delete(old)) {
+        favoriteFonts.families.add(family);
+        migrated = true;
+      }
+    }
+    if (migrated) keepFavoriteFonts();
     const families = [];
     byFamily.forEach((faces, family) => {
-      const face = mainFace(faces);
+      const face = mainFace(faces, names);
       const foldedFamily = folded(family);
       const foldedPs = [];
       for (let i = 0; i < faces.length; i++) {
         const ps = folded(faces[i].postScriptName);
         if (ps && ps !== foldedFamily) foldedPs.push(ps);
+        if (faces[i].family !== family) {
+          foldedPs.push(folded(faces[i].family), folded(names.get(faces[i].postScriptName).fullName || faces[i].name));
+        }
       }
       families.push({
         family,
@@ -4544,11 +4567,14 @@
         style: face.italic ? "italic" : "normal",
       });
     });
+    if (names.size) families.sort((a, b) => NATURAL_ORDER.compare(a.family, b.family));
     fontCatalogList = list;
-    fontCatalog = { byFamily, families };
+    fontCatalog = { byFamily, families, names };
     return fontCatalog;
   };
 
+  const pickerFamily = (ps, fallback) => getFontCatalog().names.get(ps)?.family || fallback;
+  const pickerStyle = (face) => getFontCatalog().names.get(face.postScriptName)?.style || face.style;
   const facesOf = (family) => {
     const faces = getFontCatalog().byFamily.get(family);
     return faces ? faces.map((font) => Fonts.get(font.postScriptName) || font) : [];
@@ -4604,6 +4630,7 @@
   // Every family, written in itself, with a search field. A computer can have thousands of
   // fonts: only the rows in view (plus a small margin) live in the DOM and get reused on scroll.
   let closeFontMenu = null;
+  let refreshFontMenu = null;
   // Favourite fonts, as in Photoshop: a star beside each family, first in the list, and a
   // filter that shows only them. Kept with the browser, like the settings.
   const STORE_FAVORITE_FONTS = "typer.web.favoriteFonts";
@@ -4638,7 +4665,7 @@
   const seenPreviewFonts = new Set();
   // `chosen`: what to do with the family picked, when it isn't for the selected texts;
   // `tryOn`, with it: how to show a font only tried out (its face; null takes it back)
-  const openFontMenu = (anchor, current, chosen, tryOn) => {
+  const openFontMenu = (anchor, current, chosen, tryOn, currentPs) => {
     const back = document.activeElement;
     const rowHeight = Shell.touch ? 50 : 30;
     const OVERSCAN = 2;
@@ -5037,6 +5064,7 @@
 
     const close = (giveFocusBack) => {
       closeFontMenu = null;
+      refreshFontMenu = null;
       if (renderFrame) {
         window.cancelAnimationFrame(renderFrame);
         renderFrame = 0;
@@ -5170,6 +5198,11 @@
     else menu.style.bottom = `${window.innerHeight - box.top + 2}px`;
     anchor.setAttribute("aria-expanded", "true");
     closeFontMenu = () => close(true);
+    refreshFontMenu = () => {
+      current = pickerFamily(currentPs, current);
+      untryFont();
+      draw();
+    };
     document.addEventListener("pointerdown", outside, true);
     // On a touch screen the keyboard resizes the window, and it stays down until asked for
     if (!Shell.touch) {
@@ -6222,7 +6255,7 @@
     // The family the font list files the font under, when it knows it: a PSD's text only
     // knows its font by its PostScript name
     const known = Fonts.get(currentPs);
-    const currentFamily = (known && !known.guessed && known.family) || (style ? style.fontName : d.family);
+    const currentFamily = pickerFamily(currentPs, (known && !known.guessed && known.family) || (style ? style.fontName : d.family));
     const family = document.createElement("button");
     family.type = "button";
     family.className = "font-field obar__wide";
@@ -6237,7 +6270,7 @@
     family.addEventListener("pointerdown", (event) => event.preventDefault());
     family.addEventListener("click", () => {
       if (closeFontMenu) closeFontMenu();
-      else openFontMenu(family, currentFamily);
+      else openFontMenu(family, currentFamily, null, null, currentPs);
     });
     const faces = document.createElement("select");
     faces.title = T("Font style");
@@ -6245,7 +6278,7 @@
     facesOf(currentFamily).forEach((face) => {
       const option = document.createElement("option");
       option.value = face.postScriptName;
-      option.textContent = face.style;
+      option.textContent = pickerStyle(face);
       faces.appendChild(option);
     });
     // The text's own face is always there and shown, even when the family's list doesn't have
@@ -19582,6 +19615,7 @@
   // by itself as soon as the font is in a font folder: this is for when it wasn't seen.
   const reloadFonts = async () => {
     const { added, found } = await Fonts.refreshInstalled(true);
+    refreshFontFamilies();
     if (found.length === 1) toast(fill(T("{font} was found."), { font: found[0] }));
     else if (found.length) toast(fill(T("{count} missing fonts were found."), { count: found.length }));
     else if (added) toast(fill(T("New fonts loaded: {count}"), { count: added }));
@@ -19928,7 +19962,9 @@
       toast(T("No font is missing in the open documents."));
       return;
     }
-    const families = Array.from(new Set(Fonts.list().map((font) => font.family))).sort(NATURAL_ORDER.compare);
+    // Keep this dialog's choices stable even if grouping finishes while it is open.
+    const { byFamily, names: displayNames } = getFontCatalog();
+    const families = Array.from(byFamily.keys()).sort(NATURAL_ORDER.compare);
     const options = [["", T("Keep")], ...families.map((family) => [family, family])];
     const answer = await dialog({
       title: T("Replace Missing Fonts…"),
@@ -19938,7 +19974,7 @@
     if (!answer) return;
     const faces = {};
     for (const name of names) {
-      const face = answer[name] && mainFace(facesOf(answer[name]));
+      const face = answer[name] && mainFace(byFamily.get(answer[name]) || [], displayNames);
       if (!face) continue;
       await Fonts.ensure(face.postScriptName);
       faces[name] = { fontPostScriptName: face.postScriptName, fontName: face.family, fontStyleName: face.style };
@@ -25957,7 +25993,46 @@
     } else if (parts.length) toast(parts.join(" "), true);
   };
 
+  // Desktop metadata is a background refinement of the pickers. Never wait
+  // for it at boot, never expose a face that the font registry did not list.
+  const familyReader = window.TypeRDesktop?.platform === "windows" && window.TypeRDesktop.fontFamilies;
+  let needFamilyNames = Boolean(familyReader);
+  let readingFamilies = false;
+  const readFamilyNames = async () => {
+    if (!needFamilyNames || readingFamilies || !window.TypeRApp?.booted ||
+        document.visibilityState !== "visible" || !Fonts.installedListed()) return;
+    readingFamilies = true;
+    needFamilyNames = false;
+    try {
+      const rows = await familyReader();
+      if (needFamilyNames) return;
+      fontMetadata = new Map(rows.map((row) => [row.postScriptName, row]));
+      fontCatalog = null;
+      characterKey = "";
+      if (app.tool === "text" || app.tool === "sfx") renderOptions();
+      renderCharacter();
+      if (refreshFontMenu) refreshFontMenu();
+    } catch (error) {
+      console.warn("TypeR Studio: could not read font family names", error);
+    } finally {
+      readingFamilies = false;
+      // A font was added or removed while the previous snapshot was being read.
+      if (needFamilyNames) readFamilyNames();
+    }
+  };
+  const refreshFontFamilies = () => {
+    if (!familyReader) return;
+    needFamilyNames = true;
+    readFamilyNames();
+  };
+  if (familyReader) {
+    window.addEventListener("typer-booted", readFamilyNames, { once: true });
+    window.TypeRDesktop.onFontsChanged?.(refreshFontFamilies);
+    document.addEventListener("visibilitychange", readFamilyNames);
+  }
+
   Fonts.onChange(() => {
+    if (needFamilyNames) readFamilyNames();
     schedule(true);
     characterKey = "";
     layersKey = "";
@@ -26406,6 +26481,8 @@
     checkbox,
     facesOf,
     mainFace,
+    pickerFamily,
+    pickerStyle,
     working,
     // For the Spot Healing Brush and the Gradient tool (retouch.js)
     maskPainting,

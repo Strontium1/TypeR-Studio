@@ -449,6 +449,31 @@
     return listed;
   };
 
+  // Windows can give one typographic family several names. Match each file
+  // to an installed face, keeping the registry used by PSDs and CSS intact.
+  const pickerNames = (faces, metadata) => {
+    const names = new Map();
+    if (!metadata.size) return names;
+    const styles = new Set();
+    const ambiguous = new Set();
+    for (const face of faces) {
+      const ps = face.postScriptName;
+      const file = face.source === "local" && metadata.get(ps);
+      // A previously selected face may have been loaded by its family label
+      // before enumeration finished. Check the actual system record instead.
+      const installed = file && installedData.get(ps);
+      const matched = installed && (!file.fullName || file.fullName === installed.fullName);
+      const display = matched ? file : face;
+      if (matched && (file.family !== face.family || file.style !== face.style)) names.set(ps, file);
+      // Never turn two different choices into indistinguishable menu items.
+      const key = display.family + "\u0000" + display.style.toLowerCase();
+      if (styles.has(key)) ambiguous.add(display.family);
+      styles.add(key);
+    }
+    for (const [ps, file] of names) if (ambiguous.has(file.family)) names.delete(ps);
+    return names;
+  };
+
   /* --------------------------- a font's own measures --------------------------- */
 
   // Photoshop bends a warped text over its bounds, which it measures with two numbers of the
@@ -1074,6 +1099,7 @@
     openStore,
     get: (ps) => fonts.get(ps),
     list,
+    pickerNames,
     resolve,
     measuresOf,
     variantOf,
