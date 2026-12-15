@@ -4925,6 +4925,8 @@
     };
 
     let found = [];
+    let displayedList = null;
+    let displayedNames = null;
     let lastFavoriteIndex = -1;
     let active = -1;
     const rendered = new Map(); // index -> row slot currently in the DOM
@@ -5171,7 +5173,9 @@
       }
       fastScrolling = false;
       const query = folded(search.value);
-      const { families } = getFontCatalog();
+      const { families, names } = getFontCatalog();
+      displayedList = fontCatalogList;
+      displayedNames = names;
       const favs = favoriteFonts.families;
       const onlyFavs = favoriteFonts.only;
 
@@ -5436,6 +5440,14 @@
     anchor.setAttribute("aria-expanded", "true");
     closeFontMenu = () => close(true);
     refreshFontMenu = () => {
+      // A debounced folder notification can repeat the snapshot already
+      // displayed. Do not tear down the flyout or interrupt a preview for it.
+      const { names } = getFontCatalog();
+      if (displayedList === fontCatalogList && displayedNames.size === names.size &&
+          Array.from(names).every(([ps, next]) => {
+            const old = displayedNames.get(ps);
+            return old && old.family === next.family && old.style === next.style && old.fullName === next.fullName;
+          })) return;
       const hovering = found[hoverIndex]?.family;
       current = pickerFamily(currentPs, current);
       untryFont();

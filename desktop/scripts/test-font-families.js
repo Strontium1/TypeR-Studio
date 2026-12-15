@@ -201,6 +201,11 @@ const run = async () => {
     await openPicker(FAMILY);
     await arrow.click();
     assert.equal(await flyout.isVisible(), true);
+    // A delayed Windows directory notification may follow the initial scan.
+    // An identical inventory must not close the user's newly opened styles.
+    fs.writeFileSync(path.join(folder, "Italic.ttf"), fontFile(ITALIC));
+    await page.waitForTimeout(1950);
+    assert.ok(await flyout.isVisible(), "An unchanged font inventory keeps the open flyout");
     await variant(OUTLINE_ITALIC).locator(".font-menu__name").click();
     assert.equal(await field.getAttribute("aria-expanded"), "false");
     assert.equal(await styles.inputValue(), OUTLINE_ITALIC.postScriptName);
