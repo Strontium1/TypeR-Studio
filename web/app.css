@@ -160,6 +160,20 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 .font-menu__item.is-last-favorite { border-bottom: 1px solid var(--line); }
 .font-menu__item.is-active { background: var(--ui-3); }
 .font-menu__item[aria-selected="true"] { box-shadow: inset 2px 0 0 var(--blue); color: var(--strong); }
+.font-menu__arrow { flex: none; width: 24px; height: 26px; padding: 0; border: 0; border-radius: 3px; background: none; color: var(--muted); cursor: pointer; }
+.font-menu__arrow:hover, .font-menu__arrow[aria-expanded="true"] { background: var(--blue); color: white; }
+.font-menu__flyout { position: fixed; z-index: 1; width: min(214px, 95vw); max-height: min(460px, 100vh - 8px); overflow-y: auto; overscroll-behavior: contain; padding: 4px; background: var(--ui); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
+.font-menu__title { padding: 5px 7px 8px; border-bottom: 1px solid var(--line); color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.font-menu__style { display: flex; align-items: center; padding: 1px 2px; color: var(--text); cursor: pointer; }
+.font-menu__style::before { content: ""; width: 21px; text-align: center; color: var(--blue); }
+.font-menu__style[aria-selected="true"]::before { content: "✓"; }
+.font-menu__style:hover, .font-menu__style.is-active { background: var(--ui-3); }
+.font-menu__item .font-menu__star.is-by-style { visibility: visible; color: #f5c542; }
+.set__delay { display: flex; align-items: center; gap: 7px; }
+.modal--settings .modal__body .set__delay input { width: 76px; }
+.font-menu__back { color: var(--text); font-size: 17px; margin-inline-end: 6px; padding: 2px 6px; }
+html.touch .font-menu__back, html.touch .font-menu__arrow { min-width: 44px; min-height: 44px; }
+html.touch .font-menu__flyout { max-height: min(72dvh, 100dvh - var(--kb) - 60px); bottom: var(--kb); top: auto !important; height: fit-content; }
 .font-menu__empty { padding: 6px 10px 10px; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .font-menu__more { flex: none; padding: 7px 10px; border-top: 1px solid var(--line); color: var(--text); text-align: left; }
 .font-menu__more:hover { background: var(--ui-3); }

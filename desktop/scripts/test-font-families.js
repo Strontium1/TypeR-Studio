@@ -6,7 +6,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { _electron } = require("playwright-core");
-const electronPath = require("electron");
+const packaged = process.argv[2];
+const electronPath = packaged || require("electron");
 
 const DESKTOP = path.resolve(__dirname, "..");
 const FAMILY = "TypeR Fixture Story";
@@ -71,33 +72,37 @@ const run = async () => {
   let electron;
   const errors = [];
   try {
-    electron = await _electron.launch({
-      executablePath: electronPath,
-      args: [DESKTOP, "--host-resolver-rules=MAP * ~NOTFOUND"],
-      env,
-    });
-    const page = await electron.firstWindow();
-    page.setDefaultTimeout(15000);
-    page.on("pageerror", (error) => errors.push(String(error)));
-    await page.addInitScript(({ faces, favoriteKey, favoriteFamily }) => {
-      localStorage.setItem("typer.web.flowOffered", "1");
-      localStorage.setItem("typer.web.betaNotice", "1");
-      localStorage.setItem("typer.web.onboarding", "done");
-      if (!localStorage.getItem(favoriteKey)) {
-        localStorage.setItem(favoriteKey, JSON.stringify({ families: [favoriteFamily] }));
-      }
-      // The fixtures have no glyph tables. Give only their CSS aliases a
-      // drawable Windows face so checkTextToolFont keeps the selected style.
-      const NativeFace = window.FontFace;
-      window.FontFace = class extends NativeFace {
-        constructor(family, source, descriptors) {
-          super(family, family.startsWith("TR-TypeRFixtureStory-") ? 'local("Arial")' : source, descriptors);
+    const launch = async () => {
+      electron = await _electron.launch({
+        executablePath: electronPath,
+        args: [...(packaged ? [] : [DESKTOP]), "--host-resolver-rules=MAP * ~NOTFOUND"],
+        env,
+      });
+      const page = await electron.firstWindow();
+      page.setDefaultTimeout(15000);
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.addInitScript(({ faces, favoriteKey, favoriteFamily }) => {
+        localStorage.setItem("typer.web.flowOffered", "1");
+        localStorage.setItem("typer.web.betaNotice", "1");
+        localStorage.setItem("typer.web.onboarding", "done");
+        if (!localStorage.getItem(favoriteKey)) {
+          localStorage.setItem(favoriteKey, JSON.stringify({ families: [favoriteFamily] }));
         }
-      };
-      window.queryLocalFonts = async () => faces.map(({ postScriptName, family, style, fullName }) => ({
-        postscriptName: postScriptName, family, style, fullName,
-      }));
-    }, { faces: FACES, favoriteKey: FAVORITES, favoriteFamily: ITALIC.family });
+        // The fixtures have no glyph tables. Give only their CSS aliases a
+        // drawable Windows face so checkTextToolFont keeps the selected style.
+        const NativeFace = window.FontFace;
+        window.FontFace = class extends NativeFace {
+          constructor(family, source, descriptors) {
+            super(family, family.startsWith("TR-TypeRFixtureStory-") ? 'local("Arial")' : source, descriptors);
+          }
+        };
+        window.queryLocalFonts = async () => faces.map(({ postScriptName, family, style, fullName }) => ({
+          postscriptName: postScriptName, family, style, fullName,
+        }));
+      }, { faces: FACES, favoriteKey: FAVORITES, favoriteFamily: ITALIC.family });
+      return page;
+    };
+    let page = await launch();
 
     const openTextTool = async () => {
       await page.reload({ waitUntil: "domcontentloaded" });
@@ -178,8 +183,151 @@ const run = async () => {
     await openPicker(FAMILY);
     assert.equal(await row(FAMILY).locator(favoriteStar).getAttribute("aria-pressed"), "false");
     assert.deepEqual(await rawFonts(), raw);
+
+    const flyout = page.locator(".font-menu__flyout");
+    const name = row(FAMILY).locator(".font-menu__name");
+    await search.hover();
+    await name.hover();
+    await page.waitForTimeout(120);
+    assert.equal(await flyout.isVisible(), false);
+    await flyout.waitFor({ timeout: 1800 });
+    assert.deepEqual((await flyout.locator(".font-menu__name").allTextContents()).sort(), FACES.map(f => f.style).sort());
+    await name.click();
+    assert.equal(await flyout.isVisible(), false);
+    assert.equal(await styles.inputValue(), FACES[0].postScriptName);
+
+    const arrow = row(FAMILY).locator(".font-menu__arrow");
+    const variant = (face) => flyout.locator('[data-ps="' + face.postScriptName + '"]');
+    await openPicker(FAMILY);
+    await arrow.click();
+    assert.equal(await flyout.isVisible(), true);
+    await variant(OUTLINE_ITALIC).locator(".font-menu__name").click();
+    assert.equal(await field.getAttribute("aria-expanded"), "false");
+    assert.equal(await styles.inputValue(), OUTLINE_ITALIC.postScriptName);
+    await openPicker(FAMILY);
+    await search.press("ArrowRight");
+    await search.press("ArrowDown");
+    await search.press("ArrowLeft");
+    assert.equal(await flyout.isVisible(), false);
+    await search.press("ArrowRight");
+    await search.press("ArrowDown");
+    await search.press("Enter");
+    assert.equal(await styles.inputValue(), ITALIC.postScriptName);
+
+    // A style keeps its family in the filter, independently of a direct pin.
+    await openPicker(FAMILY);
+    await arrow.click();
+    const pin = variant(OUTLINE_ITALIC).locator(favoriteStar);
+    assert.equal(await pin.count(), 1);
+    await pin.click();
+    assert.equal(await star.getAttribute("aria-pressed"), "false");
+    assert.match(await star.getAttribute("aria-label"), /style/i);
+    await star.click();
+    await page.locator(favoritesOnly).click();
+    await search.press("Escape");
+    await openTextTool();
+    await currentFamily(FAMILY);
+    await openPicker("");
+    assert.equal(await page.locator(favoritesOnly).getAttribute("aria-pressed"), "true");
+    assert.deepEqual(await visibleFamilies(), [FAMILY]);
+    assert.equal(await star.getAttribute("aria-pressed"), "true");
+    await star.click();
+    await arrow.click();
+    assert.equal(await flyout.locator(".font-menu__name").first().textContent(), "Outline Italic");
+    assert.equal(await pin.getAttribute("aria-pressed"), "true");
+    await pin.click();
+    assert.equal(await page.locator(favoritesOnly).getAttribute("aria-pressed"), "false");
+    await name.click();
+    assert.equal(await styles.inputValue(), FACES[0].postScriptName);
+
+
+    // Pass over a neighboring row on the way to the last style.
+    await openPicker("");
+    assert.equal(await row("Bangers").locator(".font-menu__arrow").isVisible(), false);
+    await name.hover();
+    await flyout.waitFor({ timeout: 1600 });
+    const end = await variant(OUTLINE_ITALIC).locator(".font-menu__name").boundingBox();
+    await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 20 });
+    await page.waitForTimeout(210);
+    assert.ok(await variant(OUTLINE_ITALIC).isVisible(), "Stay on the same family during a diagonal crossing");
+    await search.press("Escape");
+    await openPicker("Wildjess");
+    await row("Wildjess").locator(".font-menu__name").hover();
+    await page.mouse.wheel(0, 80);
+    await page.waitForTimeout(520);
+    assert.equal(await flyout.isVisible(), false, "Scrolling cancels opening");
+    await row("Wildjess").locator(".font-menu__arrow").hover();
+    assert.equal(await flyout.locator(".font-menu__name").first().textContent(), "Normal");
+    await search.press("Escape");
+
+    // With one search result the path to the last style can pass below the list.
+    await openPicker(FAMILY);
+    await name.hover();
+    await flyout.waitFor({ timeout: 1600 });
+    const last = await variant(OUTLINE_ITALIC).locator(".font-menu__name").boundingBox();
+    await page.mouse.move(last.x + last.width / 2, last.y + last.height / 2, { steps: 42 });
+    assert.ok(await variant(OUTLINE_ITALIC).isVisible(), "Stay open across the gap below a short list");
+    await search.press("Escape");
+
+    // Verify a real process restart using the same isolated profile.
+    const delaySetting = async () => {
+      await page.keyboard.press("Control+k");
+      await page.locator("#modal[open] .settings__pane").first().waitFor({ timeout: 3000 });
+      const input = page.locator(".set__row").filter({ hasText: "Style flyout delay" }).locator("input");
+      assert.equal(await input.count(), 1);
+      return input;
+    };
+    const delay = await delaySetting();
+    assert.equal(await delay.inputValue(), "400");
+    await delay.fill("900");
+    await page.locator("#modal[open] .modal__foot .btn--main").click();
+    await openPicker(FAMILY);
+    await arrow.click();
+    await pin.click();
+    await page.locator(favoritesOnly).click();
+    await search.press("Escape");
+    await electron.close();
+    page = await launch();
+    await openTextTool();
+    await currentFamily(FAMILY);
+    assert.equal(await (await delaySetting()).inputValue(), "900");
+    await page.keyboard.press("Escape");
+    await page.locator(FONT_FIELD).first().click();
+    assert.equal(await page.locator(favoritesOnly).getAttribute("aria-pressed"), "true");
+    const restored = row(FAMILY);
+    assert.match(await restored.locator(favoriteStar).getAttribute("aria-label"), /style/i);
+    await restored.locator(".font-menu__name").hover();
+    await page.waitForTimeout(530);
+    assert.equal(await page.locator(".font-menu__flyout").isVisible(), false);
+    await page.locator(".font-menu__flyout").waitFor({ timeout: 1700 });
+    assert.equal(await page.locator(".font-menu__style .font-menu__name").first().textContent(), "Outline Italic");
+    await page.keyboard.press("Escape");
+
+    // Narrow viewports need a way back even when the flyout covers the list.
+    const session = await page.context().newCDPSession(page);
+    await session.send("Emulation.setDeviceMetricsOverride", { width: 412, height: 740, deviceScaleFactor: 1, mobile: false });
+    await session.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    const tap = async locator => {
+      const box = await locator.boundingBox();
+      const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    await page.locator(FONT_FIELD).first().click();
+    await tap(restored.locator(".font-menu__arrow"));
+    const back = page.locator(".font-menu__flyout button[aria-label='Back']");
+    await back.waitFor({ timeout: 1300 });
+    await tap(back);
+    await back.waitFor({ state: "hidden" });
+    assert.ok(await restored.isVisible());
+    await tap(restored.locator(".font-menu__arrow"));
+    await back.waitFor();
+    await tap(page.locator(".font-menu__style .font-menu__name").first());
+    await page.waitForFunction(({ selector, ps }) => document.querySelector(selector)?.value === ps,
+      { selector: STYLE_SELECT, ps: OUTLINE_ITALIC.postScriptName }, { timeout: 2000 });
+    await session.detach();
     assert.deepEqual(errors, []);
-    console.log("ok  Windows font families, style identities, search, and saved favorites");
+    console.log("ok  Windows font families, style identities, search, flyout, touch, keyboard, settings and saved favourites after restart");
   } finally {
     if (electron) await electron.close();
     if (path.dirname(work) === temp) fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

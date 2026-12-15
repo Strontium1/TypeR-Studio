@@ -1716,6 +1716,89 @@ const main = async () => {
     step("SFX tool: a quick pass over the font list lays the SFX out once, a font not loaded yet shows once it is, and a click keeps the font in one step of History",
       swept.laid === 1 && sweptShown && (!unloaded || unloaded.shown || unloaded.missing) && picked.font === "WildjessNormal" && picked.letters === "WildjessNormal" && picked.shown === null && picked.steps === atStart.steps + 1 && picked.at === atStart.at + 1 && picked.last === "SFX" && picked.dirty && !picked.menu,
       JSON.stringify({ swept, unloaded, picked }));
+    const normalFace = "WildjessNormal";
+    const styleFace = "WildjessBoldItalic";
+    const styleOption = (ps) => `.font-menu__style[data-ps="${ps}"]`;
+    const styleField = '#options select[aria-label="Font style"]';
+    const openSfxStyles = async () => {
+      await openSfxFonts();
+      await page.click(`${WILDJESS} .font-menu__arrow`, { timeout: 5000 });
+    };
+    const waitForSfxStyle = (ps) => page.waitForFunction(([selector, value]) => document.querySelector(selector)?.value === value,
+      [styleField, ps], { timeout: 5000 });
+    const canvasPixels = () => page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      // Compare the actual viewport and a complete page painted at 100%.
+      // Viewport resampling after a partial redraw can round edge pixels differently.
+      const { app, paintDoc } = window.TypeRPhotoshop;
+      const full = document.createElement("canvas");
+      full.width = app.doc.width;
+      full.height = app.doc.height;
+      paintDoc(app.doc, full.getContext("2d"));
+      return [document.getElementById("canvas").toDataURL(), full.toDataURL()];
+    });
+    const visiblyDifferent = (first, second) => page.evaluate(async (urls) => {
+      if (urls[0][1] !== urls[1][1]) return true;
+      const pixels = await Promise.all(urls.map(async ([url]) => {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(image, 0, 0);
+        return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      }));
+      const [before, after] = pixels;
+      return before.length !== after.length || before.some((value, i) => Math.abs(value - after[i]) > (i % 4 === 3 ? 0 : 2));
+    }, [first, second]);
+
+    // Compare two variant previews on the same SFX, then cancel and confirm the original pixels.
+    const normalPixels = await canvasPixels();
+    await openSfxStyles();
+    await page.hover(styleOption("WildjessItalic"), { timeout: 5000 });
+    const previewedItalic = await shownIn("WildjessItalic");
+    const italicPixels = await canvasPixels();
+    await page.hover(styleOption(styleFace), { timeout: 5000 });
+    const previewedBoldItalic = await shownIn(styleFace);
+    const boldItalicPixels = await canvasPixels();
+    const variantHovered = await sfxFonts();
+    await page.keyboard.press("Escape");
+    const variantCancelled = await sfxFonts();
+    const cancelledPixels = await canvasPixels();
+    const italicDiffers = await visiblyDifferent(italicPixels, normalPixels);
+    const boldDiffers = await visiblyDifferent(boldItalicPixels, italicPixels);
+    const cancelMatches = !await visiblyDifferent(cancelledPixels, normalPixels);
+    step("SFX style flyout draws distinct Italic and Bold Italic previews, then Escape restores the original appearance and history",
+      previewedItalic && previewedBoldItalic && italicDiffers && boldDiffers
+        && same(variantHovered, picked) && same(variantCancelled, picked) && cancelMatches && !variantCancelled.menu,
+      JSON.stringify({ previewedItalic, previewedBoldItalic, italicDiffers, boldDiffers, cancelMatches, picked, variantHovered, variantCancelled }));
+
+    // Apply the variant, select it again, and Undo once through the usual shortcut.
+    await openSfxStyles();
+    await page.click(styleOption(styleFace), { timeout: 5000 });
+    await waitForSfxStyle(styleFace);
+    const variant = await sfxFonts();
+    const committedPixels = await canvasPixels();
+    await openSfxStyles();
+    await page.click(styleOption(styleFace), { timeout: 5000 });
+    await page.waitForSelector(".font-menu", { state: "detached", timeout: 5000 });
+    const variantReapplied = await sfxFonts();
+    await page.locator("#stage").focus();
+    await page.keyboard.press(`${M}+z`);
+    await waitForSfxStyle(normalFace);
+    const variantUndone = await sfxFonts();
+    const undonePixels = await canvasPixels();
+    const committedMatches = !await visiblyDifferent(committedPixels, boldItalicPixels);
+    const undoMatches = !await visiblyDifferent(undonePixels, normalPixels);
+    step("SFX style flyout applies Bold Italic in one undoable change and repeating it adds no history",
+      variant.font === styleFace && variant.letters === styleFace && variant.at === picked.at + 1 && variant.steps === picked.steps + 1 && !variant.menu
+        && committedMatches && same(variant, variantReapplied) && variantUndone.at === picked.at && variantUndone.font === normalFace
+        && variantUndone.letters === normalFace && undoMatches,
+      JSON.stringify({ committedMatches, undoMatches, picked, variant, variantReapplied, variantUndone }));
+
     // Files dropped from the Finder or the Explorer: a PSD on the page is placed in it, as with
     // File > Place Embedded, where it was let go; on the tabs or with Alt, it opens, as images do
     // on the tabs

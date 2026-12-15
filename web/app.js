@@ -4560,6 +4560,7 @@
       families.push({
         family,
         face,
+        faces,
         foldedFamily,
         foldedPs,
         familyCss: `"${String(face.family).replace(/"/g, "")}", sans-serif`,
@@ -4615,16 +4616,28 @@
     if (ids.length) ops.setTextStyle(ids, patch, paragraph, coalesce);
   };
 
-  const setFontFamily = (family) => {
-    const face = mainFace(facesOf(family));
-    if (!face) {
-      toast(fill(notLoadedText(), { font: family }));
-      return;
-    }
-    const patch = { fontPostScriptName: face.postScriptName, fontName: face.family, fontStyleName: face.style };
+  const fontTarget = () => {
+    const range = editRange();
+    const layers = range ? app.doc.state.layers.filter(layer => layer.id === editing.id) : activeTexts();
+    const ids = layers.map(layer => layer.id);
+    const runs = layers.flatMap(layer => layer.params.layerText.textStyleRange)
+      .filter(run => !range || (run.from < range[1] && run.to > range[0]));
+    return { doc: app.doc, state: app.doc?.state, range, ids,
+      uses: ps => runs.length > 0 && runs.every(run => run.textStyle.fontPostScriptName === ps) };
+  };
+  const facePatch = face => ({ fontPostScriptName: face.postScriptName, fontName: face.family, fontStyleName: face.style });
+  let fontRequest = 0;
+  const applyFace = (face, target) => {
+    const request = ++fontRequest;
     Object.assign(app.textDefaults, { font: face.postScriptName, family: face.family, style: face.style });
     keepTextTool();
-    Fonts.ensure(face.postScriptName).then(() => applyTextPatch(patch, null, "font"));
+    if (target.uses(face.postScriptName)) return;
+    Fonts.ensure(face.postScriptName).then(ready => {
+      if (request !== fontRequest || target.doc !== app.doc || target.state !== app.doc?.state) return;
+      if (!ready) return toast(fill(notLoadedText(), { font: face.name }));
+      // An explicit font choice is one undoable action even after another quick pick.
+      if (target.ids.length) ops.setTextStyle(target.ids, facePatch(face), null, null, target.range);
+    });
   };
 
   // Every family, written in itself, with a search field. A computer can have thousands of
@@ -4634,17 +4647,21 @@
   // Favourite fonts, as in Photoshop: a star beside each family, first in the list, and a
   // filter that shows only them. Kept with the browser, like the settings.
   const STORE_FAVORITE_FONTS = "typer.web.favoriteFonts";
-  const favoriteFonts = { families: new Set(), only: false };
+  const favoriteFonts = { families: new Set(), styles: new Set(), only: false };
+  const hasFavorites = () => favoriteFonts.families.size || favoriteFonts.styles.size;
+  const stylePinned = entry => favoriteFonts.styles.size > 0 &&
+    entry.faces.some(face => favoriteFonts.styles.has(face.postScriptName));
   try {
     const saved = JSON.parse(window.localStorage.getItem(STORE_FAVORITE_FONTS)) || {};
     if (Array.isArray(saved.families)) saved.families.forEach((family) => { if (typeof family === "string") favoriteFonts.families.add(family); });
-    favoriteFonts.only = saved.only === true && favoriteFonts.families.size > 0;
+    if (Array.isArray(saved.styles)) saved.styles.forEach(ps => { if (typeof ps === "string") favoriteFonts.styles.add(ps); });
+    favoriteFonts.only = saved.only === true && Boolean(hasFavorites());
   } catch (error) {
     console.warn("TypeR web: could not read the favourite fonts", error);
   }
   const keepFavoriteFonts = () => {
     try {
-      window.localStorage.setItem(STORE_FAVORITE_FONTS, JSON.stringify({ families: Array.from(favoriteFonts.families), only: favoriteFonts.only || undefined }));
+      window.localStorage.setItem(STORE_FAVORITE_FONTS, JSON.stringify({ families: Array.from(favoriteFonts.families), styles: Array.from(favoriteFonts.styles), only: favoriteFonts.only || undefined }));
     } catch (error) {
       console.warn("TypeR web: could not keep the favourite fonts", error);
     }
@@ -4655,15 +4672,17 @@
     holder.innerHTML = STAR;
     return holder.firstElementChild;
   })();
-  const showStar = (star, on) => {
+  const showStar = (star, on, indirect = false) => {
     star.classList.toggle("is-on", on);
-    star.title = T(on ? "Remove from favourites" : "Add to favourites");
+    star.classList.toggle("is-by-style", indirect && !on);
+    star.title = indirect && !on ? T("Pinned by a favourite style. Add this family to favourites.") :
+      T(on ? "Remove from favourites" : "Add to favourites");
     star.setAttribute("aria-label", star.title);
     star.setAttribute("aria-pressed", String(on));
   };
   // Font families the browser has already resolved in this session, so applying them on scroll is cheap
   const seenPreviewFonts = new Set();
-  // `chosen`: what to do with the family picked, when it isn't for the selected texts;
+  // `chosen`: what to do with the family and exact face picked outside the text controls;
   // `tryOn`, with it: how to show a font only tried out (its face; null takes it back)
   const openFontMenu = (anchor, current, chosen, tryOn, currentPs) => {
     const back = document.activeElement;
@@ -4691,6 +4710,26 @@
       filter.setAttribute("aria-pressed", String(favoriteFonts.only));
     };
     showFilter();
+    const togglePin = (set, key) => {
+      if (set.has(key)) set.delete(key);
+      else set.add(key);
+      if (!hasFavorites()) {
+        favoriteFonts.only = false;
+        showFilter();
+      }
+      keepFavoriteFonts();
+    };
+    const starButton = () => {
+      const star = document.createElement("button");
+      star.type = "button";
+      star.className = "font-menu__star";
+      star.tabIndex = -1;
+      star.appendChild(starIcon.cloneNode(true));
+      return star;
+    };
+    const updateFamilyStar = slot => {
+      showStar(slot.star, favoriteFonts.families.has(slot.family), stylePinned(found[slot.index]));
+    };
     const head = document.createElement("div");
     head.className = "font-menu__head";
     head.append(search, filter);
@@ -4707,51 +4746,182 @@
     list.appendChild(spacer);
     menu.append(head, list);
 
+    // Keep the flyout inside the menu for outside-click and pointer-leave handling,
+    // but outside the virtual scroller so recycling a row never moves the styles.
+    const flyout = document.createElement("div");
+    flyout.className = "font-menu__flyout";
+    flyout.setAttribute("role", "listbox");
+    flyout.setAttribute("aria-label", T("Font style"));
+    let owner = -1;
+    let styleIndex = -1;
+    const rtl = document.documentElement.dir === "rtl";
+    let hoverTimer = 0;
+    let hoverIndex = -1;
+    let crossingTimer = 0;
+    let lastPoint = null;
+    // Delay switching to a row crossed on the way to the submenu. Project
+    // the movement onto its near edge, allowing for imprecise mouse travel.
+    const towardsStyles = (x, y) => {
+      if (!lastPoint || owner < 0 || x === lastPoint.x) return false;
+      const box = flyout.getBoundingClientRect();
+      const edge = x < box.left ? box.left : box.right;
+      const distance = (edge - x) / (x - lastPoint.x);
+      const arrival = y + (y - lastPoint.y) * distance;
+      return distance >= 0 && arrival >= box.top - 30 && arrival <= box.bottom + 30;
+    };
+    const stopHover = () => {
+      clearTimeout(crossingTimer);
+      clearTimeout(hoverTimer);
+      hoverIndex = -1;
+    };
+    // A family may contain dozens of styles. Only resolve labels in view.
+    const styleObserver = new IntersectionObserver(entries => {
+      for (const { target: item, isIntersecting } of entries) {
+        if (!isIntersecting || !item.isConnected) continue;
+        styleObserver.unobserve(item);
+        const ps = item.dataset.ps;
+        Fonts.ensure(ps).then(ready => {
+          const loaded = ready && Fonts.get(ps);
+          if (item.isConnected && loaded?.css) {
+            item.querySelector(".font-menu__name").style.fontFamily = JSON.stringify(loaded.css) + ", sans-serif";
+          }
+        });
+      }
+    }, { root: flyout });
+    const hideStyles = () => {
+      stopHover();
+      styleObserver.disconnect();
+      rendered.get(owner)?.arrow.setAttribute("aria-expanded", "false");
+      owner = -1;
+      flyout.remove();
+      styleIndex = -1;
+      flyout.replaceChildren();
+    };
+    const showStyles = (index) => {
+      stopHover();
+      if (index === owner) return;
+      hideStyles();
+      const slot = rendered.get(index);
+      if (!slot || slot.arrow.hidden) return;
+      owner = index;
+      slot.arrow.setAttribute("aria-expanded", "true");
+      const title = document.createElement("div");
+      title.className = "font-menu__title";
+      title.textContent = slot.family;
+      flyout.append(title);
+      const primary = found[index].face.postScriptName;
+      const faces = facesOf(slot.family).sort((a, b) =>
+        Number(favoriteFonts.styles.has(b.postScriptName)) - Number(favoriteFonts.styles.has(a.postScriptName)) ||
+        Number(b.postScriptName === primary) - Number(a.postScriptName === primary) ||
+        NATURAL_ORDER.compare(pickerStyle(a), pickerStyle(b)));
+      for (const face of faces) {
+        const ps = face.postScriptName;
+        const item = document.createElement("div");
+        item.className = "font-menu__style";
+        item.dataset.ps = ps;
+        item.setAttribute("role", "option");
+        item.setAttribute("aria-selected", String(ps === currentPs));
+        const name = document.createElement("span");
+        name.className = "font-menu__name";
+        name.textContent = pickerStyle(face) || ps;
+        if (face.source === "builtin") {
+          name.style.fontWeight = face.weight;
+          name.style.fontStyle = face.italic ? "italic" : "normal";
+        }
+        item.addEventListener("click", () => choose(slot.family, face));
+        item.addEventListener("pointermove", event => {
+          if (event.pointerType === "touch") return;
+          styleIndex = faces.indexOf(face);
+          for (const option of flyout.querySelectorAll(".is-active")) option.classList.remove("is-active");
+          tryFont(face);
+        });
+        const star = starButton();
+        showStar(star, favoriteFonts.styles.has(ps));
+        star.addEventListener("click", event => {
+          event.stopPropagation();
+          togglePin(favoriteFonts.styles, ps);
+          showStar(star, favoriteFonts.styles.has(ps));
+          updateFamilyStar(slot);
+        });
+        item.append(name, star);
+        flyout.append(item);
+        styleObserver.observe(item);
+      }
+      menu.append(flyout);
+      const parent = menu.getBoundingClientRect();
+      const row = slot.el.getBoundingClientRect();
+      const roomRight = window.innerWidth - parent.right - 4;
+      const roomLeft = parent.left - 4;
+      const width = flyout.offsetWidth;
+      const left = roomLeft >= width && (rtl || roomRight < width);
+      let x = left ? parent.left - width + 1 : parent.right - 1;
+      if (roomRight < width && roomLeft < width) {
+        // A bottom sheet or narrow window has no free side. Keep the name
+        // accessible where possible and provide a way back for touch input.
+        x = rtl ? 4 : window.innerWidth - width - 4;
+        const backButton = document.createElement("button");
+        backButton.type = "button";
+        backButton.className = "font-menu__back";
+        backButton.setAttribute("aria-label", T("Back"));
+        backButton.textContent = rtl ? "→" : "←";
+        backButton.addEventListener("click", () => {
+          hideStyles();
+          untryFont();
+        });
+        title.prepend(backButton);
+      }
+      flyout.style.left = x + "px";
+      flyout.style.top = Math.max(4, Math.min(row.top - 4, window.innerHeight - flyout.offsetHeight - 4)) + "px";
+      flyout.scrollTop = 0;
+    };
+    const focusStyle = (index) => {
+      const items = flyout.querySelectorAll(".font-menu__style");
+      if (!items.length) return;
+      styleIndex = (index + items.length) % items.length;
+      items.forEach((item, i) => item.classList.toggle("is-active", i === styleIndex));
+      const item = items[styleIndex];
+      item.scrollIntoView({ block: "nearest" });
+      tryFont(Fonts.get(item.dataset.ps));
+    };
+    const hoverFamily = (index) => {
+      if (hoverIndex === index || owner === index || (owner < 0 && rendered.get(index)?.arrow.hidden)) return;
+      hideStyles();
+      if (rendered.get(index)?.arrow.hidden) return;
+      hoverIndex = index;
+      hoverTimer = window.setTimeout(() => showStyles(index), settings.flyoutDelay);
+    };
+
     // The font under the pointer, or reached with the arrows, shows on the selected texts at
     // once, as in Photoshop: only shown, until it is picked. Not for a list with a use of its
     // own (`chosen`), which has no text to show it on, unless it says how (`tryOn`), and then
     // off the list it is shown no more. Debounced lightly so gliding across dozens of fonts
     // doesn't load every intermediate face.
-    const shownOn = chosen ? (tryOn ? { family: current, asked: 0 } : null) : { doc: app.doc, range: editRange(), ids: (editRange() ? [editing] : activeTexts()).map((layer) => layer.id), family: current, asked: 0 };
-    const canTry = () => Boolean(shownOn) && (Boolean(tryOn) || shownOn.ids.length > 0);
+    const target = chosen ? null : fontTarget();
     let tryTimer = 0;
-    const applyTryFont = (family, face) => {
-      if (!canTry() || shownOn.family === family) return;
-      shownOn.family = family;
-      const asked = ++shownOn.asked;
-      const show = (patch) => {
-        if (asked !== shownOn.asked) return;
-        if (tryOn) tryOn(patch ? picked : null);
-        else if (app.doc === shownOn.doc) ops.previewTextStyle(shownOn.ids, patch, shownOn.range);
-      };
-      // Back on the texts' own font: as they were, each with its own face
-      const picked = family === current ? null : (face || mainFace(facesOf(family)));
-      if (!picked) show(null);
-      else Fonts.ensure(picked.postScriptName).then((ready) => show(ready === false ? null : { fontPostScriptName: picked.postScriptName, fontName: picked.family, fontStyleName: picked.style }));
-    };
-    const tryFont = (family, face) => {
-      if (!canTry()) return;
-      if (tryTimer) {
-        clearTimeout(tryTimer);
-        tryTimer = 0;
-      }
-      if (shownOn.family === family) return;
-      tryTimer = window.setTimeout(() => {
-        tryTimer = 0;
-        applyTryFont(family, face);
+    let asked = 0;
+    let requestedPs = null;
+    const tryFont = (face) => {
+      if ((!tryOn && !target?.ids.length) || !face || requestedPs === face.postScriptName) return;
+      clearTimeout(tryTimer);
+      const request = ++asked;
+      const ps = face.postScriptName;
+      requestedPs = ps;
+      tryTimer = window.setTimeout(async () => {
+        const original = tryOn ? ps === currentPs : target.uses(ps);
+        const ready = !original && await Fonts.ensure(ps);
+        if (request !== asked) return;
+        if (tryOn) tryOn(ready ? face : null);
+        else if (target.doc === app.doc && target.state === app.doc?.state) {
+          ops.previewTextStyle(target.ids, ready ? facePatch(face) : null, target.range);
+        }
       }, TRY_DELAY);
     };
     const untryFont = () => {
-      if (tryTimer) {
-        clearTimeout(tryTimer);
-        tryTimer = 0;
-      }
-      if (!shownOn) return;
-      shownOn.asked++;
-      shownOn.family = current;
-      // On the page it was shown on, should another have come in front meanwhile
+      clearTimeout(tryTimer);
+      asked++;
+      requestedPs = null;
       if (tryOn) tryOn(null);
-      else ops.previewTextStyle(shownOn.ids, null, null, shownOn.doc);
+      else if (target?.ids.length) ops.previewTextStyle(target.ids, null, null, target.doc);
     };
 
     let found = [];
@@ -4775,13 +4945,16 @@
       el.setAttribute("role", "option");
       const name = document.createElement("span");
       name.className = "font-menu__name";
-      const star = document.createElement("button");
-      star.type = "button";
-      star.className = "font-menu__star";
-      star.tabIndex = -1;
-      star.appendChild(starIcon.cloneNode(true));
-      el.append(name, star);
-      return { el, name, star, index: -1, family: null, selected: null, active: false, lastFav: false, starOn: null, fontFamily: "", fontWeight: "", fontStyle: "" };
+      const star = starButton();
+      const arrow = document.createElement("button");
+      arrow.type = "button";
+      arrow.className = "font-menu__arrow";
+      arrow.setAttribute("aria-label", T("Font style"));
+      arrow.setAttribute("aria-expanded", "false");
+      arrow.tabIndex = -1;
+      arrow.textContent = rtl ? "◂" : "▸";
+      el.append(name, star, arrow);
+      return { el, name, star, arrow, index: -1, family: null, selected: null, active: false, lastFav: false, fontFamily: "", fontWeight: "", fontStyle: "" };
     };
 
     const ensureStoredPreview = (entry, face) => {
@@ -4817,6 +4990,7 @@
         slot.el.title = family;
         slot.name.textContent = family;
       }
+      slot.arrow.hidden = entry.faces.length < 2;
       const selected = family === current;
       if (slot.selected !== selected) {
         slot.selected = selected;
@@ -4832,11 +5006,7 @@
         slot.lastFav = lastFav;
         slot.el.classList.toggle("is-last-favorite", lastFav);
       }
-      const starOn = favoriteFonts.families.has(family);
-      if (slot.starOn !== starOn) {
-        slot.starOn = starOn;
-        showStar(slot.star, starOn);
-      }
+      updateFamilyStar(slot);
       // An installed font not used yet is reached by its name, without loading it. During a
       // fast scroll jump, defer brand-new system font lookups until scrolling settles so the
       // list doesn't stall on hundreds of fonts flown past.
@@ -4989,11 +5159,12 @@
         next.active = true;
         next.el.classList.add("is-active");
       }
-      if (tried) tryFont(found[active].family, found[active].face);
+      if (tried) tryFont(found[active].face);
     };
 
     // `typed`: drawn again for what was typed in the search, whose first font shows on the texts
     const draw = (typed) => {
+      hideStyles();
       if (settleTimer) {
         clearTimeout(settleTimer);
         settleTimer = 0;
@@ -5012,7 +5183,7 @@
       const restOther = [];
       for (let i = 0; i < families.length; i++) {
         const entry = families[i];
-        const isFav = favs.has(entry.family);
+        const isFav = favs.has(entry.family) || stylePinned(entry);
         if (onlyFavs && !isFav) continue;
         if (!query) {
           (isFav ? restFav : restOther).push(entry);
@@ -5039,7 +5210,7 @@
 
       spacer.style.height = `${found.length * rowHeight}px`;
       if (!found.length) {
-        empty.textContent = onlyFavs && !favs.size
+        empty.textContent = onlyFavs && !hasFavorites()
           ? (Shell.touch ? T("No favourite fonts yet: tap the star beside a font to add it.") : T("No favourite fonts yet: click the star beside a font to add it."))
           : fill(notLoadedText(), { font: search.value.trim() });
         if (!empty.parentNode) list.appendChild(empty);
@@ -5055,14 +5226,17 @@
       }
       renderWindow(true);
       if (typed === true) {
-        if (query && found.length) tryFont(found[active].family, found[active].face);
-        else untryFont();
+        untryFont();
+        if (query && found.length) tryFont(found[active].face);
       }
     };
 
     const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(() => renderWindow(false)) : null;
 
     const close = (giveFocusBack) => {
+      hideStyles();
+      endCrossing();
+      stopWatching();
       closeFontMenu = null;
       refreshFontMenu = null;
       if (renderFrame) {
@@ -5087,19 +5261,32 @@
     const outside = (event) => {
       if (!menu.contains(event.target) && !anchor.contains(event.target)) close(false);
     };
-    const choose = (family) => {
+    const stopWatching = PS.on(type => {
+      if (type === "document" || type === "active" || type === "history") away();
+    });
+    const choose = (family, face = mainFace(facesOf(family))) => {
       close(true);
       if (chosen) {
-        chosen(family);
+        chosen(family, face);
         return;
       }
-      setFontFamily(family);
+      if (!face) return toast(fill(notLoadedText(), { font: family }));
+      applyFace(face, target);
       characterKey = "";
       renderOptions();
       renderCharacter();
     };
 
-    list.addEventListener("scroll", scheduleRender, { passive: true });
+    const cancelHover = () => {
+      hideStyles();
+      lastPoint = null;
+      untryFont();
+    };
+    list.addEventListener("wheel", cancelHover, { passive: true });
+    list.addEventListener("scroll", () => {
+      if (list.scrollTop !== lastScrollTop) cancelHover();
+      scheduleRender();
+    }, { passive: true });
     search.addEventListener("input", () => draw(true));
     filter.addEventListener("mousedown", (event) => event.preventDefault());
     filter.addEventListener("click", () => {
@@ -5114,50 +5301,100 @@
     search.addEventListener("keydown", (event) => {
       event.stopPropagation();
       const steps = { ArrowDown: 1, ArrowUp: -1, PageDown: 8, PageUp: -8 }[event.key];
-      if (steps) {
+      const forward = event.key === (rtl ? "ArrowLeft" : "ArrowRight");
+      const backward = event.key === (rtl ? "ArrowRight" : "ArrowLeft");
+      if (forward || backward) {
+        if (styleIndex < 0 && search.value && (backward || event.shiftKey || event.ctrlKey || event.metaKey ||
+            search.selectionStart !== search.value.length || search.selectionEnd !== search.selectionStart)) return;
         event.preventDefault();
+        if (forward && found[active]) {
+          showStyles(active);
+          focusStyle(0);
+        } else if (backward) {
+          hideStyles();
+          untryFont();
+        }
+      } else if (steps) {
+        event.preventDefault();
+        if (styleIndex >= 0) {
+          focusStyle(styleIndex + steps);
+          return;
+        }
+        hideStyles();
         if (found.length) setActive(Math.max(0, Math.min(found.length - 1, active + steps)), true, true);
       } else if (event.key === "Enter") {
         event.preventDefault();
-        if (found[active]) choose(found[active].family);
+        if (styleIndex >= 0) flyout.querySelectorAll(".font-menu__style")[styleIndex].click();
+        else if (found[active]) choose(found[active].family);
       } else if (event.key === "Escape") {
         event.preventDefault();
         close(true);
       }
     });
-    list.addEventListener("pointermove", (event) => {
+    let leaveTimer = 0;
+    const pointAt = (index, arrow) => {
+      if (active !== index) setActive(index, false, false);
+      if (styleIndex >= 0) flyout.querySelector(".is-active")?.classList.remove("is-active");
+      styleIndex = -1;
+      if (arrow) showStyles(index);
+      else hoverFamily(index);
+      tryFont(found[index].face);
+    };
+    list.addEventListener("pointermove", event => {
+      if (event.pointerType === "touch") return;
+      clearTimeout(crossingTimer);
       const row = event.target.closest(".font-menu__item");
-      // A finger on the list scrolls it: nothing to show until a font is tapped
-      if (row && row._index !== active) setActive(row._index, false, event.pointerType !== "touch");
-      // Back on the list, on the row still lit: shown again
-      else if (row && tryOn && !tryTimer && event.pointerType !== "touch" && found[active] && shownOn.family !== found[active].family) tryFont(found[active].family, found[active].face);
+      const towards = towardsStyles(event.clientX, event.clientY);
+      lastPoint = { x: event.clientX, y: event.clientY };
+      if (!row || event.target.closest(".font-menu__star")) return stopHover();
+      const index = row._index;
+      const arrow = Boolean(event.target.closest(".font-menu__arrow"));
+      if (index !== owner && towards) {
+        crossingTimer = window.setTimeout(() => pointAt(index, arrow), 180);
+      } else pointAt(index, arrow);
     });
-    if (tryOn) list.addEventListener("pointerleave", (event) => { if (event.pointerType !== "touch") untryFont(); });
+    list.addEventListener("pointerleave", stopHover);
+    // A filtered list may end above the chosen style. While the pointer
+    // crosses the exposed canvas, renew the grace period only towards it.
+    const endCrossing = () => {
+      clearTimeout(leaveTimer);
+      document.removeEventListener("pointermove", crossGap);
+    };
+    const leaveSoon = () => {
+      clearTimeout(leaveTimer);
+      leaveTimer = window.setTimeout(() => {
+        endCrossing();
+        cancelHover();
+      }, 130);
+    };
+    const crossGap = event => {
+      if (towardsStyles(event.clientX, event.clientY)) leaveSoon();
+      lastPoint = { x: event.clientX, y: event.clientY };
+    };
+    menu.addEventListener("pointerenter", endCrossing);
+    menu.addEventListener("pointerleave", event => {
+      if (event.pointerType === "touch") return;
+      if (owner >= 0) document.addEventListener("pointermove", crossGap);
+      leaveSoon();
+    });
     // The search keeps the focus, and the star doesn't pick the font
-    list.addEventListener("mousedown", (event) => {
-      if (event.target.closest(".font-menu__star")) event.preventDefault();
-    });
+    for (const panel of [list, flyout]) panel.addEventListener("mousedown", (event) => event.preventDefault());
     list.addEventListener("click", (event) => {
       const row = event.target.closest(".font-menu__item");
       if (!row) return;
+      if (event.target.closest(".font-menu__arrow")) {
+        setActive(row._index, false, false);
+        showStyles(row._index);
+        return;
+      }
       const star = event.target.closest(".font-menu__star");
       if (!star) {
         choose(row.dataset.family);
         return;
       }
       // The list stays as it is meanwhile: a row jumping away from the pointer would be lost
-      const family = row.dataset.family;
-      const on = !favoriteFonts.families.has(family);
-      if (on) favoriteFonts.families.add(family);
-      else favoriteFonts.families.delete(family);
-      if (!favoriteFonts.families.size) {
-        favoriteFonts.only = false;
-        showFilter();
-      }
-      keepFavoriteFonts();
-      showStar(star, on);
-      const slot = rendered.get(row._index);
-      if (slot) slot.starOn = on;
+      togglePin(favoriteFonts.families, row.dataset.family);
+      updateFamilyStar(rendered.get(row._index));
     });
     // A phone has no fonts to offer a web page: its own files are the way
     if (Shell.touch) {
@@ -5199,9 +5436,13 @@
     anchor.setAttribute("aria-expanded", "true");
     closeFontMenu = () => close(true);
     refreshFontMenu = () => {
+      const hovering = found[hoverIndex]?.family;
       current = pickerFamily(currentPs, current);
       untryFont();
       draw();
+      if (hovering) rendered.forEach((slot, index) => {
+        if (slot.family === hovering && slot.name.matches(":hover")) hoverFamily(index);
+      });
     };
     document.addEventListener("pointerdown", outside, true);
     // On a touch screen the keyboard resizes the window, and it stays down until asked for
@@ -5220,7 +5461,9 @@
   // How far a notch of a mouse's wheel scrolls or zooms, against the usual: some mice turn in
   // many small notches, and the page then runs away
   const WHEEL_SPEEDS = { verySlow: 0.25, slow: 0.5, normal: 1, fast: 2 };
-  const settings = { wheel: "pan", zoomSpeed: "normal", wheelSpeed: "normal", smartGuides: true, snapText: false, transformControls: true, bubbleRoom: true, spellcheck: true, taskBar: true, taskBarPlace: null, hiddenChars: false, discord: "page", sizeStep: 2, workspace: "solo", flowDirection: "rtl", flowGap: 80, flowGapDown: 0, flowPerRow: 0, flowPairs: false, flowPairsShift: 0, harmonizeRoom: 0, newTextStyle: "layer", placeAt: "page" };
+  const DEFAULT_FLYOUT_DELAY = 400;
+  const validDelay = ms => Number.isInteger(ms) && ms >= 0 && ms <= 2000;
+  const settings = { wheel: "pan", zoomSpeed: "normal", wheelSpeed: "normal", smartGuides: true, snapText: false, transformControls: true, bubbleRoom: true, spellcheck: true, taskBar: true, taskBarPlace: null, hiddenChars: false, discord: "page", sizeStep: 2, flyoutDelay: DEFAULT_FLYOUT_DELAY, workspace: "solo", flowDirection: "rtl", flowGap: 80, flowGapDown: 0, flowPerRow: 0, flowPairs: false, flowPairsShift: 0, harmonizeRoom: 0, newTextStyle: "layer", placeAt: "page" };
   // What a text made with the Type tool looks like (see newTextLook): the selected text's style,
   // the style selected in TypeR, or the Type tool's own settings
   const NEW_TEXT_STYLES = ["layer", "typer", "tool"];
@@ -5265,6 +5508,7 @@
     if (ZOOM_SPEEDS[saved.zoomSpeed]) settings.zoomSpeed = saved.zoomSpeed;
     if (WHEEL_SPEEDS[saved.wheelSpeed]) settings.wheelSpeed = saved.wheelSpeed;
     if (saved.hiddenChars === true) settings.hiddenChars = true;
+    if (validDelay(saved.flyoutDelay)) settings.flyoutDelay = saved.flyoutDelay;
     if (typeof saved.sizeStep === "number" && saved.sizeStep > 0 && saved.sizeStep <= 100) settings.sizeStep = saved.sizeStep;
     if (saved.discord === "app" || saved.discord === "off") settings.discord = saved.discord;
     if (saved.workspace === "flow") settings.workspace = "flow";
@@ -5285,7 +5529,7 @@
     const d = app.textDefaults;
     try {
       // A language nobody chose keeps following the interface
-      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, harmonizeRoom: settings.harmonizeRoom || undefined, newTextStyle: settings.newTextStyle === "layer" ? undefined : settings.newTextStyle, placeAt: settings.placeAt === "view" ? "view" : undefined, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, leadingFollowsSize: d.leadingFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
+      window.localStorage.setItem(STORE_SETTINGS, JSON.stringify({ spellcheck: settings.spellcheck ? undefined : false, wheel: settings.wheel, zoomSpeed: settings.zoomSpeed === "normal" ? undefined : settings.zoomSpeed, wheelSpeed: settings.wheelSpeed === "normal" ? undefined : settings.wheelSpeed, smartGuides: settings.smartGuides, snapText: settings.snapText || undefined, transformControls: settings.transformControls ? undefined : false, bubbleRoom: settings.bubbleRoom ? undefined : false, taskBar: settings.taskBar ? undefined : false, taskBarPlace: settings.taskBarPlace || undefined, hiddenChars: settings.hiddenChars || undefined, discord: settings.discord === "page" ? undefined : settings.discord, flyoutDelay: settings.flyoutDelay, sizeStep: settings.sizeStep === 2 ? undefined : settings.sizeStep, workspace: settings.workspace === "flow" ? "flow" : undefined, flowDirection: settings.flowDirection === "rtl" ? undefined : settings.flowDirection, flowGap: settings.flowGap === 80 ? undefined : settings.flowGap, flowGapDown: settings.flowGapDown || undefined, flowPerRow: settings.flowPerRow || undefined, flowPairs: settings.flowPairs || undefined, flowPairsShift: settings.flowPairsShift || undefined, harmonizeRoom: settings.harmonizeRoom || undefined, newTextStyle: settings.newTextStyle === "layer" ? undefined : settings.newTextStyle, placeAt: settings.placeAt === "view" ? "view" : undefined, ligature: d.ligature, hyphenate: d.hyphenate || undefined, autoKern: d.autoKern === "manual" || d.autoKern === "opticalKern" ? d.autoKern : undefined, textOnTop: d.textOnTop || undefined, boxFollowsSize: d.boxFollowsSize || undefined, leadingFollowsSize: d.leadingFollowsSize || undefined, typeUnit: d.typeUnit === "pixels" ? "pixels" : undefined, language: d.language === PS.DEFAULT_TEXT_LANGUAGE ? undefined : d.language }));
     } catch (error) {
       console.warn("TypeR web: could not keep the settings", error);
     }
@@ -5782,7 +6026,20 @@
         };
         const general = document.createElement("div");
         general.className = "settings__pane";
-        general.append(heading(T("General")), card("lang", ...(Shell.touch ? [] : ["wheel", "wheelSpeed", "zoomSpeed"]), ...(discord ? ["discord"] : [])), ...(Flow && !Shell.touch ? [card("workspace", "flowDirection", "flowPairs", "flowGap", "flowPerRow")] : []), card("newTextStyle", "language", "ligature", "hyphenate", "textOnTop", "typeUnit", ...(Shell.touch ? [] : ["sizeStep"])), card("placeAt"));
+        general.append(heading(T("General")), card("lang", ...(Shell.touch ? [] : ["wheel", "wheelSpeed", "zoomSpeed"]), ...(discord ? ["discord"] : [])), ...(Flow && !Shell.touch ? [card("workspace", "flowDirection", "flowPairs", "flowGap", "flowPerRow")] : []), heading(T("Type")), card("newTextStyle", "language", "ligature", "hyphenate", "textOnTop", "typeUnit", ...(Shell.touch ? [] : ["sizeStep", "flyoutDelay"])), card("placeAt"));
+        if (!Shell.touch) {
+          const input = inputs.flyoutDelay;
+          input.max = "2000";
+          const reset = document.createElement("button");
+          reset.type = "button";
+          reset.className = "btn";
+          reset.textContent = T("Default");
+          reset.addEventListener("click", () => { input.value = DEFAULT_FLYOUT_DELAY; });
+          const group = document.createElement("span");
+          group.className = "set__delay";
+          input.replaceWith(group);
+          group.append(input, " ms ", reset);
+        }
         if (canChooseFolder) general.appendChild(folderCard());
         // With them off, a word in yellow under the switch about what that means
         if (updatesShown) {
@@ -5899,6 +6156,7 @@
         { id: "hyphenate", label: T("Hyphenate new paragraph text"), type: "checkbox", checked: Boolean(d.hyphenate) },
         { id: "textOnTop", label: T("Always place new text on top"), type: "checkbox", checked: Boolean(d.textOnTop), hint: () => T("When off: placed above the selected layer.") },
         { id: "typeUnit", label: T("Type units"), value: d.typeUnit === "pixels" ? "pixels" : "points", options: [["points", T("Points (pt)")], ["pixels", T("Pixels (px)")]], hint: (value) => (value === "pixels" ? T("Display unit only; texts and styles don't change.") : T("1 pt = 1 px at 72 ppi.")) },
+        ...(!Shell.touch ? [{ id: "flyoutDelay", label: T("Style flyout delay"), value: settings.flyoutDelay, type: "number", min: 0, step: 1, hint: () => T("Hover over a font family for 0–2000 ms to show styles. The arrow opens them immediately.") }] : []),
         { id: "sizeStep", label: T("Text size step"), value: settings.sizeStep, type: "number", min: 0.1, step: "any", hint: () => T("Ctrl + Shift + < / > (5× with Alt).").replace(/\bCtrl\b/g, IS_MAC ? "Cmd" : "Ctrl") },
       ],
     });
@@ -5926,6 +6184,8 @@
     d.textOnTop = answer.textOnTop;
     const retyped = (answer.typeUnit === "pixels" ? "pixels" : "points") !== (d.typeUnit === "pixels" ? "pixels" : "points");
     d.typeUnit = answer.typeUnit === "pixels" ? "pixels" : undefined;
+    const delay = Number(answer.flyoutDelay);
+    if (answer.flyoutDelay !== "" && validDelay(delay)) settings.flyoutDelay = delay;
     const step = Math.round(parseFloat(String(answer.sizeStep).replace(",", ".")) * 100) / 100;
     if (step > 0 && step <= 100 && step !== settings.sizeStep) {
       settings.sizeStep = step;
@@ -6293,9 +6553,7 @@
     faces.addEventListener("change", () => {
       const face = Fonts.get(faces.value);
       if (!face) return;
-      Object.assign(d, { font: face.postScriptName, family: face.family, style: face.style });
-      keepTextTool();
-      Fonts.ensure(face.postScriptName).then(() => applyTextPatch({ fontPostScriptName: face.postScriptName, fontName: face.family, fontStyleName: face.style }, null, "font"));
+      applyFace(face, fontTarget());
     });
     const perPoint = typePixelsPerPoint();
     const size = numberInput(Math.round((style ? style.impliedFontSize || style.size : d.size) * perPoint * 10) / 10, 1, Math.round(2000 * perPoint), (value) => {

@@ -2822,24 +2822,38 @@
     r.path.length = 0;
   };
 
-  const setFont = (face) => Fonts.ensure(face.postScriptName).then(() => edit((r) => { r.font = { ps: face.postScriptName, family: face.family, style: face.style }; }, null, "SFX"));
+  const fontTarget = () => ({ doc: app.doc, groupId: activeSfx()?.id, tool: app.tool });
+  const isFontTarget = ({ doc, groupId, tool }) => app.doc === doc && activeSfx()?.id === groupId && app.tool === tool;
+  let fontPickRequest = 0;
+  const setFont = async (face, target = fontTarget()) => {
+    if (!face || !isFontTarget(target)) return;
+    const request = ++fontPickRequest;
+    const ps = face.postScriptName;
+    if (recipeNow(activeSfx()).font.ps === ps || !await Fonts.ensure(ps)) return;
+    if (request !== fontPickRequest || !isFontTarget(target) || recipeNow(activeSfx()).font.ps === ps) return;
+    const current = Fonts.get(ps) || face;
+    edit((r) => { r.font = { ps, family: current.family, style: current.style }; }, null, "SFX");
+  };
   // A font tried out in the font list, as in Photoshop: the SFX shows in it at once, only
   // shown (no step of history, nothing kept), laid out once a frame at most, for the last
   // font asked. Its letters' boxes follow (see drawOverlay). null: as it is.
-  const tryFontsOn = (doc, id) => {
+  const tryFontsOn = (target) => {
+    const { doc, groupId: id } = target;
     let face = null;
     let frame = 0;
     let cacheState = null;
     let cacheGen = -1;
     const cache = new Map();
     const takeBack = () => {
-      if (!tried) return;
+      if (!tried || tried.doc !== doc || tried.id !== id) return;
+      const layers = tried.layers;
       tried = null;
-      ops.previewLayers(null, doc);
+      if (doc.stylePreview?.layers === layers) ops.previewLayers(null, doc);
     };
     const show = () => {
       frame = 0;
-      const group = app.doc === doc && face ? layerById(doc, id) : null;
+      if (!face || !isFontTarget(target)) { takeBack(); return; }
+      const group = layerById(doc, id);
       const read = group && settledNow(doc, group);
       if (!read || read.failed) return;
       const own = Fonts.get(face.postScriptName) || face;
@@ -2872,7 +2886,7 @@
         takeBack();
         return;
       }
-      tried = { doc, state: doc.state, id, ps: own.postScriptName, gen, read: entry.read };
+      tried = { doc, state: doc.state, id, ps: own.postScriptName, gen, layers: entry.layers, read: entry.read };
       ops.previewLayers(entry.layers, doc);
     };
     return (next) => {
@@ -2895,11 +2909,8 @@
     el("span", "", family, current);
     family.addEventListener("pointerdown", (event) => event.preventDefault());
     family.addEventListener("click", () => {
-      const group = activeSfx();
-      App().openFontMenu(family, current, (familyName) => {
-        const face = App().mainFace(App().facesOf(familyName));
-        if (face) setFont(face);
-      }, group ? tryFontsOn(app.doc, group.id) : undefined, recipe.font.ps);
+      const target = fontTarget();
+      App().openFontMenu(family, current, (_familyName, face) => setFont(face, target), target.groupId !== undefined ? tryFontsOn(target) : undefined, recipe.font.ps);
     });
     const faces = el("select", "");
     faces.title = T("Font style");
