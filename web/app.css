@@ -455,6 +455,7 @@ input[type="range"]:disabled::-moz-range-thumb { background: var(--muted); }
 /* On the page, the editor only takes the keys: its caret and selection are drawn over the
    canvas's own lines (#type-marks), which its lines don't match */
 .editor { position: absolute; z-index: 5; margin: 0; padding: 0; border: 0; outline: none; background: transparent; color: transparent; caret-color: transparent; resize: none; overflow: hidden; white-space: pre; }
+.editor:not(.is-warped) { cursor: inherit; }
 .editor::selection { background: transparent; color: transparent; }
 .editor.is-warped { padding: 4px 6px; outline: 1px solid var(--blue); background: rgba(30, 30, 30, 0.94); color: #fff; caret-color: #fff; overflow: auto; }
 .editor.is-warped::selection { background: rgb(var(--blue-rgb) / 0.4); color: #fff; }

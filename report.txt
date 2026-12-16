@@ -1,17 +1,63 @@
+TypeR Studio | Reliable Type tool drags
+16 December 2026  |  fix/text-colors-type-drags-preset-bold  |  Windows x64
+
+Why large type was harder to move and rotate
+
+   The transparent typing area grows with font size and zoom. It
+   captured the press before the visible frame got a chance to handle
+   it. At 38.2% zoom it extended about 12 screen pixels above 50 pt
+   text and 91 pixels above 300 pt text. At 18.1%, the latter gap
+   shrank to about 41 pixels, explaining why zooming out helped.
+
+   To compare the behavior, create a 2000 x 2800 px page at 300 ppi.
+   With the Type tool, click once and type TEST in SS Soapy Hands Bold.
+   Center the text and keep editing it. Compare 50 pt and 300 pt at
+   38.2% zoom. Start about three quarters of the way along the top
+   edge, away from the handles (73% from the left in this test).
+   Try each distance above the frame shown below. Drag 60 screen
+   pixels right and 25 down without holding any keys.
+
+   At 38.2% zoom       Previous 50 pt   Previous 300 pt   Both sizes now
+   ------------------  ---------------  ----------------  --------------
+   18 px above frame   Rotated          Moved caret       Rotates
+   40 px above frame   Moved text       Moved caret       Moves text
+
+   web/app.js now uses the same frame test on hover and press. The
+   first 22 CSS pixels outside rotate. The next 48 move the text.
+   web/app.css lets the on-page editor show the matching cursor.
+   Handles take priority, leaving space for a caret even at low zoom.
+   Ctrl-drag inside still moves and Ctrl-drag outside rotates. A text
+   selection that starts inside keeps selecting past the border.
+
+-----------------------------------------------------------------------
+Earlier report | Windows startup and font registration
+-----------------------------------------------------------------------
+
 TypeR Studio | Windows startup after the font registration fix
 15 December 2026  |  fix/font-index-rebuilds  |  79f0761
 
-The biggest wait was Chromium listing 3,093 installed faces.
-With a valid cache, the saved 25-page session was ready in 2.85 s
-instead of 5.20 s. That saves 2.35 s (45%). Both clicks worked by
-3.01 s. This session still exceeded the two-second target.
+On the Windows test machine, the longest startup delay came from
+waiting for Chromium, the browser engine inside TypeR, to list 3,093
+installed font faces. A font face is one version of a font, such as
+Arial Bold. TypeR now checks a saved list of fonts while Windows scans
+for changes. When the list matches, the editor can open sooner.
 
-The three-page PSD test reached 2.00 s with all text loaded.
-The earlier registration fix is still in place. Its original report
-follows this update. The new work overlaps discovery with startup and
-lets the editor use a verified previous list while discovery runs.
+For a saved session with 25 pages, median time to a usable editor
+fell from 5.20 to 2.85 seconds, a 45% improvement. This was still
+above the two-second target. A separate test opening the first of
+three layered PSD files reached 2.00 seconds.
 
 1. What a returning user waits for
+
+   "Ready" measures time from launch until the expected document and
+   controls are available. "Both clicks" measures time from launch
+   until an editor menu and a panel control have both responded. The
+   panel control was Sync TXT in the saved session and Settings in the
+   separate three-page test. All summary times are medians.
+
+   "No saved list" means TypeR has to wait for Windows to list fonts.
+   "Matching list" means the saved list passed verification and TypeR
+   could use it while Windows continued scanning.
 
    Saved 25-page session            Runs    Ready     Both clicks
    -----------------------------    ----    ------    -----------
@@ -25,17 +71,19 @@ lets the editor use a verified previous list while discovery runs.
    No list       3854   4512   3905
    Matching      2848   2936   2881   2665   2780
 
-   The existing code waited for a 2.009 s native query. That was
-   39.6% of launch time by median per-run share, longer than the
-   1.294 s document restore. The first paint was already at 1.574 s.
+   Previously, the first window appeared after 1.574 s. Waiting for
+   the installed font list took 2.009 s, or 39.6% of launch time by
+   median per-run share. Restoring the document took 1.294 s.
 
-   Starting the query early saved 1.291 s in the median. Reusing
-   the catalogue removed another 1.057 s. These are differences
-   between groups. The three-run cache-miss group used the original
-   session copy and may also differ in browser cache state.
+   Starting the scan earlier reduced the median by 1.291 s. Reusing
+   the saved list reduced it by another 1.057 s. The three runs with
+   no saved list used the original session copy, so differences in
+   browser cache state may also have affected those timings.
 
-   A more direct test measures how long Fonts.restore() held up the
-   next step after Kit.loadFiles() finished. These two run together.
+   TypeR loads files (Kit.loadFiles) and restores fonts (Fonts.restore)
+   in parallel. The last row below measures how much longer the editor
+   waited for fonts after the files were ready. "First paint" is the
+   first visible frame of the app.
 
    Median elapsed times                  Existing     Matching
    ----------------------------------    --------     --------
@@ -45,16 +93,16 @@ lets the editor use a verified previous list while discovery runs.
    First native query finishes            3.778 s      2.392 s
    Extra wait after Kit.loadFiles()       2.034 s      0.025 s
 
-   On every hit, document restore started before enumeration ended.
-   The OS still did the work. The application could proceed without
-   waiting for it. Medians are independent and durations overlap.
+   Every launch with a matching list began restoring the document
+   before Windows finished scanning fonts. Each row reports a separate
+   median. Some tasks overlap, so the times cannot be added together.
 
    The next measured costs are document restoration (1.103 s, including
    0.156 s checking screentones) and drawing eight hidden style previews
    twice (0.617 s total before the panel starts). These are candidates
    for separate work. This change leaves both paths intact.
 
-2. Does the branch itself get faster?
+2. Startup with a three-page PSD chapter
 
    Standalone branch, layered chapter      Runs    Ready    Both clicks
    ------------------------------------    ----    -----    -----------
@@ -63,12 +111,14 @@ lets the editor use a verified previous list while discovery runs.
    79f0761  Early scan, no list              3   2.988 s      3.288 s
    79f0761  Early scan, matching list        5   1.999 s      2.297 s
 
-   This chapter reached the two-second target at the median. It opened
-   the first of three 1600 x 2400 PSDs, with six real Arial text layers
-   on that page. Three of five hits were ready before Chromium returned.
-   Each row used the same page files. All chapter hits and controls
-   used copies of one profile with the same saved catalogue. The older
-   code ignores it.
+   The editor opened the first of three 1600 x 2400 PSDs. That page
+   contained six editable Arial text layers. With a matching list,
+   three of five launches were ready before the font scan finished.
+
+   Each version opened the same files. Tests comparing the older code
+   with a matching list used copies of the same profile. The older
+   code ignored the saved list. In the tables below, a cache hit means
+   TypeR found a matching list. A miss means it had to wait for a scan.
 
    Ready times in ms for the recovery comparison
 
@@ -134,13 +184,13 @@ lets the editor use a verified previous list while discovery runs.
    Changed Arial revision               3    2.769 s       3/3
    Direct PSD, verified file            1    1.571 s       1/1
 
-   For the first row the helper read 1,045,956 bytes on each launch.
-   The first document's Fonts.ready() finished at 1584, 852 and 1379 ms.
-   Chromium returned at 2116, 1508 and 2047 ms respectively. When reads
-   were refused or the revision changed, all four waits extended past
-   enumeration and loaded the face from the live result. Those delays
-   are intentional. The forced and normal timings vary with machine
-   load and do not establish that forcing a failure speeds up startup.
+   With a verified file, TypeR read 1,045,956 bytes on each launch.
+   The first document's fonts were ready after 1584, 852 and 1379 ms.
+   Chromium finished listing fonts after 2116, 1508 and 2047 ms
+   respectively. When access was denied or the file had changed,
+   TypeR waited for the live scan in all four runs. This prevents
+   it from using unverified font data. Machine load varied, so the
+   timings cannot show whether forcing a failure affects speed.
 
    A separate Electron test withheld the live result until after boot.
    The recovered Arial SHA-256 matched Chromium's bytes before and after
@@ -161,8 +211,9 @@ lets the editor use a verified previous list while discovery runs.
    09550c9b260f297cfa8b8f5fef6e6dea4d3241f3655b75123855801e906de3a1
 
    No page errors were recorded. All 46 launches with a page matched
-   their fixture's settled canvas hash. These pixel checks ran after
-   the interactions. Three older-code controls differed in hidden
+   the expected image for that test document. The comparison used
+   a hash of the rendered canvas after the screen settled following
+   the test interactions. Three older-code runs differed in hidden
    preview hashes. This did not recur on the final cache code. The
    cause of the earlier preview variation remains unresolved.
 
@@ -173,24 +224,25 @@ lets the editor use a verified previous list while discovery runs.
 
 5. How to check the result
 
-   The saved-session comparison used the installed 61dec98 shell.
-   For both arms, DevTools served exactly one web/fonts.js response
-   from source in memory. The control used the unmodified 61dec98
-   file, identical to d698bd7. The other arm used this branch's file.
-   All other installed code stayed fixed. One launch missed the
-   interception and was discarded before collecting a sample.
+   The 25-page comparison used the installed desktop app at 61dec98.
+   Developer Tools supplied one replacement file in memory, leaving
+   the installation unchanged. The baseline used web/fonts.js from
+   61dec98, identical to d698bd7. The comparison used the version
+   from 79f0761. One launch failed to load the requested file and was
+   excluded before timing began.
 
-   Each hit and control started with a fresh copy of the same warmed
-   profile. The saved session restored page 1, six layers, 1800 x 2560,
-   with a linked 450-line script. File writes through linked handles
-   were blocked. This page has no text layers, so the separate branch
-   tests exercised text restoration and recovery with actual PSDs.
+   The baseline and matching-list runs each used a fresh copy of one
+   profile prepared by an earlier launch. The session restored page 1
+   (six layers, 1800 x 2560 pixels) with a linked 450-line script.
+   The test blocked writes to the original linked files. Page 1 had
+   no text layers, so the separate three-page test checked that PSD
+   text and fonts were restored correctly.
 
-   The branch comparison used Electron with the selected revision's
+   The separate three-page test ran Electron with each version's
    main and preload scripts, and served web/fonts.js, web/app.js and
    web/desktop.js directly from source over matching existing content.
    It ran without packaging. Timings from these two setups should be
-   compared within each setup. Earlier prototype times are separate.
+   compared only within each setup.
 
    Start the clock at process launch. Stop at the first frame with
    the editor booted, the expected document state and usable panel
@@ -200,13 +252,16 @@ lets the editor use a verified previous list while discovery runs.
    animation frames. The panel control was Sync TXT in the installed
    shell and Settings on the standalone branch. Times are medians.
 
-   To repeat the comparison, open the same chapter in isolated profiles.
+   To repeat the comparison, use the same test documents for all runs.
+   For a comparable chapter, use three PSDs with the dimensions and
+   text layers described in section 2. Use separate test profiles.
    Start with a profile that has completed onboarding and has no font
    cache. Run the new code once, draw the text and let the live scan
    finish. For the recovery fixture, call TypeRFonts.psdNamesReady
    with ["ArialMT"] to exercise the normal PSD byte lookup. Close
-   TypeR and clone this warmed profile for each control and hit. Use
-   the earlier profile for misses. Alternate controls and hits. Report
+   TypeR and copy this profile for each baseline or matching-list run.
+   Use the earlier profile for runs without a saved list. Alternate
+   baseline and matching-list runs to limit timing bias. Report
    the median and keep the per-run times so variation stays visible.
 
    Repeatable checks from the repo root
@@ -221,13 +276,18 @@ lets the editor use a verified previous list while discovery runs.
      node desktop/scripts/test-fonts-live.js <font.ttf> <PostScriptName>
 
    The last test requires a font absent from the machine. The two
-   desktop tests here used the source overlay described above.
+   desktop tests used the source files loaded in memory as described
+   above.
 
 -----------------------------------------------------------------------
 Earlier report | Registration only, before the persistent cache
 -----------------------------------------------------------------------
 
 TypeR Studio | Rebuilding the font index for each new face slows startup
+
+This earlier test measured the time TypeR spent registering fonts
+after Windows had listed them. The later startup study also measured
+the time spent waiting for the list itself.
 
 On Windows with 3,093 system font faces, registering fonts took 4.27 s.
 Reusing the loaded-font lookup for one batch cut that to 9.1 ms. Median
@@ -236,7 +296,11 @@ time to onboarding fell from 7.734 s to 3.444 s, saving 4.29 s (55.5%).
 Tested against upstream 67f5365. The relevant change is 701f11e, which
 added support for PSD font names containing brackets or spaces.
 
-1. Why registration takes quadratic time
+1. Why doubling the font count roughly quadrupled registration time
+
+   Each time TypeR added a font, it rebuilt a lookup table containing
+   every font it had already seen. As the list grew, the same early
+   entries were scanned hundreds or thousands of times.
 
    In web/fonts.js, addInstalled() calls sameFont(ps) to check whether a
    newly listed face is already loaded under a different PSD name. That
@@ -269,7 +333,7 @@ added support for PSD font names containing brackets or spaces.
    For a deterministic check, count iterations of fonts.values() inside
    indexOf() during useInstalled(). Exclude the later list() call.
 
-3. Proposed fix in web/fonts.js
+3. How the registration fix works in web/fonts.js
 
    Reuse indexOf().ready inside one synchronous addInstalled() call.
    Adding an unloaded face leaves the loaded faces and their order intact.
@@ -308,7 +372,7 @@ added support for PSD font names containing brackets or spaces.
 5. Regression coverage
 
    The original code passed all 146 behavior checks and failed both new
-   scan limits at 1,000 and 2,000 faces. The proposed change passed all
+   scan limits at 1,000 and 2,000 faces. The revised code passed all
    148 checks, including PSD aliases, duplicate suppression and matching
    after a metadata correction. Live font discovery and Reload Fonts also
    passed. The regression checks use scan counts to avoid timing flakiness.

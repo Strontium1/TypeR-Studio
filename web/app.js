@@ -1230,6 +1230,7 @@
     blit(dirty);
     placeScrollbars();
     drawOverlay();
+    if (!ui.editor.hidden) showTypingTurn();
     placeTaskBar();
     placeReview();
   };
@@ -2328,53 +2329,37 @@
     const det = u[0] * v[1] - u[1] * v[0] || 1e-12;
     return [(dx * v[1] - dy * v[0]) / det, (u[0] * dy - u[1] * dx) / det];
   };
-  // While a text is typed in, Ctrl or Cmd held turns it from anywhere outside its box, as in
-  // Photoshop, not only from the ring just outside
-  // Cmd on a Mac, where Ctrl + click asks for the menu; Ctrl elsewhere, but not the one AltGr
-  // sends. Only the main button's press.
+  // The transparent editor can extend well past the letters. Choose the same action
+  // for hover and press from the visible frame, whichever element received the event.
+  const MOVE_REACH = 48;
   let ringOnly = false;
-  const turnsAnywhere = (event) => !ringOnly && !ui.editor.hidden && Boolean(editing) && !pixelControls && Boolean(turnControls) && (IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey) && !event.altKey && !event.getModifierState("AltGraph") && !(event.button > 0) && !Shell.touch && !isFinger(event);
-  // With the same key, a drag that starts inside the box moves the text, as in Photoshop
-  const movesTyped = (event) => typingOnPage() && (IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey) && !event.altKey && !event.getModifierState("AltGraph") && event.button === 0 && !Shell.touch && !isFinger(event) && Boolean(event.target.closest && event.target.closest(".editor"));
-  // In the ring just outside the box, which turns with or without the key
-  const inRotateRing = (event) => {
-    ringOnly = true;
-    try {
-      return Boolean(rotateZoneCursor(event));
-    } finally {
-      ringOnly = false;
-    }
-  };
-  const rotateZoneCursor = (event) => {
+  const frameHit = (event) => {
+    const handle = hitHandle(event);
+    if (handle) return { kind: "handle", handle, cursor: handleCursor(handle) };
     const controls = pixelControls ? { center: [(pixelControls.x0 + pixelControls.x1) / 2, (pixelControls.y0 + pixelControls.y1) / 2], u: [1, 0], v: [0, 1], hw: (pixelControls.x1 - pixelControls.x0) / 2, hh: (pixelControls.y1 - pixelControls.y0) / 2 } : turnControls;
-    if (!controls) return null;
-    const rect = ui.stage.getBoundingClientRect();
+    if (!controls || isFinger(event)) return null;
+    const rect = stageRectOf(event);
     const dx = event.clientX - rect.left - controls.center[0];
     const dy = event.clientY - rect.top - controls.center[1];
     const { u, v, hw, hh } = controls;
     const [pu, pv] = alongFrame(u, v, dx, dy);
     const out = Math.hypot(Math.max(0, Math.abs(pu) - hw), Math.max(0, Math.abs(pv) - hh));
-    if (!out || (out > ROTATE_REACH && !turnsAnywhere(event))) return null;
-    return rotateCursor(sideOfFrame(pu, pv, hw, hh, u));
+    const typing = !Shell.touch && !pixelControls && !ui.editor.hidden && editing;
+    // Cmd on Mac (Ctrl-click opens the menu), Ctrl elsewhere, excluding AltGr.
+    const command = typing && !ringOnly && (IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey) && !event.altKey && !event.getModifierState("AltGraph") && !(event.button > 0);
+    if (!out) {
+      if (!typing || !typingOnPage()) return null;
+      return command ? { kind: "move", inside: true, cursor: "move" } : { kind: "caret", cursor: "text" };
+    }
+    if (out <= ROTATE_REACH || command) return { kind: "turn", far: out > ROTATE_REACH, cursor: rotateCursor(sideOfFrame(pu, pv, hw, hh, u)) };
+    if (typing && out <= ROTATE_REACH + MOVE_REACH && !moveLent(event)) return { kind: "move", cursor: "move" };
+    return null;
   };
-  const inRotateZone = (event) => Boolean(rotateZoneCursor(event));
+  const inRotateZone = (event) => frameHit(event)?.kind === "turn";
   // While a text is typed in, its handles size the box and the text flows again in it, as in
   // Photoshop; with Ctrl or Cmd, they size the letters. Otherwise, the side points size the box
   // and the corners the letters. A turned text the same, on its own sides (see turnedBox).
   const boxHandle = (handle, layer, typing, event) => (typing && (!layer.rotated || turnedBox(layer)) ? !isCommand(event) : handle.kind.length !== 2);
-  // While a text is typed in, a little further out than the ring that turns it, a drag moves
-  // it, as in Photoshop. A click there still ends the edit.
-  const MOVE_REACH = 48;
-  const inTypingMoveZone = (event) => {
-    if (ui.editor.hidden || !editing || !turnControls || Shell.touch || isFinger(event)) return false;
-    const rect = ui.stage.getBoundingClientRect();
-    const dx = event.clientX - rect.left - turnControls.center[0];
-    const dy = event.clientY - rect.top - turnControls.center[1];
-    const { u, v, hw, hh } = turnControls;
-    const [pu, pv] = alongFrame(u, v, dx, dy);
-    const out = Math.hypot(Math.max(0, Math.abs(pu) - hw), Math.max(0, Math.abs(pv) - hh));
-    return out > ROTATE_REACH && out <= ROTATE_REACH + MOVE_REACH;
-  };
   // `square`: around what the layers cover, even a turned text (Edit's flips and turns go by
   // the page's sides, as in Photoshop)
   const beginTransform = (square) => {
@@ -10624,10 +10609,14 @@
   };
 
   const hitHandle = (event) => {
-    const rect = ui.stage.getBoundingClientRect();
+    const rect = stageRectOf(event);
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
-    if (!isFinger(event)) return handleBoxes.find((box) => Math.abs(box.x - x) <= 7 && Math.abs(box.y - y) <= 7) || null;
+    if (!isFinger(event)) {
+      // Keep the middle of tiny text available for the caret between the handles.
+      const reach = typingOnPage() ? Math.min(7, Math.max(handleSize() / 2, handleArea / 3)) : 7;
+      return handleBoxes.find((box) => Math.abs(box.x - x) <= reach && Math.abs(box.y - y) <= reach) || null;
+    }
     // The nearest one. In a small text the handles leave room to grab the text itself.
     const reach = Math.max(10, Math.min(24, handleArea / 3));
     let nearest = null;
@@ -10810,13 +10799,23 @@
   ui.stage.addEventListener("pointerdown", (event) => {
     if (spring) spring.used = true;
     if (shapeHold) shapeHold.used = true;
-    if (event.target.closest(".start, .editor") && !movesTyped(event)) return;
-    // While typing, the handles still work: only a click elsewhere ends the edit. A finger
-    // can also move the page, to see where the text goes: only its tap ends the edit.
-    const turnWhileTyping = !ui.editor.hidden && Boolean(editing) && !hitHandle(event) && turnControls && !isFinger(event) && inRotateZone(event);
-    const handleWhileTyping = !ui.editor.hidden && (hitHandle(event) || turnWhileTyping);
-    const moveInTyped = !handleWhileTyping && movesTyped(event);
-    const moveWhileTyping = moveInTyped || (!handleWhileTyping && event.button === 0 && !moveLent(event) && inTypingMoveZone(event));
+    if (event.target.closest(".start")) return;
+    const onEditor = event.target === ui.editor;
+    if (onEditor && (!typingOnPage() || event.button !== 0 || (IS_MAC && event.ctrlKey))) return;
+    const hit = !ui.editor.hidden && frameHit(event);
+    // Decide before the editor captures the pointer. A drag that starts in the
+    // letters keeps selecting even if it crosses the frame on its way out.
+    if (hit?.kind === "caret" || (onEditor && !turnControls)) {
+      if (event.button === 0 && !(IS_MAC && event.ctrlKey)) {
+        event.preventDefault();
+        pressTyped(event, true);
+      }
+      return;
+    }
+    const turnWhileTyping = hit?.kind === "turn";
+    const handleWhileTyping = hit?.kind === "handle" || turnWhileTyping;
+    const moveWhileTyping = hit?.kind === "move" && event.button === 0;
+    const moveInTyped = moveWhileTyping && hit.inside;
     const fingerWhileTyping = !ui.editor.hidden && !handleWhileTyping && isFinger(event);
     if (!ui.editor.hidden && !handleWhileTyping && !fingerWhileTyping && !moveWhileTyping) {
       endEdit();
@@ -11006,7 +11005,8 @@
         return;
       }
     }
-    const handle = (tool === "move" && !lent) || handleWhileTyping || (Shell.touch && tool === "wand") ? hitHandle(event) : null;
+    const canResize = (tool === "move" && !lent) || (Shell.touch && tool === "wand");
+    const handle = handleWhileTyping ? hit.handle : canResize ? hitHandle(event) : null;
     const handled = handle && (handleWhileTyping ? doc.state.layers.find((layer) => layer.id === editing.id) : activeTexts()[0]);
     if (handled) {
       gestureCount++;
@@ -11024,11 +11024,11 @@
       event.preventDefault();
       return;
     }
-    if (((tool === "move" && !lent) || turnWhileTyping) && turnControls && !isFinger(event) && inRotateZone(event)) {
+    if (turnWhileTyping || (tool === "move" && !lent && turnControls && inRotateZone(event))) {
       const layer = turnWhileTyping ? typedLayer() : activeTexts()[0];
       if (layer) {
         gestureCount++;
-        gesture = Object.assign(base, { kind: "turn", layer, pivot: turnControls.pivot, from: PS.turnOf(layer), token: `gesture:${gestureCount}`, far: Boolean(turnWhileTyping) && !inRotateRing(event) });
+        gesture = Object.assign(base, { kind: "turn", layer, pivot: turnControls.pivot, from: PS.turnOf(layer), token: `gesture:${gestureCount}`, far: turnWhileTyping && hit.far });
         if (Fonts.isMissing(layer.params.layerText.textStyleRange[0].textStyle.fontPostScriptName) && layer.raster) toast(T("This text's font is missing: it will be drawn with another font."), true);
         ui.stage.setPointerCapture(event.pointerId);
         event.preventDefault();
@@ -11227,17 +11227,21 @@
   // what a drag there does, and the pointer says so without waiting for the mouse to move
   let mouseAt = null;
   const TURN_KEYS = new Set(["Meta", "Control", "Alt", "AltGraph"]);
-  const showTypingTurn = (event) => {
-    if (!mouseAt || ui.editor.hidden || gesture || hitHandle(mouseAt) || transformOf()) return;
-    const at = { clientX: mouseAt.clientX, clientY: mouseAt.clientY, pointerType: "mouse", metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey, getModifierState: (key) => (event.getModifierState ? event.getModifierState(key) : false) };
-    ui.stage.style.cursor = rotateZoneCursor(at) || (inTypingMoveZone(at) ? "move" : "");
+  const showTypingTurn = (event = mouseAt) => {
+    if (!mouseAt || ui.editor.hidden) return;
+    // Zoom and type size can move the frame under a stationary mouse. Remember
+    // modifiers too, so the next paint agrees with the last key press or release.
+    const altGraph = event.getModifierState?.("AltGraph");
+    mouseAt = { clientX: mouseAt.clientX, clientY: mouseAt.clientY, pointerType: "mouse",
+      metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey, getModifierState: key => key === "AltGraph" && altGraph };
+    if (!gesture && !typeDrag && !transformOf()) ui.stage.style.cursor = frameHit(mouseAt)?.cursor || "";
   };
   ui.stage.addEventListener("pointerleave", () => {
     mouseAt = null;
   });
   ui.stage.addEventListener("pointermove", (event) => {
     if (pointers.has(event.pointerId)) pointers.set(event.pointerId, [event.clientX, event.clientY]);
-    mouseAt = event.pointerType === "mouse" ? { clientX: event.clientX, clientY: event.clientY, pointerType: "mouse" } : null;
+    mouseAt = event.pointerType === "mouse" ? event : null;
     // In Flow, the name of a page is what the page is moved by: the pointer says so over it
     if (Flow && flowOn()) {
       const rect = stageRectOf(event);
@@ -11283,8 +11287,7 @@
       showBrushRing(event.clientX - rect.left, event.clientY - rect.top, Math.max(1, ((quickBrush ? quickBrush.size() : app.brush.size) / 2) * view().zoom));
     }
     if ((tool === "move" || !ui.editor.hidden) && !gesture && app.doc) {
-      const over = hitHandle(event);
-      ui.stage.style.cursor = over ? handleCursor(over) : rotateZoneCursor(event) || (inTypingMoveZone(event) ? "move" : "");
+      if (!typeDrag) ui.stage.style.cursor = frameHit(event)?.cursor || "";
     }
     const turning = transformOf();
     if (turning && !gesture) ui.stage.style.cursor = transformCursor(turning, event);
@@ -12448,13 +12451,6 @@
     }
     schedule(false);
   };
-  ui.editor.addEventListener("pointerdown", (event) => {
-    caretGoal = null;
-    // Ctrl + click on a Mac asks for the menu, spelling suggestions included
-    if (!typingOnPage() || event.button !== 0 || (IS_MAC && event.ctrlKey) || movesTyped(event)) return;
-    event.preventDefault();
-    pressTyped(event, true);
-  });
   ui.editor.addEventListener("pointermove", (event) => {
     if (!typeDrag || typeDrag.id !== event.pointerId || !typingOnPage()) return;
     const [start, end] = unitAround(typeDrag.unit, ui.editor.value, indexAtPoint(typedLines(), typedPoint(event)));
@@ -12463,8 +12459,11 @@
     else selectTyped(anchorStart, Math.max(end, anchorEnd));
     schedule(false);
   });
-  ["pointerup", "pointercancel"].forEach((type) => ui.editor.addEventListener(type, (event) => {
-    if (typeDrag && typeDrag.id === event.pointerId) typeDrag = null;
+  ["pointerup", "pointercancel", "lostpointercapture"].forEach((type) => ui.editor.addEventListener(type, (event) => {
+    if (typeDrag && typeDrag.id === event.pointerId) {
+      typeDrag = null;
+      showTypingTurn(event);
+    }
   }));
 
   // Up, down and the ends of a line go by the canvas's lines. False for any other key.
@@ -12572,6 +12571,8 @@
     const { id, isNew } = editing;
     const value = ui.editor.value;
     editing = null;
+    typeDrag = null;
+    ui.stage.style.cursor = "";
     ui.editor.hidden = true;
     ui.editor.blur();
     ops.showTyped(null);
@@ -12594,6 +12595,8 @@
     if (ui.editor.hidden || !editing) return;
     const { isNew, base } = editing;
     editing = null;
+    typeDrag = null;
+    ui.stage.style.cursor = "";
     ui.editor.hidden = true;
     ui.editor.blur();
     const target = app.doc ? app.doc.history.findIndex((step) => step.id === base) : -1;

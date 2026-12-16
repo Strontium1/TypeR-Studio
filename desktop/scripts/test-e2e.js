@@ -947,6 +947,8 @@ const main = async () => {
     const cdp = await page.context().newCDPSession(page);
     const touch = (type, ...touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
     const tap = async (target) => {
+      // The More sheet slides over Apply. Wait until the button can receive the tap.
+      await target.click({ trial: true });
       const { x, y, width, height } = await target.boundingBox();
       await touch("touchStart", { x: x + width / 2, y: y + height / 2 });
       await touch("touchEnd");
@@ -958,8 +960,11 @@ const main = async () => {
     });
     try {
       await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
-      const rotate = await page.evaluate(() => window.TypeRApp.T("Rotate"));
-      const button = page.locator(".tctx").getByRole("button", { name: rotate, exact: true });
+      const [more, rotate] = await page.evaluate(() => ["More", "Rotate"].map(window.TypeRApp.T));
+      const extras = page.locator(".tctx").getByRole("button", { name: more, exact: true });
+      await extras.waitFor({ timeout: 5000 });
+      await tap(extras);
+      const button = page.getByRole("button", { name: rotate, exact: true });
       await button.waitFor({ timeout: 5000 });
       await tap(button);
       const slider = page.locator("#options input[type=range]");
@@ -968,15 +973,18 @@ const main = async () => {
       await touch("touchStart", { x: x + width / 2, y: y + height / 2 });
       await touch("touchMove", { x: x + width * 0.7, y: y + height / 2 });
       await touch("touchEnd");
+      await page.waitForFunction(() => Number(document.querySelector("#options input[type=range]")?.value) > 0, null, { timeout: 5000 });
       const degrees = Number(await slider.inputValue());
       await tap(page.locator("#options .btn--main"));
+      await slider.waitFor({ state: "hidden", timeout: 5000 });
       const angle = () => page.evaluate((id) => {
         const { app, turnOf } = window.TypeRPhotoshop;
         return turnOf(app.doc.state.layers.find((layer) => layer.id === id)) * 180 / Math.PI;
       }, id);
       const turned = await angle();
       await page.evaluate(() => window.TypeRPhotoshop.ops.undo());
-      step("Free Transform: a finger turns the text and one undo restores it", degrees > 0 && Math.abs(turned - degrees) < 0.01 && await angle() === 0);
+      const restored = await angle();
+      step("Free Transform: a finger turns the text and one undo restores it", degrees > 0 && Math.abs(turned - degrees) < 0.01 && restored === 0, JSON.stringify({ degrees, turned, restored }));
     } finally {
       await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
       await cdp.detach();
