@@ -703,7 +703,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Delete Swatch": "删除色板",
     "Swatch Name": "色板名称",
     "Delete the swatch “{name}”?": "删除色板“{name}”？",
-    "Click: foreground colour, and the selected text. Alt+click: background colour.": "单击：前景色，也用于所选文字。Alt+单击：背景色。",
+    "Click a swatch to apply it to selected text while using Type or editing. Otherwise it sets foreground. Alt-click sets background.": "编辑文字或使用文字工具时，单击色板可给选中的文字着色。其他情况下会设置前景色。按住 Alt 单击可设置背景色。",
     "No swatches yet. Click + to keep the foreground colour here.": "还没有色板。单击 + 将前景色保存在这里。",
     "Import Swatches…": "导入色板…",
     "Replace Swatches…": "替换色板…",

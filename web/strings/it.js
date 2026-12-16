@@ -703,7 +703,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Delete Swatch": "Elimina campione",
     "Swatch Name": "Nome campione",
     "Delete the swatch “{name}”?": "Eliminare il campione “{name}”?",
-    "Click: foreground colour, and the selected text. Alt+click: background colour.": "Clic: colore di primo piano, anche per il testo selezionato. Alt+clic: colore di sfondo.",
+    "Click a swatch to apply it to selected text while using Type or editing. Otherwise it sets foreground. Alt-click sets background.": "Fai clic su un campione per applicarlo al testo selezionato durante la modifica o con lo strumento Testo. Negli altri casi imposta il colore di primo piano. Alt+clic imposta il colore di sfondo.",
     "No swatches yet. Click + to keep the foreground colour here.": "Ancora nessun campione. Fai clic su + per conservare qui il colore di primo piano.",
     "Import Swatches…": "Importa campioni…",
     "Replace Swatches…": "Sostituisci campioni…",

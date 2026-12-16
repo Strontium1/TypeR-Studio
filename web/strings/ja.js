@@ -703,7 +703,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Delete Swatch": "スウォッチを削除",
     "Swatch Name": "スウォッチ名",
     "Delete the swatch “{name}”?": "スウォッチ「{name}」を削除しますか？",
-    "Click: foreground colour, and the selected text. Alt+click: background colour.": "クリック：描画色（選択したテキストにも適用）。Alt+クリック：背景色。",
+    "Click a swatch to apply it to selected text while using Type or editing. Otherwise it sets foreground. Alt-click sets background.": "テキストの編集中または文字ツールの使用中は、スウォッチをクリックすると選択したテキストに適用されます。それ以外では描画色が変わります。Altキーを押しながらクリックすると背景色が変わります。",
     "No swatches yet. Click + to keep the foreground colour here.": "スウォッチはまだありません。+ をクリックすると描画色をここに保存できます。",
     "Import Swatches…": "スウォッチを読み込み…",
     "Replace Swatches…": "スウォッチを置き換え…",

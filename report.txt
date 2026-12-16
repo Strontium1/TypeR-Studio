@@ -1,7 +1,40 @@
-TypeR Studio | Reliable Type tool drags
+TypeR Studio | Independent color edits and reliable Type tool drags
 16 December 2026  |  fix/text-colors-type-drags-preset-bold  |  Windows x64
 
-Why large type was harder to move and rotate
+Existing text keeps its color when you change the brush. New plain text
+still starts with the current foreground. The Type tool now uses the
+visible frame to decide where to move, rotate, resize or select letters.
+
+1. What changed for colors
+
+   Control or action                    What changes
+   -----------------------------------  ---------------------------------
+   Left foreground picker               Paint and the plain text default
+   Text color, caret but no highlight   The entire text layer
+   Text color, highlighted letters      Only those letters
+   Text color, selected text layers     Those layers
+   Type options without selected text   Foreground for new plain text
+
+   Saved swatches apply to text during editing or when the Type tool
+   has text selected. Otherwise they set foreground. Alt-click still
+   sets background. Fill with Foreground remains an explicit way to
+   recolor text. A chosen layer or saved style can still provide the
+   color for new text through the existing style setting.
+
+   Previously, changing the foreground color also recolored active
+   text. Changing the text color also changed the brush. A saved swatch
+   could change both. Even canceling a preview could leave the brush
+   set to the first letter's color. In one test the letters returned
+   to their original colors, but the brush changed from black to blue
+   (#145a8c).
+
+   web/app.js now previews the original text target without writing
+   history. OK commits one edit when a color was picked. Cancel and
+   Escape drop the preview. web/swatches.js chooses one destination
+   for each click or keyboard activation. The tooltip changed in all
+   17 translations.
+
+2. Why large type was harder to move and rotate
 
    The transparent typing area grows with font size and zoom. It
    captured the press before the visible frame got a chance to handle
@@ -28,6 +61,76 @@ Why large type was harder to move and rotate
    Handles take priority, leaving space for a caret even at low zoom.
    Ctrl-drag inside still moves and Ctrl-drag outside rotates. A text
    selection that starts inside keeps selecting past the border.
+
+3. Verification
+
+   The comparison used the original code at 0e8acd7 and the earlier
+   Windows build at 631f476. Package 2a9f190 included the drag fix
+   (ae33ee8) and the color fix (99158cc). It ran on Electron 45.2.1
+   with content version d48cee981e2551c5. A later change (6d575dc)
+   adjusted only the test setup and timing of simulated touch input.
+
+   The source, package and installed executable passed the two focused
+   suites. Pointer tests used the bundled face and SS Soapy Hands Bold
+   at 50 and 300 pt, each at 18.1%, 38.2%, 44.4% and 51.6%. Tests
+   checked the cursor, the layer's actual movement or angle, and undo.
+   They also covered all four sides at 22, 23, 70 and 71 px, corners,
+   paragraph and rotated frames, zoom under a stationary cursor,
+   Shift snapping, Ctrl gestures and selection across the border.
+
+   Color tests checked selected layers, a caret, a highlighted range,
+   mixed colors, preview pixels, cancel, undo and redo, saved swatches,
+   eyedropper, swap, reset, fill, fresh and inherited text, a painted
+   brush pixel and editable text colors after a PSD write and read.
+
+   All 24 page and save-handle tests passed. The package passed startup
+   restoration, chapter saves and reopen, text decorations and color
+   mode conversion. After a restart, TypeR restored unsaved changes on
+   page 2 and saved them when the test moved to page 3.
+
+   Test exceptions and follow-up
+
+   One packaged run timed out at startup. A fresh profile passed.
+   The test now keeps drawing the app window while it is in the
+   background. An early simulated touch test tapped the old location
+   of a menu item, then tried to tap Apply while the More menu covered
+   it. After waiting for Apply to become available, the test rotated
+   the text to 74 degrees and undid the rotation back to zero in both
+   desktop builds. Separate Move tool and Free Transform skew checks
+   passed.
+
+   In one installed run, 50 pt text moved by an unexpected distance
+   at 18.1% zoom. The cause remains unknown. Three full reruns passed,
+   including one that recorded pointer events. The test also passed
+   12 more times when switching from 38.2% to 18.1% zoom.
+
+   Playwright used sample documents in temporary profiles. The
+   touch check used Chromium's touch emulation. This verification
+   excluded physical input and the full desktop test suite.
+
+   Run these commands in PowerShell from the repository's desktop
+   folder. Adjust the installation path if needed. The last drag test
+   is optional and requires the specified font file.
+
+   $exe = "$env:LOCALAPPDATA\Programs\typer-studio\TypeR Studio.exe"
+   node scripts/test-text-colors.js $exe
+   node scripts/test-text-drags.js $exe
+   $env:TYPER_TEST_FONT = 'C:\Windows\Fonts\SS Soapy Hands Bold.otf'
+   node scripts/test-text-drags.js $exe
+   $env:TYPER_TEST_FONT = $null
+
+4. Regular installation
+
+   All 255 bundled files matched their manifest. The verified backup
+   holds the 43 original files. Only TypeR Studio.exe and resources\app.asar
+   needed replacement. All 39 package files matched the installation.
+   All four installation-only files, including app-update.yml, were
+   unchanged at verification. The normal profile was left intact.
+
+   The original test machine kept the verification record and backup
+   in these folders under desktop/dist.
+   regular-2a9f190-20261216-143950404/install-verification.json
+   local-backups/20261216-144422136-before-regular-2a9f190/typer-studio
 
 -----------------------------------------------------------------------
 Earlier report | Windows startup and font registration

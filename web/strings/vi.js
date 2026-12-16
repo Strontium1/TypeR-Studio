@@ -703,7 +703,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Delete Swatch": "Xóa mẫu màu",
     "Swatch Name": "Tên mẫu màu",
     "Delete the swatch “{name}”?": "Xóa mẫu màu “{name}”?",
-    "Click: foreground colour, and the selected text. Alt+click: background colour.": "Nhấp: màu tiền cảnh, áp dụng cả cho văn bản đã chọn. Alt+nhấp: màu nền.",
+    "Click a swatch to apply it to selected text while using Type or editing. Otherwise it sets foreground. Alt-click sets background.": "Nhấp vào mẫu màu khi đang sửa văn bản hoặc dùng công cụ Văn bản để áp dụng cho phần văn bản đã chọn. Trong các trường hợp khác, thao tác này đặt màu tiền cảnh. Alt+nhấp đặt màu nền.",
     "No swatches yet. Click + to keep the foreground colour here.": "Chưa có mẫu màu nào. Nhấp + để giữ màu tiền cảnh tại đây.",
     "Import Swatches…": "Nhập mẫu màu…",
     "Replace Swatches…": "Thay thế mẫu màu…",

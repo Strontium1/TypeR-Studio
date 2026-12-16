@@ -703,7 +703,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Delete Swatch": "Hapus swatch",
     "Swatch Name": "Nama swatch",
     "Delete the swatch “{name}”?": "Hapus swatch “{name}”?",
-    "Click: foreground colour, and the selected text. Alt+click: background colour.": "Klik: warna foreground, juga untuk teks yang dipilih. Alt+klik: warna background.",
+    "Click a swatch to apply it to selected text while using Type or editing. Otherwise it sets foreground. Alt-click sets background.": "Klik swatch untuk menerapkan warna pada teks yang dipilih saat mengedit atau menggunakan alat Teks. Dalam kondisi lain, klik mengatur warna foreground. Alt+klik mengatur warna background.",
     "No swatches yet. Click + to keep the foreground colour here.": "Belum ada swatch. Klik + untuk menyimpan warna foreground di sini.",
     "Import Swatches…": "Impor swatch…",
     "Replace Swatches…": "Ganti semua swatch…",

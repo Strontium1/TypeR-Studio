@@ -703,7 +703,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Delete Swatch": "حذف العينة",
     "Swatch Name": "اسم العينة",
     "Delete the swatch “{name}”?": "هل تريد حذف العينة «{name}»؟",
-    "Click: foreground colour, and the selected text. Alt+click: background colour.": "نقرة: لون المقدمة، وللنص المحدد أيضًا. Alt+نقرة: لون الخلفية.",
+    "Click a swatch to apply it to selected text while using Type or editing. Otherwise it sets foreground. Alt-click sets background.": "انقر على عينة لون لتطبيقها على النص المحدد أثناء استخدام أداة النص أو تحريره. في الحالات الأخرى تضبط لون المقدمة. انقر مع Alt لضبط لون الخلفية.",
     "No swatches yet. Click + to keep the foreground colour here.": "لا توجد عينات بعد. انقر + للاحتفاظ بلون المقدمة هنا.",
     "Import Swatches…": "استيراد العينات…",
     "Replace Swatches…": "استبدال العينات…",

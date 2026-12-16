@@ -2,10 +2,8 @@
 //
 //   the swatches  { hex, name } each, the list the Color Picker shows too (app.js keeps it,
 //                 typer.web.swatches); the view (thumbnails or list) in typer.web.swatches.view
-//   a click       makes it the foreground colour, and so the colour of the selected text layers
-//                 (or of the letters selected while typing), one step of history, as the
-//                 foreground swatch of the toolbar does. Alt+click (or Ctrl/Cmd+click, as in
-//                 Photoshop) makes it the background colour.
+//   a click       applies to selected text with the Type tool or while editing, or to the
+//                 foreground in other contexts. Alt+click or Ctrl/Cmd+click sets background.
 //   arranging     + adds the foreground colour; a swatch is dragged to another place, or onto
 //                 the bin; double-click or F2 names it; right-click renames or deletes it
 //   files         Photoshop's .aco and Adobe's .ase are read (Import Swatches…, Replace
@@ -222,20 +220,21 @@
 
   const labelOf = (swatch) => (swatch.name ? `${swatch.name} (${swatch.hex.toUpperCase()})` : swatch.hex.toUpperCase());
 
-  // The foreground colour, given to the selected text as the toolbar's swatch gives it; or the
-  // background colour
   const use = (swatch, background) => {
     if (!swatch) return;
     const c = fromHex(swatch.hex);
-    if (background) app.bg = c;
-    else app.fg = c;
+    const editing = A.isEditing();
+    const texts = !background && (editing || app.tool === "text") ? A.activeTexts() : [];
+    if (texts.length) {
+      // Text already of that colour gets no step of history
+      const same = (style) => style.color && style.color.red === c.r && style.color.green === c.g && style.color.blue === c.b;
+      if (editing || !texts.every((layer) => layer.params.layerText.textStyleRange.every((run) => same(run.textStyle)))) {
+        A.applyTextPatch({ color: { red: c.r, green: c.g, blue: c.b } });
+      }
+      return;
+    }
+    app[background ? "bg" : "fg"] = c;
     host.showColors();
-    if (background) return;
-    // Text already of that colour gets no step of history
-    const same = (style) => style.color && style.color.red === c.r && style.color.green === c.g && style.color.blue === c.b;
-    const texts = A.activeTexts();
-    if (!A.isEditing() && texts.every((layer) => layer.params.layerText.textStyleRange.every((run) => same(run.textStyle)))) return;
-    A.applyTextPatch({ color: { red: c.r, green: c.g, blue: c.b } });
   };
   const forBackground = (event) => event.altKey || event.metaKey || event.ctrlKey;
 
@@ -370,7 +369,7 @@
     trash: A.ICON.trash,
     menu: A.ICON.more,
   };
-  const HINT = () => T("Click: foreground colour, and the selected text. Alt+click: background colour.");
+  const HINT = () => T("Click a swatch to apply it to selected text while using Type or editing. Otherwise it sets foreground. Alt-click sets background.");
 
   const itemsOf = () => Array.from(list.querySelectorAll(".swatch-list__item"));
   const render = () => {

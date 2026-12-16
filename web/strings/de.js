@@ -703,7 +703,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Delete Swatch": "Farbfeld löschen",
     "Swatch Name": "Farbfeldname",
     "Delete the swatch “{name}”?": "Das Farbfeld „{name}“ löschen?",
-    "Click: foreground colour, and the selected text. Alt+click: background colour.": "Klick: Vordergrundfarbe, auch für den ausgewählten Text. Alt+Klick: Hintergrundfarbe.",
+    "Click a swatch to apply it to selected text while using Type or editing. Otherwise it sets foreground. Alt-click sets background.": "Ein Klick auf ein Farbfeld färbt den ausgewählten Text beim Bearbeiten oder mit aktivem Textwerkzeug. Sonst ändert er die Vordergrundfarbe. Alt-Klick ändert die Hintergrundfarbe.",
     "No swatches yet. Click + to keep the foreground colour here.": "Noch keine Farbfelder. Klicke auf +, um die Vordergrundfarbe hier abzulegen.",
     "Import Swatches…": "Farbfelder importieren…",
     "Replace Swatches…": "Farbfelder ersetzen…",

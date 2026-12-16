@@ -742,7 +742,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Delete Swatch": "Supprimer la nuance",
     "Swatch Name": "Nom de la nuance",
     "Delete the swatch “{name}”?": "Supprimer la nuance « {name} » ?",
-    "Click: foreground colour, and the selected text. Alt+click: background colour.": "Clic : couleur de premier plan, et le texte sélectionné. Alt+clic : couleur d’arrière-plan.",
+    "Click a swatch to apply it to selected text while using Type or editing. Otherwise it sets foreground. Alt-click sets background.": "Cliquez sur une nuance pour l’appliquer au texte sélectionné pendant la saisie ou avec l’outil Texte. Sinon, elle définit la couleur de premier plan. Alt+clic définit la couleur d’arrière-plan.",
     "No swatches yet. Click + to keep the foreground colour here.": "Aucune nuance pour l’instant. Cliquez sur + pour garder ici la couleur de premier plan.",
     "Import Swatches…": "Importer des nuances…",
     "Replace Swatches…": "Remplacer les nuances…",

@@ -703,7 +703,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Delete Swatch": "Удалить образец",
     "Swatch Name": "Имя образца",
     "Delete the swatch “{name}”?": "Удалить образец «{name}»?",
-    "Click: foreground colour, and the selected text. Alt+click: background colour.": "Щелчок: основной цвет, в том числе для выделенного текста. Alt+щелчок: фоновый цвет.",
+    "Click a swatch to apply it to selected text while using Type or editing. Otherwise it sets foreground. Alt-click sets background.": "Щёлкните по образцу при редактировании текста или работе с инструментом «Текст», чтобы окрасить выделенный текст. В остальных случаях меняется основной цвет. Alt+щелчок меняет фоновый цвет.",
     "No swatches yet. Click + to keep the foreground colour here.": "Образцов пока нет. Нажмите +, чтобы сохранить здесь основной цвет.",
     "Import Swatches…": "Импортировать образцы…",
     "Replace Swatches…": "Заменить образцы…",

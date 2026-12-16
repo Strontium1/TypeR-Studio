@@ -703,7 +703,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Delete Swatch": "Usuń próbkę",
     "Swatch Name": "Nazwa próbki",
     "Delete the swatch “{name}”?": "Usunąć próbkę „{name}”?",
-    "Click: foreground colour, and the selected text. Alt+click: background colour.": "Kliknięcie: kolor pierwszego planu, także dla zaznaczonego tekstu. Alt+kliknięcie: kolor tła.",
+    "Click a swatch to apply it to selected text while using Type or editing. Otherwise it sets foreground. Alt-click sets background.": "Kliknij próbkę podczas edycji lub używania narzędzia Tekst, aby zastosować ją do zaznaczonego tekstu. W pozostałych przypadkach ustawia kolor pierwszego planu. Alt+kliknięcie ustawia kolor tła.",
     "No swatches yet. Click + to keep the foreground colour here.": "Brak próbek. Kliknij +, aby zachować tu kolor pierwszego planu.",
     "Import Swatches…": "Importuj próbki…",
     "Replace Swatches…": "Zastąp próbki…",

@@ -703,7 +703,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Delete Swatch": "Staal verwijderen",
     "Swatch Name": "Naam van staal",
     "Delete the swatch “{name}”?": "Het staal ‘{name}’ verwijderen?",
-    "Click: foreground colour, and the selected text. Alt+click: background colour.": "Klik: voorgrondkleur, ook voor de geselecteerde tekst. Alt+klik: achtergrondkleur.",
+    "Click a swatch to apply it to selected text while using Type or editing. Otherwise it sets foreground. Alt-click sets background.": "Klik op een staal om die bij het bewerken of met het tekstgereedschap op de geselecteerde tekst toe te passen. Anders verandert de voorgrondkleur. Alt+klik stelt de achtergrondkleur in.",
     "No swatches yet. Click + to keep the foreground colour here.": "Nog geen stalen. Klik op + om de voorgrondkleur hier te bewaren.",
     "Import Swatches…": "Stalen importeren…",
     "Replace Swatches…": "Stalen vervangen…",

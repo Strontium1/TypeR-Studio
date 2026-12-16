@@ -456,10 +456,16 @@
   };
 
   // Tried out as it changes, as the browser's own picker did. Cancel takes all of it back.
+  const textColourFields = new WeakSet();
   const openColorPicker = (input) => {
     const modal = ui.modal;
     const original = input.value;
-    const historyAt = app.doc ? app.doc.historyIndex : -1;
+    const doc = app.doc;
+    const historyAt = doc ? doc.historyIndex : -1;
+    const typeColour = textColourFields.has(input);
+    const textTarget = typeColour ? textPatchTarget(true) : null;
+    const paintKey = input === ui.fg || (typeColour && !textTarget) ? "fg" : input === ui.bg ? "bg" : null;
+    const originalPaint = paintKey ? app[paintKey] : null;
     const make = (tag, className, parent, text) => {
       const el = document.createElement(tag);
       if (className) el.className = className;
@@ -550,6 +556,7 @@
     const right = make("div", "picker__right", body);
     // A drag picking the page's colour, to end when the window closes under it (Escape)
     let stopPicking = null;
+    let picked = false;
     const done = (keep) => {
       if (stopPicking) stopPicking();
       modal.classList.remove("modal--picker", "is-over-page");
@@ -560,9 +567,21 @@
       modal.close();
       cancelAnimationFrame(frame);
       frame = 0;
-      apply(keep ? hex() : original);
+      if (textTarget) {
+        // The preview has no history entry. Commit once to the original range or layers.
+        input.value = keep ? hex() : original;
+        ops.previewTextStyle(textTarget.ids, null, textTarget.range, doc);
+        if (keep && picked && doc === app.doc) {
+          ops.setTextStyle(textTarget.ids, { color: toRgb(fromHex(input.value)) }, null, null, textTarget.range);
+        }
+      } else if (paintKey && (!keep || !picked)) {
+        app[paintKey] = originalPaint;
+        showColors();
+      } else {
+        apply(keep ? hex() : original);
+        if (!keep) ops.rollbackHistory(historyAt);
+      }
       if (keep) input.dispatchEvent(new Event("change", { bubbles: true }));
-      else ops.rollbackHistory(historyAt);
     };
     const yes = make("button", "btn btn--main", right, "OK");
     yes.type = "button";
@@ -619,7 +638,9 @@
     let frame = 0;
     const apply = (value) => {
       input.value = value;
-      input.dispatchEvent(new Event("input", { bubbles: true }));
+      if (textTarget) {
+        ops.previewTextStyle(textTarget.ids, { color: toRgb(fromHex(value)) }, textTarget.range, doc);
+      } else input.dispatchEvent(new Event("input", { bubbles: true }));
     };
     const show = () => {
       const black = 1 - Math.max(state.r, state.g, state.b) / 255;
@@ -636,6 +657,7 @@
       thumb.style.top = `${(1 - state.h / 360) * 100}%`;
     };
     const changed = () => {
+      picked = true;
       show();
       if (!frame) {
         frame = requestAnimationFrame(() => {
@@ -4160,7 +4182,7 @@
       input.setAttribute("aria-label", title);
       input.addEventListener("input", () => {
         app[key] = fromHex(input.value);
-        if (key === "fg" && activeTexts().length) applyTextPatch({ color: toRgb(app.fg) }, null, "color");
+        if (key === "fg") showTypeDefaultColour();
       });
       return input;
     };
@@ -4208,12 +4230,17 @@
   const toHex = (c) => `#${hex2(c.r)}${hex2(c.g)}${hex2(c.b)}`;
   const fromHex = (hex) => ({ r: parseInt(hex.slice(1, 3), 16), g: parseInt(hex.slice(3, 5), 16), b: parseInt(hex.slice(5, 7), 16) });
   const toRgb = (c) => ({ red: c.r, green: c.g, blue: c.b });
+  const showTypeDefaultColour = () => {
+    const color = ui.options.querySelector(".type-colour--default");
+    if (color) color.value = toHex(app.fg);
+  };
   // On a mask the swatches show the greys the brushes will paint, as in Photoshop
   const showColors = () => {
     if (!ui.fg) return;
     const gray = maskPainting() ? (c) => { const v = PS.grayOf(toRgb(c)); return { r: v, g: v, b: v }; } : (c) => c;
     ui.fg.value = toHex(gray(app.fg));
     ui.bg.value = toHex(gray(app.bg));
+    showTypeDefaultColour();
     if (ui.quickMask) {
       const on = Boolean(app.doc && app.doc.state.quickMask);
       ui.quickMask.classList.toggle("is-on", on);
@@ -4564,15 +4591,14 @@
       return Object.assign({}, change, { leading: Math.max(0.1, Math.min(5000, style.leading * (change.size / was))) });
     };
   };
+  const textPatchTarget = (withinText) => {
+    const range = withinText ? editRange() : null;
+    const ids = range ? [editing.id] : activeTexts().map((layer) => layer.id);
+    return ids.length ? { ids, range } : null;
+  };
   const applyTextPatch = (patch, paragraph, coalesce) => {
-    patch = withLinkedLeading(patch);
-    const range = patch ? editRange() : null;
-    if (range) {
-      ops.setTextStyle([editing.id], patch, paragraph, coalesce, range);
-      return;
-    }
-    const ids = activeTexts().map((layer) => layer.id);
-    if (ids.length) ops.setTextStyle(ids, patch, paragraph, coalesce);
+    const target = textPatchTarget(Boolean(patch));
+    if (target) ops.setTextStyle(target.ids, withLinkedLeading(patch), paragraph, coalesce, target.range);
   };
 
   const setFontFamily = (family) => {
@@ -6337,12 +6363,18 @@
     color.type = "color";
     color.title = T("Text colour");
     color.setAttribute("aria-label", T("Text colour"));
-    color.value = style && style.color ? toHex({ r: style.color.red, g: style.color.green, b: style.color.blue }) : toHex(app.fg);
+    textColourFields.add(color);
+    if (!layer) color.classList.add("type-colour--default");
+    const currentColour = style?.color;
+    if (currentColour) color.value = toHex({ r: currentColour.red, g: currentColour.green, b: currentColour.blue });
+    else color.value = layer ? "#000000" : toHex(app.fg);
     color.addEventListener("input", () => {
       const c = fromHex(color.value);
-      app.fg = c;
-      showColors();
-      applyTextPatch({ color: toRgb(c) }, null, "color");
+      if (activeTexts().length) applyTextPatch({ color: toRgb(c) }, null, "color");
+      else {
+        app.fg = c;
+        showColors();
+      }
     });
     const aligns = document.createElement("span");
     aligns.className = "obar__group";

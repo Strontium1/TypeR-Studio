@@ -703,7 +703,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Delete Swatch": "견본 삭제",
     "Swatch Name": "견본 이름",
     "Delete the swatch “{name}”?": "견본 “{name}”을(를) 삭제할까요?",
-    "Click: foreground colour, and the selected text. Alt+click: background colour.": "클릭: 전경색(선택한 텍스트에도 적용). Alt+클릭: 배경색.",
+    "Click a swatch to apply it to selected text while using Type or editing. Otherwise it sets foreground. Alt-click sets background.": "텍스트를 편집하거나 문자 도구를 사용할 때 견본을 클릭하면 선택한 텍스트에 적용됩니다. 그 외에는 전경색이 바뀝니다. Alt를 누른 채 클릭하면 배경색이 바뀝니다.",
     "No swatches yet. Click + to keep the foreground colour here.": "아직 견본이 없습니다. +를 클릭하면 전경색을 여기에 보관합니다.",
     "Import Swatches…": "견본 가져오기…",
     "Replace Swatches…": "견본 대체…",

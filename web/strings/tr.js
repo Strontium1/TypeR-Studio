@@ -703,7 +703,7 @@ window.TYPER_WEB_STRINGS = Object.assign(window.TYPER_WEB_STRINGS || {}, {
     "Delete Swatch": "Renk örneğini sil",
     "Swatch Name": "Renk örneği adı",
     "Delete the swatch “{name}”?": "“{name}” renk örneği silinsin mi?",
-    "Click: foreground colour, and the selected text. Alt+click: background colour.": "Tıklama: ön plan rengi, seçili metin için de. Alt+tıklama: arka plan rengi.",
+    "Click a swatch to apply it to selected text while using Type or editing. Otherwise it sets foreground. Alt-click sets background.": "Metin aracı açıkken veya metni düzenlerken bir renk örneğine tıklamak, rengi seçili metne uygular. Diğer durumlarda ön plan rengini değiştirir. Alt+tıklama arka plan rengini değiştirir.",
     "No swatches yet. Click + to keep the foreground colour here.": "Henüz renk örneği yok. Ön plan rengini burada tutmak için + düğmesine tıklayın.",
     "Import Swatches…": "Renk örneklerini içe aktar…",
     "Replace Swatches…": "Renk örneklerini değiştir…",
