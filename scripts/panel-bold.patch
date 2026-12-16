@@ -1,0 +1,142 @@
+diff --git a/app_src/components/globalTooltip.jsx b/app_src/components/globalTooltip.jsx
+index 067e64b..089e75c 100644
+--- a/app_src/components/globalTooltip.jsx
++++ b/app_src/components/globalTooltip.jsx
+@@ -123,0 +124,9 @@ const GlobalTooltip = React.memo(function GlobalTooltip() {
++    // A focused control can change its label without another mouseover.
++    const handleActivation = (event) => {
++      const current = targetRef.current;
++      if (current?.hasAttribute("data-tooltip") && current.contains(event.target)) {
++        hide();
++        show(current);
++      }
++    };
++    document.addEventListener("click", handleActivation);
+@@ -137,0 +147 @@ const GlobalTooltip = React.memo(function GlobalTooltip() {
++      document.removeEventListener("click", handleActivation);
+diff --git a/app_src/components/modal/editFolder.jsx b/app_src/components/modal/editFolder.jsx
+index 126d93f..381eaa9 100644
+--- a/app_src/components/modal/editFolder.jsx
++++ b/app_src/components/modal/editFolder.jsx
+@@ -9 +9,2 @@ import {MdDelete, MdCancel, MdSave} from "react-icons/md";
+-import {locale, nativeAlert, nativeConfirm, getStyleObject, rgbToHex} from '../../utils';
++import {locale, nativeAlert, nativeConfirm, getStyleObject, getUserFonts, rgbToHex} from '../../utils';
++import {createFontPreviewRegistry, getFontPreviewFamily} from '../../fontPreview';
+@@ -22,0 +24,5 @@ const EditFolderModal = React.memo(function EditFolderModal() {
++    const previews = React.useMemo(() => createFontPreviewRegistry(
++        getUserFonts(),
++        context.state.styles.map(style => style.textProps?.layerText?.textStyleRange?.[0]?.textStyle || {}),
++        0, 'folder'
++    ), [context.state.styles]);
+@@ -216,0 +223 @@ const EditFolderModal = React.memo(function EditFolderModal() {
++                                    <style>{previews.css}</style>
+@@ -224,0 +232 @@ const EditFolderModal = React.memo(function EditFolderModal() {
++                                                    previews={previews}
+@@ -283 +291 @@ const FolderStylesList = React.memo(function FolderStylesList(props) {
+-                    <StylePreview style={style} />
++                    <StylePreview style={style} previews={props.previews} />
+@@ -293,0 +302 @@ FolderStylesList.propTypes = {
++    previews: PropTypes.object.isRequired,
+@@ -305 +314,3 @@ const StylePreview = React.memo(function StylePreview(props) {
+-        fontFamily: styleObject.fontFamily || 'Tahoma'
++        // The checked row is bold, but the alias already selects the exact face.
++        fontWeight: 'normal',
++        fontFamily: getFontPreviewFamily(textStyle, props.previews)
+@@ -324 +335,2 @@ StylePreview.propTypes = {
+-    style: PropTypes.object.isRequired
++    style: PropTypes.object.isRequired,
++    previews: PropTypes.object.isRequired
+diff --git a/app_src/components/modal/editStyle.jsx b/app_src/components/modal/editStyle.jsx
+index cbd0282..ba51b08 100644
+--- a/app_src/components/modal/editStyle.jsx
++++ b/app_src/components/modal/editStyle.jsx
+@@ -259 +259 @@ const EditStyleModal = React.memo(function EditStyleModal() {
+-      textProps,
++      textProps: deepClone(textProps),
+@@ -270,0 +271,4 @@ const EditStyleModal = React.memo(function EditStyleModal() {
++    // Clean only the saved copy. Cancel and unrelated presets retain their data.
++    for (const { textStyle } of data.textProps.layerText.textStyleRange) {
++      if (textStyle && !textStyle.syntheticBold) delete textStyle.extraBold;
++    }
+@@ -644,0 +649,14 @@ const StyleDetails = React.memo(function StyleDetails(props) {
++  const extraBold = Boolean(textStyle.syntheticBold && textStyle.extraBold);
++  const boldLabel = extraBold ? locale.editStyleExtraBold : locale.editStyleBold;
++  const cycleBold = () => {
++    const next = deepClone(props.textProps);
++    const style = next.layerText.textStyleRange[0].textStyle;
++    // The second click adds Extra Bold. Never carry a hidden weight through Off.
++    if (style.syntheticBold && !extraBold) style.extraBold = true;
++    else {
++      style.syntheticBold = !style.syntheticBold;
++      delete style.extraBold;
++    }
++    props.setTextProps(next);
++  };
++
+@@ -1058,9 +1076,10 @@ const StyleDetails = React.memo(function StyleDetails(props) {
+-          {textStyle.syntheticBold ? (
+-            <button aria-pressed={true} className="topcoat-icon-button--large" title={locale.editStyleBold} onClick={(e) => changeProp("syntheticBold", false, e)}>
+-              <BsTypeBold size={18} />
+-            </button>
+-          ) : (
+-            <button aria-pressed={false} className="topcoat-icon-button--large--quiet" title={locale.editStyleBold} onClick={(e) => changeProp("syntheticBold", true, e)}>
+-              <BsTypeBold size={18} />
+-            </button>
+-          )}
++          <button
++            type="button"
++            aria-label={boldLabel}
++            aria-pressed={Boolean(textStyle.syntheticBold)}
++            className={textStyle.syntheticBold ? "topcoat-icon-button--large" : "topcoat-icon-button--large--quiet"}
++            data-tooltip={boldLabel}
++            onClick={cycleBold}
++          >
++            <BsTypeBold size={18} strokeWidth={extraBold ? 0.95 : 0} />
++          </button>
+diff --git a/app_src/components/modal/fontScanR.jsx b/app_src/components/modal/fontScanR.jsx
+index 16b5bb6..5999dba 100644
+--- a/app_src/components/modal/fontScanR.jsx
++++ b/app_src/components/modal/fontScanR.jsx
+@@ -357 +357,2 @@ const FontGroupRow = React.memo(function FontGroupRow(props) {
+-    const styleObject = getStyleObject(textStyle);
++    // This is a font scan, not a preview of an applied preset.
++    const styleObject = getStyleObject(textStyle, false);
+diff --git a/app_src/oneClick/refont.js b/app_src/oneClick/refont.js
+index 36d7b28..db882b4 100644
+--- a/app_src/oneClick/refont.js
++++ b/app_src/oneClick/refont.js
+@@ -21,0 +22,3 @@ export const refontTextStyle = (style) => {
++  // An explicit weight from another preset replaces both parts of the effect.
++  out.syntheticBold = Boolean(source.syntheticBold);
++  out.extraBold = Boolean(source.syntheticBold && source.extraBold);
+diff --git a/app_src/oneClick/smartPaste.js b/app_src/oneClick/smartPaste.js
+index 5784500..5e55ed7 100644
+--- a/app_src/oneClick/smartPaste.js
++++ b/app_src/oneClick/smartPaste.js
+@@ -242,0 +243,5 @@ const prepareSmartPasteInner = async (request, adapter, settings, lines) => {
++    // Clean the working copy before measuring. A Markdown bold run must not
++    // re-enable a stale extra weight from a preset that displays as Off.
++    for (const { textStyle } of pageStyle.textProps.layerText.textStyleRange) {
++      if (textStyle && !textStyle.syntheticBold) delete textStyle.extraBold;
++    }
+diff --git a/app_src/smartPasteClient.js b/app_src/smartPasteClient.js
+index 8d34eef..c79fb7c 100644
+--- a/app_src/smartPasteClient.js
++++ b/app_src/smartPasteClient.js
+@@ -233,0 +234,2 @@ const cepAdapter = (request) => ({
++      // A real Bold Italic variant still needs the preset's Extra Bold outline.
++      if (base.syntheticBold && base.extraBold) style.syntheticBold = true;
+diff --git a/app_src/utils.js b/app_src/utils.js
+index b379c89..0e6e1d6 100644
+--- a/app_src/utils.js
++++ b/app_src/utils.js
+@@ -1372 +1372 @@ const rgbToHex = (rgb = {}) => {
+-const getStyleObject = (textStyle) => {
++const getStyleObject = (textStyle, outlineBold = true) => {
+@@ -1376 +1376,5 @@ const getStyleObject = (textStyle) => {
+-  if (textStyle.syntheticBold) styleObj.fontWeight = "bold";
++  // Studio outlines the chosen face, including fonts with a genuine Bold face.
++  if (textStyle.syntheticBold) {
++    if (outlineBold) styleObj.WebkitTextStroke = textStyle.extraBold ? "0.06em currentColor" : "0.027em currentColor";
++    else styleObj.fontWeight = "bold";
++  }

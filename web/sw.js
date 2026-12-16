@@ -45,10 +45,18 @@ const keepAll = async (urls) => {
 // The panel's parts have changing names: sync-panel.sh writes their list
 const panelFiles = async () => {
   try {
-    const response = await fetch("panel/files.json", { cache: "no-cache" });
-    const list = await response.json();
+    const cache = await caches.open(CACHE);
+    const manifest = "panel/files.json";
+    const held = await cache.match(keyOf(manifest));
+    const response = await fetch(manifest, { cache: "no-cache" });
+    if (!response.ok) throw new Error("Panel manifest unavailable");
+    const list = await response.clone().json();
+    if (!Array.isArray(list) || !list.length) throw new Error("Invalid panel manifest");
+    // An open tab or a cached loader can still need the preceding release.
+    const previous = held ? await held.json().catch(() => []) : [];
+    await keep(cache, keyOf(manifest), response);
     return {
-      all: list.map((name) => `panel/${name}`),
+      all: list.concat(previous).map((name) => `panel/${name}`),
       eager: list.filter((name) => !PANEL_SKIP.test(name)).map((name) => `panel/${name}`),
     };
   } catch (error) {
@@ -72,7 +80,7 @@ const prunePanel = async (all) => {
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const panel = await panelFiles();
-    await keepAll(CORE.concat(panel.eager, ["panel/files.json"]));
+    await keepAll(CORE.concat(panel.eager));
     await prunePanel(panel.all);
     await self.skipWaiting();
   })());
@@ -98,7 +106,8 @@ self.addEventListener("message", (event) => {
       return false;
     }
   });
-  event.waitUntil(keepAll(urls));
+  // A new panel can ship without a new worker. Cache its lazy editors while online.
+  event.waitUntil(Promise.all([keepAll(urls), panelFiles().then((panel) => keepAll(panel.eager))]));
 });
 
 // The pages whose own load came from the copy, after WAIT: their files come from it too. A page

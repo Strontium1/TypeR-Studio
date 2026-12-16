@@ -1,0 +1,2 @@
+# Keep the source diff applicable to an LF checkout of the external panel.
+panel-bold.patch text eol=lf

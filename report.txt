@@ -1,3 +1,282 @@
+TypeR Studio | Extra Bold in style presets
+16 December 2026  |  fix/text-colors-type-drags-preset-bold  |  Windows x64
+
+Add style and Edit style now use Character's three-step B button.
+Click once for Faux Bold, twice for Extra Bold and a third time for
+Off. Enter and Space follow the same cycle. Save updates the preset
+and its previews. Apply or Paste puts that weight on the canvas.
+Ctrl+Shift+B while typing still toggles ordinary bold on and off.
+
+1. Why the second click used to turn bold off
+
+   Start with bold off and press B twice. In the Character panel,
+   the second click made the letters heavier. In Add style and Edit
+   style, it turned bold off. This made it impossible to choose Extra
+   Bold directly when creating or editing a preset.
+
+   To compare the settings, keep the text, font face and size the same.
+   A different preset can change both the font and size. In the updated
+   editor, hover over B to confirm the active effect.
+
+   Starting with B off        First click    Second click    Third click
+   ------------------------   ------------   -------------   -----------
+   Character                  Faux Bold      Extra Bold      Off
+   Fresh preset before fix    Faux Bold      Off             Faux Bold
+   Both preset dialogs now    Faux Bold      Extra Bold      Off
+
+   The Character panel gained a third setting in commit 6b0cedb.
+   The preset editor still treated bold as an on/off switch. Internally,
+   syntheticBold adds weight to the current font and extraBold makes
+   that effect stronger. Copy layer style could save both settings,
+   even though the editor only controlled the first one.
+
+   Switching a copied preset off could also leave extraBold set.
+   The next ordinary bold action could reactivate that hidden weight.
+   This affected inline formatting as well as the button. Both bold
+   settings used the same CSS weight in previews. In Edit folder,
+   a checked row could even make the Off sample look bold.
+
+   Tests also exposed cases where the tooltip still showed the previous
+   weight or renaming a preset left a hidden setting in place. Smart
+   Paste could lose Extra Bold when italic text switched to a font's
+   built-in Bold Italic face. A rule that applies a different preset
+   to part of a line could carry over Extra Bold even when the second
+   preset had no bold setting.
+
+2. Methodology used
+
+   A. Keep drafts and saved data separate
+
+   Add style and Edit style now change both settings on a temporary
+   copy. Extra Bold displays a heavier B. Its translated tooltip and
+   screen reader label update even when the pointer stays still.
+   Pressing Enter or Space keeps the dialog open and focus on B.
+
+   The table shows how the editor reads each combination of saved
+   settings. The last row covers older presets with a hidden setting.
+
+   syntheticBold    extraBold    Shown as     Next click
+   -------------    ---------    ----------   ----------
+   false            false        Off          Faux Bold
+   true             false        Faux Bold    Extra Bold
+   true             true         Extra Bold   Off
+   false            true         Off          Faux Bold
+
+   Missing settings count as false. Opening or using an old Off preset
+   leaves the library alone. Saving that preset, even after changing
+   only its name, removes its dormant extraBold flag. Cancel discards
+   the draft. A valid Extra Bold preset keeps both flags. Copying a
+   layer with mixed formatting uses the style of its first characters.
+
+   B. Preserve the font face and show the difference
+
+   The style name, current line above the script, TextShapeR suggestion
+   and Edit folder Aa sample now add an outline to the selected face.
+   The preview widths are 0.027 em for Faux Bold and 0.06 em for Extra
+   Bold. The folder sample uses the exact font face and ignores the
+   checked row's extra CSS weight. Off with SS Soapy Hands Bold still
+   uses the font's own Bold face.
+
+   The dialog updates B immediately. Save updates the selected preset
+   and its dependent previews. A suggestion based on the selected layer
+   keeps following that layer. I left editable script rows, Font ScanR's
+   sample behavior, font detection and the canvas renderer unchanged.
+
+   C. Preserve weight during application and paste
+
+   When applying a preset, web/photoshop.js clears any hidden Extra
+   Bold setting on a working copy before adding formatting to individual
+   words. This keeps a word marked for ordinary bold from unexpectedly
+   becoming Extra Bold. Smart Paste also clears hidden settings before
+   measuring text and preserves intentional Extra Bold on italic words.
+   When a rule selects a second preset, both bold settings come from
+   that preset. The format for saving editable PSD text is unchanged.
+
+   D. Rebuild the Studio panel reproducibly
+
+   I built the modern panel from ScanR/TypeR develop at
+   e385a6170663eba0b3ad5a5b471dd36379f5df7a, first clean and then
+   with scripts/panel-bold.patch. Reapplying the patch to clean source
+   reproduced all eight edited files. Webpack completed with three
+   performance warnings about asset size, entry size and runtime layout.
+
+   Studio and the original panel use different internal numbers for
+   the same modules. After matching those numbers, the import script
+   (scripts/sync-panel-bold.js) checks the original files and updates
+   only the relevant sections of Studio's main panel script. Running
+   it twice produced the same files. Existing panel commands, underline
+   and strikethrough still worked. The Photoshop extension was unchanged.
+
+   The panel loader, the web file list (web/panel/files.json) and the
+   desktop package all referenced the same versions of the style editor,
+   folder editor and Font ScanR.
+
+   A browser could download the updated panel but miss the files for
+   dialogs it had never opened. Those dialogs could then fail to open
+   offline. The web app now checks the file list at startup and saves
+   those files while online. It retains the previous versions for tabs
+   still using the older panel. In a local Edge test, all three dialogs'
+   old and new scripts were available offline after the update. The
+   desktop app includes these files in its installation.
+
+3. Verification and results
+
+   Playwright automated mouse and keyboard actions on sample documents
+   in temporary profiles. The first checks ran in Microsoft Edge against
+   the feature branch and again after merging it with the regular build.
+   The desktop checks ran on the packaged app before installation and
+   on the installed app afterward.
+
+   To check persistence, the test saved one preset for each weight,
+   waited for the writes to finish, quit TypeR and reopened it with the
+   same profile. It then checked each preset in Edit style.
+
+   Check                                        Outcome
+   ------------------------------------------   ----------------------
+   Feature source, focused runs                 10 of 10 passed
+   Integrated source, focused runs              10 of 10 passed
+   Page auto-close and file-handle tests        24 of 24 passed
+   Visible Extra Bold label and tooltip         18 of 18 languages
+   Packaged Windows app                         14 passed, 2 on retry
+   Installed app, complete repeat               16 of 16 on first run
+
+   Counts include separate font runs. The language check opened Add
+   style in English and all 17 translations, clicked B twice and
+   compared the label and visible tooltip with Character. Indonesian
+   displayed "Ekstra tebal". The locale and JavaScript checks passed.
+
+   Controls and stored presets
+
+   Both dialogs completed two mouse cycles, a cycle with Enter and
+   another with Space. The icon, pressed state, label and focus agreed.
+   Changes stayed inside the dialog until Save. Cancel left the old
+   flags and previews intact. Saving a name-only edit repaired just
+   that preset. An untouched second preset kept its stored data.
+   All three choices survived a full application restart.
+
+   In a layer with both plain and Extra Bold text, Copy layer style
+   used the weight of the first characters in both arrangements.
+   The Apply arrow used the saved size of 45. Ctrl-click kept the
+   layer's size at 62. Both applied Extra Bold. The typing shortcut
+   turned Extra Bold off and then returned to ordinary Faux Bold.
+   Native style-folder JSON and ZIP export and import preserved all
+   three weights, prefixes, italic, color, size and stroke after reload.
+
+   Preview evidence from the installed app
+
+   I measured letter contrast against the background in screenshots of
+   the same sample at each weight. Higher values mean more visible ink.
+   Compare each row across its three columns. The values are relative to
+   the tested font, size and background.
+
+   SS Soapy Hands Bold with italic    Off     Faux Bold    Extra Bold
+   --------------------------------   -----   ----------   ----------
+   Saved style name                   113.6      147.1        168.7
+   Line above the script              101.3      129.4        146.0
+   TextShapeR suggestion              165.2      210.5        235.4
+   Edit folder Aa                      52.3       67.6         74.9
+
+   All four previews passed with Wildjess Normal, Wildjess Bold Italic
+   and SS Soapy Hands Bold with synthetic italic. Every step increased
+   contrast by more than 3%. Each sample stayed on one line. Dimensions
+   stayed within one CSS pixel and the edge check found no clipping.
+   Editable script rows stayed identical. Saving a different preset
+   left the selected layer's TextShapeR preview pixel-identical.
+
+   Canvas and file checks
+
+   At the same font and size, each preset produced the same amount of
+   visible ink as the matching Character setting. The test measured
+   this by adding up each pixel's opacity. Undo and redo restored the
+   expected weights.
+
+   In both Classic Paste and Smart Paste, pasting "PLAIN **BOLD**"
+   with an older Off preset left PLAIN unchanged and gave BOLD ordinary
+   Faux Bold. The double asterisks mark the word to emphasize.
+
+   A second test pasted "DEEP *ITALIC* [PLAIN]" with Extra Bold on.
+   The single asterisks requested italic. A test rule applied a separate
+   preset with bold off to the word in brackets. Smart Paste kept DEEP
+   and ITALIC Extra Bold, italicized ITALIC and left PLAIN unbolded.
+   The document history confirmed which paste method handled each test.
+
+   After a PSD write and read, mixed Extra Bold and Faux Bold runs
+   retained their boundaries and italic setting. A separate 5 px layer
+   stroke kept its color. The reopened text remained editable.
+
+   The wider checks passed for foreground and text colors, Type tool
+   drags at two font sizes and four zoom levels, startup with unsaved
+   page edits, chapter saves and reopen, underline and strikethrough,
+   PSD color modes and linked TXT scripts.
+
+   Two packaged test interruptions
+
+   The first reload test triggered the save prompt because the sample
+   document still had unsaved changes. The revised test waits for the
+   session to finish saving before reloading. In a separate restart
+   test, a first-run tip covered Add style. The test now closes that
+   tip before continuing. Both checks passed on retry with the same
+   package and on the installed app. The save warning and first-run
+   tips still work as before.
+
+   Limits
+
+   These automated Windows checks used temporary profiles. Coverage
+   excluded physical mouse input, macOS shortcuts, Photoshop and the
+   full desktop test suite. The export test checked the file offered
+   for download. It used the bundled Wildjess font, so it did not
+   verify transferring external font files. The browser update test
+   used a local server. No release was published.
+
+4. Windows installation and repeatability
+
+   Build ea5e026 combined the existing Windows build (44288ea) with
+   the preset, offline and build changes (3366c0d, 88435a6, 8853e6e).
+   The upstream project and fork both pointed to 0e8acd7. The later
+   test correction (8791229, merged in 6cd10ab) changed only the
+   reload test, which is excluded from the packaged application.
+
+   I built TypeR Studio 0.1.11 for Windows x64 with Electron 45.2.1
+   and regular content fcbef3b78a736da1. Local text detection and the
+   official updater remain enabled. I verified all 43 original files
+   in the backup by SHA-256 before replacing TypeR Studio.exe and
+   resources\app.asar. All 39 package files matched the installation
+   after the tests. All four installation-only files, including
+   resources\app-update.yml, matched the backup. All 255 bundled files
+   matched their manifest, including 249 files from this checkout.
+
+   Local records for this installation
+
+   The following paths are relative to desktop/dist on the original
+   build machine. They are optional records for troubleshooting.
+
+   regular-ea5e026-20261216-163628886/install-verification.json
+   local-backups/20261216-164102103-before-regular-ea5e026/typer-studio
+   bold-verification-20261216/
+
+   To repeat the checks, open PowerShell in the repository's desktop
+   folder with the development dependencies installed. Adjust $exe if
+   TypeR is installed elsewhere. The first five tests use bundled fonts.
+
+   $exe = "$env:LOCALAPPDATA\Programs\typer-studio\TypeR Studio.exe"
+   node scripts/test-preset-bold.js $exe
+   node scripts/test-preset-paste.js $exe
+   node scripts/test-preset-previews.js $exe
+   node scripts/test-preset-application.js $exe
+   node scripts/test-preset-transfer.js $exe
+
+   For the optional font comparison, use the path to an installed
+   Bold font. The original test used SS Soapy Hands Bold.
+
+   $env:TYPER_TEST_FONT = 'C:\Windows\Fonts\SS Soapy Hands Bold.otf'
+   node scripts/test-preset-previews.js $exe
+   node scripts/test-preset-application.js $exe
+   $env:TYPER_TEST_FONT = $null
+
+-----------------------------------------------------------------------
+Earlier report | Independent color edits and reliable Type tool drags
+-----------------------------------------------------------------------
+
 TypeR Studio | Independent color edits and reliable Type tool drags
 16 December 2026  |  fix/text-colors-type-drags-preset-bold  |  Windows x64
 

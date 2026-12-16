@@ -921,6 +921,8 @@
     files[ROOT + "/locale/messages.properties"] = base;
     if (local) files[`${ROOT}/locale/${appLocale}/messages.properties`] = local;
     bundle = Object.assign({}, parseProperties(base), webText.en_US, parseProperties(local), webText[appLocale], touchText());
+    // Use the Character panel’s wording in every Studio language.
+    bundle.editStyleExtraBold = window.parent.TypeRApp.T("Extra bold");
     watchFontRules();
     const script = document.createElement("script");
     script.src = "modern.index.js";

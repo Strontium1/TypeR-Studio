@@ -19673,6 +19673,8 @@
     const lt = params.layerText;
     (lt.textStyleRange || []).forEach((range) => { if (range.textStyle && range.textStyle.color) range.textStyle.color = textColorOf(range.textStyle.color); });
     const base = (lt.textStyleRange && lt.textStyleRange[0] && lt.textStyleRange[0].textStyle) || { fontPostScriptName: "WildjessNormal", fontName: "Wildjess", fontStyleName: "Normal", size: 34, autoLeading: true, color: { red: 0, green: 0, blue: 0 } };
+    // Discard an old preset's dormant Extra Bold before inline bold can turn it on.
+    if (!extraBoldOf(base)) delete base.extraBold;
     if (sizeOverride) {
       base.size = sizeOverride;
       if (base.impliedFontSize != null) base.impliedFontSize = sizeOverride;
@@ -19686,8 +19688,14 @@
         const length = (run.text || "").length;
         if (!length) return;
         const style = clone(base);
-        if (run.textStyle) Object.assign(style, asWritten(lengthsInPoints(clone(run.textStyle), toPoints)));
+        if (run.textStyle) {
+          const inline = asWritten(lengthsInPoints(clone(run.textStyle), toPoints));
+          if (inline.extraBold && !extraBoldOf(inline)) delete inline.extraBold;
+          Object.assign(style, inline);
+        }
         if (style.color) style.color = textColorOf(style.color);
+        // Clear inherited Extra Bold if the inline style turns bold off before Markdown turns it on.
+        if (!extraBoldOf(style)) delete style.extraBold;
         if (run.bold) style.syntheticBold = true;
         if (run.italic) style.syntheticItalic = true;
         ranges.push({ from: at, to: at + length, textStyle: style });
