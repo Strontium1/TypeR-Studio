@@ -7,7 +7,7 @@ const { _electron } = require("playwright-core");
 const DESKTOP = path.resolve(__dirname, "..");
 const args = process.argv.slice(2);
 const opfs = args.includes("--opfs");
-const executable = args.find(arg => arg !== "--opfs");
+const executable = args.find(arg => !arg.startsWith("--"));
 fs.mkdirSync(path.join(DESKTOP, "dist"), { recursive: true });
 const work = fs.mkdtempSync(path.join(DESKTOP, "dist", "script-sync-"));
 const file = path.join(work, "en.txt");
@@ -177,6 +177,13 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
 
 (async () => {
   await launch();
+  if (args.includes("--chapter-switch")) {
+    await require("./script-chapter-switch")({
+      work, manage, waitText, session: () => ({ app, page, frame }),
+      restart: async () => { await exit(); await launch(); },
+    });
+    return exit();
+  }
   await page.evaluate(() => window.TypeRWorkspace.setVisible("typer", false));
   await frame.evaluate(() => {
     window.showOpenFilePicker = async () => {

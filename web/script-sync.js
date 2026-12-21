@@ -216,7 +216,8 @@
     };
     const chooseWorkFolder = async (id, source) => {
       try {
-        const folder = await window.parent.showDirectoryPicker({ id: "typer-work-folder", mode: "readwrite", startIn: source.folder || source.handle });
+        // A previous work folder can belong to another series. Start beside the script.
+        const folder = await window.parent.showDirectoryPicker({ mode: "readwrite", startIn: source.handle });
         if (!current(id, source)) return;
         await changeFolder(id, folder);
       } catch (error) {
