@@ -17555,7 +17555,9 @@
   const switchWorkFolder = async (folder, lastPath, current, { relink } = {}) => {
     if (!folder && !workFolderOpen) return false;
     const front = app.doc;
+    const leaving = relink?.autoClose && workFolderOpen && pageOf(front) >= 0 ? front : null;
     await pagesComing;
+    if (leaving && savingDocs.has(leaving)) await savingDocs.get(leaving).catch(() => false);
     if (!current()) return false;
     const shared = workFolderOpen ? sharedChapter : chapter;
     let entries = shared?.pages || [];
@@ -17610,7 +17612,7 @@
       if (!page || app.doc !== front) return false;
       const open = matched(pageKey(page));
       const activate = () => {
-        if (!current() || app.doc !== front || !prepareDocSwitch()) return false;
+        if (!current() || app.doc !== front || savingDocs.has(leaving) || !prepareDocSwitch()) return false;
         install();
         rememberOpenedFolder(folder);
         return true;
@@ -17627,6 +17629,11 @@
         relink.commit(pageKey(page));
       } finally {
         scriptLeads = false;
+      }
+      // The old page has its own path and handle now. Never close an unrelated
+      // tab, the destination itself, or a page still needed by a background job.
+      if (leaving && leaving !== app.doc && app.docs.includes(leaving) && !keepForGeneration(leaving)) {
+        await closeDoc(leaving, { fromScript: true });
       }
       return true;
     }
@@ -20123,7 +20130,9 @@
     if (PS.isDirty(doc)) {
       let answer = batch && batch.answer;
       if (!answer) {
-        PS.setActiveDoc(doc);
+        // A script switch already put the next chapter in front. A temporary
+        // activation would publish the previous page back to the script.
+        if (!batch || !batch.fromScript) PS.setActiveDoc(doc);
         let all = null;
         answer = await dialog({
           title: doc.name,

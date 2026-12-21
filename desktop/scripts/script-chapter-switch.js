@@ -105,7 +105,7 @@ module.exports = async ({ work, manage, waitText, session }) => {
   assert.ok((await tabs()).includes("010.psd"));
   console.log("ok relinking a PSD chapter to PNG pages opens the selected page directly");
 
-  // Close a previously matched tab during a later comparison. A released document
+  // Close a tab while comparing its handle. A released document
   // must be decoded again even if its old path and handle are still a match.
   await pick(a);
   await page.evaluate(() => {
@@ -140,4 +140,109 @@ module.exports = async ({ work, manage, waitText, session }) => {
   await select(31);
   await onPage("011.psd");
   console.log("ok an empty folder leaves the old work folder and navigation intact");
+
+  const b = chapter("Series B", psd, "psd");
+  const relink = async destination => {
+    await pick(destination);
+    await manage("Change work folder…");
+  };
+  const inFolder = async () => page.waitForFunction(async () => {
+    const doc = window.TypeRPhotoshop.app.doc;
+    const folder = window.picked.find(handle => handle.kind === "directory");
+    return doc?.handle && (await folder.resolve(doc.handle))?.[0] === doc.name;
+  });
+  const currentId = () => page.evaluate(() => window.TypeRPhotoshop.app.doc.id);
+  const stillOpen = id => page.evaluate(id => window.TypeRPhotoshop.app.docs.some(doc => doc.id === id), id);
+  const edit = () => page.evaluate(() => { window.TypeRPhotoshop.ops.newLayer("Unsaved work"); });
+  const answer = async label => {
+    const dialog = page.locator("#modal[open]").filter({ hasText: "Save your changes before closing?" });
+    await dialog.getByRole("button", { name: label, exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+  };
+  await autoClose(true);
+  const outgoing = await currentId();
+  const priorTabs = await tabs();
+  await relink(b);
+  await inFolder();
+  await onPage("011.psd");
+  assert.equal(await stillOpen(outgoing), false);
+  assert.deepEqual((await tabs()).sort(), priorTabs.sort(), "only the outgoing linked page should close");
+  console.log("ok Auto close replaces a clean linked page, including identical names, without closing other tabs");
+
+  await edit();
+  const dirty = await currentId();
+  await relink(a);
+  await answer("Cancel");
+  await inFolder();
+  await onPage("011.psd");
+  assert.equal(await stillOpen(dirty), true);
+  await relink(b);
+  await inFolder();
+  await onPage("011.psd");
+  assert.equal(await currentId(), dirty);
+  assert.equal(await page.evaluate(() => window.TypeRPhotoshop.isDirty(window.TypeRPhotoshop.app.doc)), true);
+  await relink(a);
+  await answer("Save");
+  await onPage("011.psd");
+  assert.equal(await stillOpen(dirty), false);
+  assert.deepEqual(fs.readFileSync(path.join(a.folder, "011.psd")), psd);
+  assert.notDeepEqual(fs.readFileSync(path.join(b.folder, "011.psd")), psd);
+  await edit();
+  const discard = await currentId();
+  await relink(raw);
+  await answer("Don't save");
+  await onPage("011.png");
+  assert.equal(await stillOpen(discard), false);
+  assert.deepEqual(fs.readFileSync(path.join(a.folder, "011.psd")), psd);
+  console.log("ok Cancel preserves edits, Save writes only the outgoing PSD, and Don't save leaves disk alone");
+
+  await relink(a);
+  await onPage("011.psd");
+  await edit();
+  const protectedId = await currentId();
+  await page.evaluate(() => {
+    const { handle } = window.TypeRPhotoshop.app.doc;
+    handle.createWritable = async () => {
+      delete handle.createWritable;
+      throw new Error("Simulated PSD write failure");
+    };
+  });
+  await relink(raw);
+  await answer("Save");
+  await onPage("011.png");
+  assert.equal(await stillOpen(protectedId), true);
+  assert.deepEqual(fs.readFileSync(path.join(a.folder, "011.psd")), psd);
+  await relink(a);
+  await onPage("011.psd");
+  assert.equal(await currentId(), protectedId);
+  assert.equal(await page.evaluate(() => window.TypeRPhotoshop.isDirty(window.TypeRPhotoshop.app.doc)), true);
+  await pick(raw);
+  await page.evaluate(() => {
+    const { handle } = window.TypeRPhotoshop.app.doc;
+    handle.createWritable = async function (...args) {
+      delete this.createWritable;
+      await new Promise(resolve => { window.finishSave = resolve; });
+      return this.createWritable(...args);
+    };
+    window.saved = window.TypeRApp.save();
+  });
+  await page.waitForFunction(() => window.finishSave);
+  await manage("Change work folder…");
+  await frame.waitForFunction(() => window.__typerWeb.switchingPages());
+  assert.equal(await currentId(), protectedId);
+  assert.equal(await page.evaluate(() => { window.finishSave(); return window.saved; }), true);
+  await onPage("011.png");
+  assert.equal(await stillOpen(protectedId), false);
+  assert.notDeepEqual(fs.readFileSync(path.join(a.folder, "011.psd")), psd);
+  console.log("ok a failed save retains edits and an in-flight save completes before switching");
+
+  const broken = chapter("Broken", Buffer.from("unreadable"), "psd");
+  const good = await currentId();
+  await relink(broken);
+  await page.locator("#toast").filter({ hasText: "Sync TXT" }).waitFor({ timeout: 5000 });
+  await onPage("011.png");
+  assert.equal(await currentId(), good);
+  await select(34);
+  await onPage("012.png");
+  console.log("ok a failed destination decode preserves the previous page and linked navigation");
 };

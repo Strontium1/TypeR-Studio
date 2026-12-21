@@ -105,6 +105,7 @@
         if (!valid()) return;
         let images;
         const relink = {
+          autoClose: before.autoClosePSD,
           select(names) {
             images = names.map(name => ({ name, baseName: name.replace(/\.[^.]+$/, ""), path: "web-file://" + name }));
             const index = store.pageIndex(images);
