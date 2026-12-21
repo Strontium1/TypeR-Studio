@@ -17552,6 +17552,13 @@
   let pagesComing = null;
   let workFolderOpen = false;
   let sharedChapter = null;
+  const workFolderEntries = async (folder) => {
+    const entries = [];
+    for await (const handle of folder.values()) {
+      if (handle.kind === "file" && PAGE_FILES.test(handle.name)) entries.push({ file: { name: handle.name }, handle });
+    }
+    return entries;
+  };
   const switchWorkFolder = async (folder, lastPath, current, { relink } = {}) => {
     if (!folder && !workFolderOpen) return false;
     const front = app.doc;
@@ -17565,9 +17572,7 @@
     if (folder) {
       entries = [];
       try {
-        for await (const handle of folder.values()) {
-          if (handle.kind === "file" && PAGE_FILES.test(handle.name)) entries.push({ file: { name: handle.name }, handle });
-        }
+        entries = relink?.entries || await workFolderEntries(folder);
         if (!entries.length) throw new Error(T("There is no PSD, TIFF, PNG, JPEG or WebP in this folder."));
       } catch (error) {
         if (relink) throw error;
@@ -27319,6 +27324,7 @@
     },
     setPages,
     linkPages,
+    workFolderEntries,
     switchWorkFolder,
     workFolderOpen: () => workFolderOpen,
     chapterPage: (path) => chapter?.pages.find((page) => pageKey(page) === path),

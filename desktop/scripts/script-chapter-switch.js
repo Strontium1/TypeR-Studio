@@ -245,4 +245,154 @@ module.exports = async ({ work, manage, waitText, session }) => {
   await select(34);
   await onPage("012.png");
   console.log("ok a failed destination decode preserves the previous page and linked navigation");
+
+  // Let the real desktop picker bridge supply both handles. The main process
+  // gets exactly the file path an OS dialog would return, never a folder path.
+  const choose = async file => {
+    const { app } = session();
+    await app.evaluate(({ dialog }, file) => {
+      const real = dialog.showOpenDialog;
+      dialog.showOpenDialog = async (_, options) => {
+        dialog.showOpenDialog = real;
+        if (!options.filters[0].extensions.includes("txt") || !/folder/i.test(options.buttonLabel)) {
+          throw new Error("Expected the combined TXT and work folder picker");
+        }
+        return { canceled: !file, filePaths: file ? [file] : [] };
+      };
+    }, file);
+    await manage("Choose another TXT…");
+  };
+  const savedPair = async (marker, name, folder = marker, twoWay = false) => {
+    const { page } = session();
+    await page.waitForFunction(async ({ marker, name, folder, twoWay }) => {
+      const panel = document.querySelector("iframe").contentWindow;
+      const state = panel.testStore.getState();
+      const doc = window.TypeRPhotoshop.app.doc;
+      if (panel.__typerWeb.switchingPages() || doc?.name !== name || !state.text.includes(marker)) return false;
+      const db = await new Promise(resolve => {
+        const request = indexedDB.open("typer-script-sources", 1);
+        request.onsuccess = () => resolve(request.result);
+      });
+      const saved = await new Promise(resolve => {
+        const key = window.TypeRKit.activeStoragePath() + ":" + state.currentTabId;
+        const request = db.transaction("sources").objectStore("sources").get(key);
+        request.onsuccess = () => resolve(request.result);
+      });
+      db.close();
+      return saved?.folder?.name === folder && saved.twoWay === twoWay &&
+        saved.handle.name === "en.txt" && (await (await saved.handle.getFile()).text()).includes(marker) &&
+        (folder !== marker || (await saved.folder.resolve(saved.handle))?.[0] === "en.txt") &&
+        (await saved.folder.resolve(doc.handle))?.[0] === name;
+    }, { marker, name, folder, twoWay }, { timeout: 8000 });
+  };
+  const c = chapter("Series C");
+  await manage("Enable two-way sync");
+  await savedPair("Series A", "012.png", "Raw", true);
+  await trace();
+  const old = await currentId();
+  await choose(c.script);
+  await savedPair("Series C", "001.png");
+  await onlyShown("001.png");
+  assert.equal(await stillOpen(old), false);
+  assert.equal(await frame.evaluate(() => window.testStore.getState().currentLineIndex), 1);
+  await select(28);
+  await savedPair("Series C", "010.png");
+  console.log("ok choosing another TXT starts a new chapter on its own first page with native work folder handles");
+
+  const extra = path.join(empty, "en.txt");
+  fs.writeFileSync(extra, c.text.replaceAll("Series C", "Separate artwork"));
+  const ask = page.locator("#modal[open]").filter({ hasText: "Choose the work folder for this TXT." });
+  await page.evaluate(() => {
+    const native = window.TypeRPickChapter;
+    window.TypeRPickChapter = async () => {
+      window.TypeRPickChapter = native;
+      const picked = await native();
+      picked.folder.values = () => { throw new DOMException("Denied", "NotAllowedError"); };
+      return picked;
+    };
+  });
+  await choose(a.script);
+  await ask.getByRole("button", { name: "Cancel", exact: true }).click();
+  await savedPair("Series C", "010.png");
+  await choose(null);
+  await choose(extra);
+  await ask.getByRole("button", { name: "Cancel", exact: true }).click();
+  await savedPair("Series C", "010.png");
+  const invalid = path.join(empty, "invalid.txt");
+  fs.writeFileSync(invalid, Buffer.from([0xff, 0xff, 0xff]));
+  await choose(invalid);
+  await page.locator("#toast").filter({ hasText: "Sync TXT" }).waitFor({ timeout: 5000 });
+  await savedPair("Series C", "010.png");
+  await pick({ folder: b.folder, script: extra });
+  await page.evaluate(() => {
+    window.showDirectoryPicker = async options => {
+      window.correctHint = await options.startIn.isSameEntry(window.picked.find(h => h.kind === "file"));
+      throw new DOMException("Denied", "NotAllowedError");
+    };
+  });
+  const chooseFolder = () => ask.getByRole("button", { name: "Choose a Folder…", exact: true }).click();
+  await choose(extra);
+  await chooseFolder();
+  await page.waitForFunction(() => window.correctHint);
+  await savedPair("Series C", "010.png");
+  console.log("ok cancelled native selection, cancelled fallback, invalid TXT and denied folder leave the pair intact");
+
+  await pick({ folder: b.folder, script: extra });
+  await trace();
+  await choose(extra);
+  await chooseFolder();
+  await onlyShown("001.psd");
+  await inFolder();
+  await savedPair("Separate artwork", "001.psd", "Series B");
+  await waitText(fs.readFileSync(extra, "utf8"));
+  assert.deepEqual(fs.readFileSync(c.script, "utf8"), c.text);
+  console.log("ok a TXT with no pages next to it accepts a separate work folder");
+
+  // On the web there is no implicit permission for a file's parent directory.
+  const web = chapter("Browser");
+  await pick(web);
+  await page.evaluate(() => {
+    window.nativeChapter = window.TypeRPickChapter;
+    delete window.TypeRPickChapter;
+  });
+  await manage("Choose another TXT…");
+  await chooseFolder();
+  await page.evaluate(() => { window.TypeRPickChapter = window.nativeChapter; });
+  await savedPair("Browser", "001.png");
+  console.log("ok the browser fallback links the folder explicitly");
+
+  const firstTab = await frame.evaluate(() => window.testStore.getState().currentTabId);
+  await pick(a);
+  await page.evaluate(() => {
+    window.TypeRPickChapter = async () => {
+      await new Promise(resolve => { window.releasePicker = resolve; });
+      window.TypeRPickChapter = window.nativeChapter;
+      return { handle: window.picked.find(h => h.kind === "file"), folder: window.picked.find(h => h.kind === "directory") };
+    };
+  });
+  await manage("Choose another TXT…");
+  await page.waitForFunction(() => window.releasePicker);
+  await frame.evaluate(() => window.testStore.dispatch({ type: "addTab", name: "Unaffected" }));
+  await page.waitForFunction(() => !window.TypeRApp.workFolderOpen());
+  await frame.evaluate(id => window.testStore.dispatch({ type: "switchTab", id }), firstTab);
+  await savedPair("Browser", "001.png");
+  await page.evaluate(() => window.releasePicker());
+  await page.waitForFunction(() => window.TypeRPickChapter === window.nativeChapter);
+  await savedPair("Browser", "001.png");
+  console.log("ok a late picker cannot replace a script after switching tabs and back");
+
+  await page.evaluate(() => {
+    window.showDirectoryPicker = () => new Promise(resolve => {
+      window.releaseFolder = () => resolve(window.picked.find(h => h.kind === "directory"));
+    });
+  });
+  await manage("Change work folder…");
+  await page.waitForFunction(() => window.releaseFolder);
+  await frame.evaluate(() => window.testStore.dispatch({ type: "addTab", name: "Independent" }));
+  await page.waitForFunction(() => !window.TypeRApp.workFolderOpen());
+  await frame.evaluate(id => window.testStore.dispatch({ type: "switchTab", id }), firstTab);
+  await savedPair("Browser", "001.png");
+  await page.evaluate(() => window.releaseFolder());
+  await savedPair("Browser", "001.png");
+  console.log("ok a late folder choice is ignored even after returning to the original script tab");
 };

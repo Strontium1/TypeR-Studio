@@ -1,11 +1,21 @@
 // Each script tab owns its own persistent TXT handle and optional write-back;
-// the panel's small store adapter keeps imports on its normal setText path.
+// linked chapter changes publish the script, page list and position together.
 (function () {
   "use strict";
   const normalize = (text) => String(text).replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   // Blob.text() strips the BOM. Keep it for write-back, and reject non-UTF-8
   // bytes instead of replacing them and later saving a corrupted script.
   const fileText = async (file) => new TextDecoder("utf-8", { ignoreBOM: true, fatal: true }).decode(await file.arrayBuffer());
+  // A chapter can start with a cover or an insert with no printable lines.
+  // Keep its heading selected instead of advancing to another physical page.
+  const emptyPage = ({ lines, currentLineIndex, images }) => {
+    if (!images.length) return false;
+    for (let at = currentLineIndex + 1; at < lines.length; at++) {
+      if (lines[at].isPage) break;
+      if (!lines[at].ignore) return false;
+    }
+    return true;
+  };
   let database;
   const record = async (key, value) => {
     if (!database) database = new Promise((resolve, reject) => {
@@ -32,7 +42,7 @@
     const sources = new Map();
     const loading = new Map();
     let disposed = false, busy = false, dialog = null;
-    let activeTab, activeFolder;
+    let activeTab, activeFolder, picking;
     const storagePath = window.parent.TypeRKit.activeStoragePath();
     const key = (id) => storagePath + ":" + id;
     const notice = (text) => app.toast(text, true);
@@ -61,6 +71,7 @@
       const source = getSource(id);
       const folder = sources.get(id)?.folder;
       if (id !== activeTab || folder !== activeFolder) {
+        picking = null;
         const initial = activeTab === undefined;
         activeTab = id;
         activeFolder = folder;
@@ -96,34 +107,53 @@
     };
     // Use the panel's own page index, including spreads and duplicate numbers.
     // A filename from the previous chapter cannot tell us where the line belongs.
-    const relinkFolder = async (id, folder) => {
+    const relinkFolder = async (id, folder, { replacement, entries } = {}) => {
       const previous = sources.get(id);
+      const source = replacement || previous;
       const before = store.getState();
+      const request = picking;
       await switchPages(async latest => {
-        const valid = () => latest() && current(id, previous) &&
+        const valid = () => latest() && picking === request && current(id, previous) &&
           store.getState().text === before.text && store.getState().currentLineIndex === before.currentLineIndex;
         if (!valid()) return;
-        let images;
+        let images, lineIndex, saved;
         const relink = {
+          entries,
           autoClose: before.autoClosePSD,
           select(names) {
             images = names.map(name => ({ name, baseName: name.replace(/\.[^.]+$/, ""), path: "web-file://" + name }));
+            // Parse with the same reducer and page numbering the panel uses for
+            // navigation. Previewing a chapter must never publish it over old art.
+            const lines = replacement ? store.chapterLines(source.text, images) : before.lines;
+            lineIndex = replacement ? 0 : before.currentLineIndex;
+            if (replacement) {
+              const first = lines.find(line => !line.ignore || line.isPage);
+              lineIndex = first?.rawIndex ?? 0;
+            }
             const index = store.pageIndex(images);
             let target = images[0];
-            for (const line of before.lines) {
+            for (const line of lines) {
               if (line.isPage) target = store.imageForPage(images, line.isPage, index) || target;
-              if (line.rawIndex === before.currentLineIndex) break;
+              if (line.rawIndex === lineIndex) break;
             }
             return images.indexOf(target);
           },
           commit(path) {
             activeFolder = folder;
-            previous.folder = folder;
-            store.dispatch({ type: "setImages", images });
-            store.dispatch({ type: "setLastOpenedImagePath", path });
+            source.folder = folder;
+            sources.set(id, source);
+            if (replacement) {
+              store.dispatch({ type: "setLinkedChapter", text: source.text, images, index: lineIndex, path });
+            } else {
+              store.dispatch({ type: "setImages", images });
+              store.dispatch({ type: "setLastOpenedImagePath", path });
+            }
+            // The outgoing PSD's save prompt can stay open indefinitely.
+            saved = persist(id, source).catch(syncError);
           },
         };
-        if (await app.switchWorkFolder(folder, null, valid, { relink })) await persist(id, previous);
+        await app.switchWorkFolder(folder, null, valid, { relink });
+        await saved;
       });
     };
     const changeFolder = async (id, folder) => {
@@ -226,35 +256,63 @@
         source.running = false;
       }
     };
+    const pickFolder = handle => window.parent.showDirectoryPicker({ mode: "readwrite", startIn: handle });
     const choose = async (id) => {
       const previous = sources.get(id);
       const before = store.getState().text || "";
+      const linkedChapter = previous?.handle && previous.folder;
+      const request = picking = { id };
+      const valid = () => picking === request && current(id, previous) && (store.getState().text || "") === before;
       try {
-        const [handle] = await window.showOpenFilePicker({ multiple: false, excludeAcceptAllOption: true, types: [{ description: "TXT", accept: { "text/plain": [".txt"] } }] });
-        if (disposed || store.getState().currentTabId !== id) return;
+        const native = linkedChapter && window.parent.TypeRPickChapter;
+        const picked = native ? await native() : {
+          handle: (await window.showOpenFilePicker({ multiple: false, excludeAcceptAllOption: true, types: [{ description: "TXT", accept: { "text/plain": [".txt"] } }] }))[0],
+        };
+        if (!picked || !valid()) return;
+        const { handle } = picked;
         // A failed or interrupted import must leave the previous link intact.
         // Automatic writes are a per-file choice, never inherited by a new TXT.
         const sameFile = previous?.handle && await handle.isSameEntry(previous.handle);
         const text = normalize(await fileText(await handle.getFile()));
-        if (!current(id, previous) || (store.getState().text || "") !== before || previous?.running) return;
+        if (!valid() || previous?.running) return;
         const source = { handle, text, linkId: sameFile ? previous.linkId : crypto.randomUUID(), folder: previous?.folder, twoWay: !!(sameFile && previous.twoWay) };
+        if (linkedChapter && !sameFile) {
+          let folder = picked.folder;
+          if (!folder && (await previous.folder.resolve(handle).catch(() => null))?.length === 1) folder = previous.folder;
+          const entries = folder && await app.workFolderEntries(folder).catch(() => null);
+          if (!valid()) return;
+          if (!entries?.length) {
+            // Browsers grant access to the selected TXT only. Ask on a fresh
+            // gesture and keep the current chapter untouched on cancellation.
+            const ask = await app.dialog({ title: T("Sync TXT"), body: T("Choose the work folder for this TXT."), ok: T("Choose a Folder…") });
+            if (!ask || !valid()) return;
+            folder = await pickFolder(handle);
+          }
+          if (valid()) await relinkFolder(id, folder, { replacement: source, entries: entries?.length ? entries : null });
+          return;
+        }
         sources.set(id, source);
         if (text !== before) store.dispatch({ type: "setText", text });
         update();
         await persist(id, source);
       } catch (error) {
         if (error.name !== "AbortError") syncError(error);
+      } finally {
+        if (picking === request) picking = null;
       }
       update();
     };
     const chooseWorkFolder = async (id, source) => {
+      const request = picking = { id };
       try {
         // A previous work folder can belong to another series. Start beside the script.
-        const folder = await window.parent.showDirectoryPicker({ mode: "readwrite", startIn: source.handle });
-        if (!current(id, source)) return;
+        const folder = await pickFolder(source.handle);
+        if (picking !== request || !current(id, source)) return;
         await changeFolder(id, folder);
       } catch (error) {
         if (error.name !== "AbortError") syncError(error);
+      } finally {
+        if (picking === request) picking = null;
       }
     };
     // Use Studio's dialog so the command also works with the panel hidden.
@@ -331,7 +389,7 @@
     const timer = setInterval(async () => {
       if (busy || disposed) return;
       const id = store.getState().currentTabId, source = getSource(id);
-      if (!source || source.paused) return;
+      if (!source || source.paused || picking?.id === id) return;
       busy = true;
       try { await read(id, source); } finally { busy = false; }
     }, 1000);
@@ -350,5 +408,5 @@
     window.addEventListener("pagehide", dispose, { once: true });
     return dispose;
   };
-  window.TypeRScriptSync = { connect };
+  window.TypeRScriptSync = { connect, emptyPage };
 })();

@@ -19,6 +19,28 @@
 
   /* --------------------------- a file opened from the system --------------------------- */
 
+  const CHAPTER_DROP_MIME = "application/x-typer-chapter-txt";
+  const isChapterDrop = (event) => event.isTrusted && event.dataTransfer?.types.includes(CHAPTER_DROP_MIME);
+  let chapterPick = null;
+  if (typeof Desktop.pickChapterTxt === "function" && typeof window.DataTransferItem?.prototype.getAsFileSystemHandle === "function") {
+    window.TypeRPickChapter = async () => {
+      if (chapterPick) return null;
+      const pick = { id: crypto.randomUUID(), handles: null };
+      chapterPick = pick;
+      try {
+        if (!await Desktop.pickChapterTxt(pick.id)) return null;
+        const handles = await pick.handles;
+        const handle = handles?.find((one) => one?.kind === "file" && /\.txt$/i.test(one.name));
+        if (!handle) throw new Error("TypeR could not open the selected TXT.");
+        const directory = handles.find((one) => one?.kind === "directory");
+        const relative = directory && await directory.resolve(handle).catch(() => null);
+        return { handle, folder: relative?.length === 1 && relative[0] === handle.name ? directory : null };
+      } finally {
+        chapterPick = null;
+      }
+    };
+  }
+
   // The app drops it on the window: taken here, it opens as a new page wherever it lands
   const entriesOf = async (transfer) => {
     const found = Array.from(transfer.items).filter((item) => item.kind === "file").map((item) => ({
@@ -33,14 +55,24 @@
     return entries;
   };
   window.addEventListener("dragover", (event) => {
-    if (!window.TypeRDesktopOpening) return;
+    if (!window.TypeRDesktopOpening && !isChapterDrop(event)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
   }, true);
   window.addEventListener("dragenter", (event) => {
-    if (window.TypeRDesktopOpening) event.stopImmediatePropagation();
+    if (window.TypeRDesktopOpening || isChapterDrop(event)) event.stopImmediatePropagation();
   }, true);
   window.addEventListener("drop", async (event) => {
+    if (isChapterDrop(event)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const chapterId = event.dataTransfer.getData(CHAPTER_DROP_MIME);
+      if (chapterPick?.id === chapterId && !chapterPick.handles) {
+        const files = Array.from(event.dataTransfer.items).filter((item) => item.kind === "file");
+        chapterPick.handles = Promise.all(files.map((item) => item.getAsFileSystemHandle().catch(() => null)));
+      }
+      return;
+    }
     if (!window.TypeRDesktopOpening) return;
     window.TypeRDesktopOpening = false;
     event.preventDefault();

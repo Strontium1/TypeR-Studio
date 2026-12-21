@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("TypeRDesktop", {
   wheelSource: process.platform === "darwin" ? () => ipcRenderer.sendSync("wheel-source") : null,
   alive: () => ipcRenderer.send("page-alive"),
   ready: () => ipcRenderer.send("page-ready"),
+  pickChapterTxt: (id) => ipcRenderer.invoke("pick-chapter-txt", id),
   setMenu: (model) => ipcRenderer.send("set-menu", model),
   // The menu bar takes submenus (main.js)
   menuSubmenus: true,

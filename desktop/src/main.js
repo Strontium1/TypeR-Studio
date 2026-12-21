@@ -189,6 +189,38 @@ const serve = async (request) => {
 
 const openablePaths = (args) => args.filter((arg) => !arg.startsWith("-") && OPENABLE.test(arg) && fs.existsSync(arg));
 
+// Chromium supplies native file handles to a drop. Serialize deliveries so system files
+// and a chapter selection never compete for the debugger or the editor's drag state.
+const CHAPTER_DROP_MIME = "application/x-typer-chapter-txt";
+let dropQueue = Promise.resolve();
+const dropPaths = (page, paths, current, chapterId = null) => {
+  const queued = dropQueue.then(async () => {
+    if (!current()) return false;
+    const cdp = page.debugger;
+    const items = chapterId ? [{ mimeType: CHAPTER_DROP_MIME, data: chapterId }] : [];
+    const at = { x: 40, y: 200, data: { items, files: paths, dragOperationsMask: 1 } };
+    let attached = false;
+    try {
+      cdp.attach("1.3");
+      attached = true;
+      if (!chapterId) await page.executeJavaScript("window.TypeRDesktopOpening = true", true);
+      if (!current()) return false;
+      await cdp.sendCommand("Input.dispatchDragEvent", { type: "dragEnter", ...at });
+      await cdp.sendCommand("Input.dispatchDragEvent", { type: "dragOver", ...at });
+      if (!current()) return false;
+      await cdp.sendCommand("Input.dispatchDragEvent", { type: "drop", ...at });
+      return true;
+    } finally {
+      if (attached && cdp.isAttached()) cdp.detach();
+      if (attached && !chapterId && !page.isDestroyed()) {
+        await page.executeJavaScript("window.TypeRDesktopOpening = false").catch(() => {});
+      }
+    }
+  });
+  dropQueue = queued.catch(() => {});
+  return queued;
+};
+
 // The same way in as a file dropped on the window: the page gets a real, lasting handle on the
 // file, so Save writes over it and it joins the recent files, with no file access in the page.
 const openPaths = async (paths) => {
@@ -199,19 +231,11 @@ const openPaths = async (paths) => {
   }
   if (win.isMinimized()) win.restore();
   win.focus();
-  const { debugger: cdp } = win.webContents;
-  const data = { items: [], files: paths, dragOperationsMask: 1 };
-  const at = { x: 40, y: 200, data };
+  const page = win.webContents;
   try {
-    await win.webContents.executeJavaScript("window.TypeRDesktopOpening = true", true);
-    cdp.attach("1.3");
-    await cdp.sendCommand("Input.dispatchDragEvent", { type: "dragEnter", ...at });
-    await cdp.sendCommand("Input.dispatchDragEvent", { type: "dragOver", ...at });
-    await cdp.sendCommand("Input.dispatchDragEvent", { type: "drop", ...at });
+    await dropPaths(page, paths, () => Boolean(win) && win.webContents === page);
   } catch (error) {
     console.error("Opening from the system:", error);
-  } finally {
-    if (cdp.isAttached()) cdp.detach();
   }
 };
 
@@ -753,6 +777,64 @@ ipcMain.handle("photoshop-settings", () => findPhotoshopSettings().catch((error)
 // model the app knows; downloads and fills can be stopped by the id the page gave them.
 const fromPage = (event) => Boolean(win) && event.sender === win.webContents;
 const fromEditor = (event) => fromPage(event) && event.senderFrame === win.webContents.mainFrame && event.senderFrame.url.startsWith(START_URL);
+
+const CHAPTER_PAGE = /\.(psd|psb|png|jpe?g|webp|tiff?)$/i;
+const insidePath = (dir, file) => {
+  const relative = path.relative(dir, file);
+  return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+};
+const realPath = (name) => fs.promises.realpath(name).catch(() => name);
+const chapterFolderFor = async (selectedPath, file) => {
+  const folder = await fs.promises.realpath(path.dirname(selectedPath)).catch(() => null);
+  if (!folder || folder === path.parse(folder).root || path.relative(folder, path.dirname(file))) return null;
+  // Automatic adoption should grant one chapter's folder. Broad locations still use the
+  // explicit folder picker, including when a junction points at a broad location.
+  const broad = ["home", "desktop", "documents", "downloads", "music", "pictures", "videos", "temp", "appData", "userData"]
+    .map((name) => app.getPath(name));
+  if (process.platform === "win32" && process.env.PUBLIC) broad.push(process.env.PUBLIC);
+  const system = process.platform === "win32"
+    ? [process.env.SystemRoot, process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.ProgramData].filter(Boolean)
+    : ["/etc", "/proc", "/sys", "/dev", "/usr", "/System", "/Library", "/Applications"];
+  const broadDirs = await Promise.all(broad.map(realPath));
+  const systemDirs = await Promise.all([...system, app.getPath("appData")].map(realPath));
+  if (broadDirs.some((dir) => insidePath(folder, dir)) ||
+      systemDirs.some((dir) => insidePath(dir, folder))) return null;
+  const entries = await fs.promises.readdir(folder, { withFileTypes: true }).catch(() => []);
+  return entries.some((entry) => entry.isFile() && CHAPTER_PAGE.test(entry.name)) ? folder : null;
+};
+let chapterPickerOpen = false;
+ipcMain.handle("pick-chapter-txt", async (event, id) => {
+  if (!fromEditor(event) || typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id) || chapterPickerOpen) return false;
+  const page = event.sender;
+  const frame = event.senderFrame;
+  let navigated = false;
+  const navigation = (details) => {
+    if (details.isMainFrame && !details.isSameDocument) navigated = true;
+  };
+  const current = () => !navigated && !page.isDestroyed() && event.senderFrame === frame && fromEditor(event);
+  chapterPickerOpen = true;
+  page.on("did-start-navigation", navigation);
+  try {
+    const selected = await dialog.showOpenDialog(win, {
+      title: "Choose a TXT and allow saving in its work folder",
+      buttonLabel: "Open TXT and link work folder",
+      properties: ["openFile"],
+      filters: [{ name: "TXT", extensions: ["txt"] }],
+    });
+    if (selected.canceled || !current()) return false;
+    const selectedPath = selected.filePaths?.[0];
+    const file = typeof selectedPath === "string" && path.isAbsolute(selectedPath) && /\.txt$/i.test(selectedPath)
+      ? await fs.promises.realpath(selectedPath).catch(() => null) : null;
+    if (!file || !/\.txt$/i.test(file) ||
+        !(await fs.promises.stat(file).catch(() => null))?.isFile()) throw new Error("TypeR could not open the selected TXT.");
+    const folder = await chapterFolderFor(selectedPath, file);
+    return await dropPaths(page, folder ? [file, folder] : [file], current, id);
+  } finally {
+    page.removeListener("did-start-navigation", navigation);
+    chapterPickerOpen = false;
+  }
+});
+
 require("./upscale").register({ fromEditor, window: () => win });
 
 const firefly = createFirefly({
