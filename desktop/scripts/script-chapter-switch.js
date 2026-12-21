@@ -4,8 +4,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-module.exports = async ({ work, manage, waitText, session }) => {
-  const { app, page, frame } = session();
+module.exports = async ({ work, manage, waitText, session, restart }) => {
+  let { app, page, frame } = session();
   const bytes = await page.evaluate(async () => {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 32;
@@ -48,11 +48,21 @@ module.exports = async ({ work, manage, waitText, session }) => {
       window.parent.showDirectoryPicker = async () => handles.find(handle => handle.kind === "directory");
     });
   };
-  const onPage = name => page.waitForFunction(name => {
+  const onPage = (name, count = 12) => page.waitForFunction(({ name, count }) => {
     const panel = document.querySelector("iframe").contentWindow;
-    return !panel.__typerWeb.switchingPages() && panel.testStore.getState().images.length === 12 &&
+    return !panel.__typerWeb.switchingPages() && panel.testStore.getState().images.length === count &&
       window.TypeRPhotoshop.app.doc?.name === name;
-  }, name);
+  }, { name, count });
+  // waitForFunction treats the Promise itself as truthy. Poll the resolved
+  // result when checking the actual directory or the saved handles.
+  const waitForHandles = async (check, args) => {
+    const deadline = Date.now() + 10000;
+    do {
+      if (await page.evaluate(check, args)) return;
+      await page.waitForTimeout(50);
+    } while (Date.now() < deadline);
+    throw new Error("Timed out verifying native file handles");
+  };
   const a = chapter("Series A", psd, "psd");
   await pick(a);
   await manage("Choose TXT…");
@@ -85,8 +95,8 @@ module.exports = async ({ work, manage, waitText, session }) => {
       if (type === "document" && doc) window.pageTrace.push(doc.name);
     });
   });
-  const onlyShown = async name => {
-    await onPage(name);
+  const onlyShown = async (name, count) => {
+    await onPage(name, count);
     await page.waitForFunction(() => {
       const panel = document.querySelector("iframe").contentWindow;
       return panel.testStore.getState().lastOpenedImagePath === window.TypeRPhotoshop.app.doc.path;
@@ -146,7 +156,7 @@ module.exports = async ({ work, manage, waitText, session }) => {
     await pick(destination);
     await manage("Change work folder…");
   };
-  const inFolder = async () => page.waitForFunction(async () => {
+  const inFolder = async () => waitForHandles(async () => {
     const doc = window.TypeRPhotoshop.app.doc;
     const folder = window.picked.find(handle => handle.kind === "directory");
     return doc?.handle && (await folder.resolve(doc.handle))?.[0] === doc.name;
@@ -264,7 +274,7 @@ module.exports = async ({ work, manage, waitText, session }) => {
   };
   const savedPair = async (marker, name, folder = marker, twoWay = false) => {
     const { page } = session();
-    await page.waitForFunction(async ({ marker, name, folder, twoWay }) => {
+    await waitForHandles(async ({ marker, name, folder, twoWay }) => {
       const panel = document.querySelector("iframe").contentWindow;
       const state = panel.testStore.getState();
       const doc = window.TypeRPhotoshop.app.doc;
@@ -283,7 +293,15 @@ module.exports = async ({ work, manage, waitText, session }) => {
         saved.handle.name === "en.txt" && (await (await saved.handle.getFile()).text()).includes(marker) &&
         (folder !== marker || (await saved.folder.resolve(saved.handle))?.[0] === "en.txt") &&
         (await saved.folder.resolve(doc.handle))?.[0] === name;
-    }, { marker, name, folder, twoWay }, { timeout: 8000 });
+    }, { marker, name, folder, twoWay }).catch(async error => {
+      const info = await frame.evaluate(() => {
+        const state = window.testStore.getState();
+        return { page: window.parent.TypeRPhotoshop.app.doc?.name, line: state.currentLineIndex,
+          path: state.lastOpenedImagePath, script: state.text.slice(0, 80), images: state.images.length,
+          modal: window.parent.document.querySelector("#modal[open]")?.innerText, trace: window.parent.pageTrace };
+      });
+      throw new Error(`Expected ${marker} with ${folder}/${name}: ${JSON.stringify(info)}`, { cause: error });
+    });
   };
   const c = chapter("Series C");
   await manage("Enable two-way sync");
@@ -311,7 +329,7 @@ module.exports = async ({ work, manage, waitText, session }) => {
       return picked;
     };
   });
-  await choose(a.script);
+  await choose(chapter("Inaccessible").script);
   await ask.getByRole("button", { name: "Cancel", exact: true }).click();
   await savedPair("Series C", "010.png");
   await choose(null);
@@ -395,4 +413,146 @@ module.exports = async ({ work, manage, waitText, session }) => {
   await page.evaluate(() => window.releaseFolder());
   await savedPair("Browser", "001.png");
   console.log("ok a late folder choice is ignored even after returning to the original script tab");
+
+  // The first page can finish decoding long after its script tab was left.
+  await page.evaluate(() => {
+    const { ops } = window.TypeRPhotoshop;
+    const read = ops.readDetached;
+    ops.readDetached = async function (...args) {
+      ops.readDetached = read;
+      const doc = await read.apply(this, args);
+      window.decodingId = doc.id;
+      await new Promise(resolve => { window.releaseDecode = resolve; });
+      return doc;
+    };
+  });
+  await choose(chapter("Interrupted").script);
+  await page.waitForFunction(() => window.releaseDecode);
+  await frame.evaluate(() => window.testStore.dispatch({ type: "addTab", name: "While loading" }));
+  await frame.waitForFunction(id => window.testStore.getState().currentTabId !== id, firstTab);
+  await page.evaluate(() => window.releaseDecode());
+  await page.waitForFunction(() => !window.TypeRApp.workFolderOpen());
+  assert.equal(await stillOpen(await page.evaluate(() => window.decodingId)), false);
+  await frame.evaluate(id => window.testStore.dispatch({ type: "switchTab", id }), firstTab);
+  await savedPair("Browser", "001.png");
+  console.log("ok a late page decode never publishes an abandoned chapter or revives its document");
+
+  const line = () => frame.evaluate(() => window.testStore.getState().currentLineIndex);
+  const returnTo = async (script, marker, name, expectedLine, folder = marker) => {
+    await trace();
+    await choose(script);
+    await savedPair(marker, name, folder);
+    await onlyShown(name);
+    assert.equal(await line(), expectedLine);
+  };
+  await returnTo(c.script, "Series C", "010.png", 28);
+  await returnTo(a.script, "Series A", "012.png", 34, "Raw");
+  await returnTo(extra, "Separate artwork", "001.psd", 1, "Series B");
+  await select(13);
+  await savedPair("Separate artwork", "005.psd", "Series B");
+  console.log("ok returning en.txt files restore independent positions, manual artwork choices and read-only mode");
+
+  const dialogue = chapter("Dialogue");
+  const revised = dialogue.text.replace('"": Dialogue 6', '"": Dialogue 6\n"": Another line\n"": Last line');
+  fs.writeFileSync(dialogue.script, revised);
+  await returnTo(dialogue.script, "Dialogue", "001.png", 1);
+  await select(18);
+  await savedPair("Dialogue", "006.png");
+  const same = await currentId();
+  const inserted = revised.replace("Page 2", '"": A\n"": B\n"": C\nPage 2');
+  fs.writeFileSync(dialogue.script, inserted);
+  await choose(dialogue.script);
+  await waitText(inserted);
+  await savedPair("Dialogue", "006.png");
+  assert.equal(await line(), 21);
+  fs.writeFileSync(dialogue.script, revised);
+  await manage("Reload from file");
+  await waitText(revised);
+  await savedPair("Dialogue", "006.png");
+  assert.equal(await currentId(), same);
+  assert.equal(await line(), 18);
+  const reopen = async (marker, name) => {
+    await restart();
+    ({ app, page, frame } = session());
+    await savedPair(marker, name);
+    // A restore loop can visit the right page repeatedly on its way to a
+    // different one. Check every panel request after the first paint.
+    await page.waitForTimeout(500);
+    const opens = await frame.evaluate(() => window.startupTraffic.opens);
+    assert.ok(opens.length <= 4 && opens.every(call => call.includes(`"web-file://${name}"`)), JSON.stringify(opens));
+    await savedPair(marker, name);
+  };
+  await reopen("Dialogue", "006.png");
+  assert.equal(await line(), 18);
+  assert.ok(!(await tabs()).includes("005.psd"), "the auto-closed page must stay closed");
+  await returnTo(extra, "Separate artwork", "005.psd", 13, "Series B");
+  console.log("ok same-file reload and restart keep the active page and line, closed pages and separate artwork links");
+
+  const shifted = revised.replace('"": Dialogue 1\n', '"": Dialogue 1\n"": Inserted earlier\n');
+  fs.writeFileSync(dialogue.script, shifted);
+  await returnTo(dialogue.script, "Dialogue", "006.png", 19);
+  await returnTo(c.script, "Series C", "010.png", 28);
+  fs.writeFileSync(dialogue.script, dialogue.text);
+  await returnTo(dialogue.script, "Dialogue", "006.png", 16);
+  await returnTo(c.script, "Series C", "010.png", 28);
+  fs.writeFileSync(dialogue.script, dialogue.text.split("Page 3")[0]);
+  await returnTo(dialogue.script, "Dialogue", "001.png", 1);
+  console.log("ok earlier insertions keep the same page and line, deleted lines stay on their page and missing sections start at Page 1");
+
+  const cover = chapter("With cover");
+  fs.writeFileSync(cover.script, cover.text.replace('"": With cover 1\n', ''));
+  await returnTo(cover.script, "With cover", "001.png", 0);
+  await reopen("With cover", "001.png");
+  assert.equal(await line(), 0);
+  await select(3);
+  await savedPair("With cover", "002.png");
+  console.log("ok a textless cover stays on Page 1 through restart and navigation still reaches Page 2");
+
+  const twin = chapter("Twin");
+  fs.writeFileSync(twin.script, c.text);
+  await returnTo(twin.script, "Series C", "001.png", 1, "Twin");
+  await returnTo(c.script, "Series C", "010.png", 28);
+  await returnTo(twin.script, "Series C", "001.png", 1, "Twin");
+  fs.renameSync(path.join(c.folder, "010.png"), path.join(c.folder, "010.offline"));
+  await trace();
+  await choose(c.script);
+  await savedPair("Series C", "001.png");
+  await onlyShown("001.png", 11);
+  assert.equal(await line(), 1);
+  console.log("ok identical TXT contents stay independent and a missing numbered page never opens the following page");
+
+  // The native TXT picker shares the path used for ordinary system opens.
+  for (const [name, data] of [["outside.png", png], ["outside.psd", psd]]) {
+    const file = path.join(work, name);
+    fs.writeFileSync(file, data);
+    await app.evaluate((_, file) => global.typerTest.openPaths([file]), file);
+    await page.waitForFunction(name => {
+      const doc = window.TypeRPhotoshop.app.doc;
+      return doc?.name === name && doc.handle instanceof FileSystemFileHandle;
+    }, name);
+  }
+  const unrelated = await currentId();
+  await returnTo(extra, "Separate artwork", "005.psd", 13, "Series B");
+  assert.equal(await stillOpen(unrelated), true);
+  console.log("ok system file opens keep real handles and auto-close leaves an unrelated foreground document open");
+
+  await autoClose(false);
+  const shared = await currentId();
+  await edit();
+  await returnTo(b.script, "Series B", "001.psd", 1);
+  await returnTo(extra, "Separate artwork", "005.psd", 13, "Series B");
+  assert.equal(await currentId(), shared);
+  assert.ok(await page.evaluate(() => window.TypeRPhotoshop.isDirty(window.TypeRPhotoshop.app.doc)));
+  await autoClose(true);
+  await choose(b.script);
+  await answer("Cancel");
+  await savedPair("Series B", "001.psd");
+  assert.equal(await stillOpen(shared), true);
+  await returnTo(extra, "Separate artwork", "005.psd", 13, "Series B");
+  await choose(b.script);
+  await answer("Don't save");
+  await savedPair("Series B", "001.psd");
+  assert.equal(await stillOpen(shared), false);
+  assert.deepEqual(fs.readFileSync(path.join(b.folder, "005.psd")), psd);
+  console.log("ok switching TXT files sharing one artwork folder honors Auto close and leaves unsaved edits under user control");
 };

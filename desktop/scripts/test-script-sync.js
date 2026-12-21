@@ -17,17 +17,29 @@ if (!opfs) fs.writeFileSync(file, originalBytes);
 const env = { ...process.env, TYPER_TEST: "1", TYPER_TEST_API: "1", TYPER_USER_DATA: path.join(work, "profile"), TYPER_NO_UPDATE: "1" };
 delete env.ELECTRON_RUN_AS_NODE;
 let app, page, frame;
-const launch = async () => {
+const launch = async ({ watchStartup = false } = {}) => {
   app = await _electron.launch({ executablePath: executable || require("electron"), args: executable ? [] : [DESKTOP], env });
   const context = app.context();
-  await context.addInitScript(() => {
+  await context.addInitScript(watchStartup => {
     let bridge;
     Object.defineProperty(window, "__typerWeb", { configurable: true, get: () => bridge, set(value) {
       bridge = value;
       const connect = value.connectScriptStore;
-      value.connectScriptStore = (store) => { window.testStore = store; return connect(store); };
+      value.connectScriptStore = (store) => {
+        window.testStore = store;
+        if (watchStartup) {
+          const { TypeRPhotoshop } = window.parent;
+          const traffic = window.startupTraffic = { opens: [] };
+          const evalScript = TypeRPhotoshop.evalScript;
+          TypeRPhotoshop.evalScript = function (script, ...args) {
+            if (script.startsWith("openFile(") && traffic.opens.length < 20) traffic.opens.push(script);
+            return evalScript.call(this, script, ...args);
+          };
+        }
+        return connect(store);
+      };
     } });
-  });
+  }, watchStartup);
   page = await app.firstWindow();
   await page.waitForFunction(() => document.querySelector("dialog.onboard[open]") || window.TypeRApp?.booted, null, { timeout: 45000 });
   if (await page.evaluate(() => window.TYPER_I18N.lang !== "en")) {
@@ -37,8 +49,10 @@ const launch = async () => {
   }
   if (await page.$("dialog.onboard[open]")) await page.click("dialog.onboard .onboard__skip");
   await page.waitForFunction(() => window.TypeRApp?.booted, null, { timeout: 45000 });
-  // Reload once so the store probe is installed even on very fast startups.
-  await page.evaluate(async () => { await window.TypeRApp.closePanel(); window.TypeRApp.startPanel(); });
+  // Preserve a real cold start when checking which page the panel asks for.
+  if (!watchStartup) {
+    await page.evaluate(async () => { await window.TypeRApp.closePanel(); window.TypeRApp.startPanel(); });
+  }
   await page.waitForFunction(() => document.querySelector("iframe")?.contentWindow?.testStore);
   frame = page.frames().find(f => /\/panel\/index.html/.test(f.url()));
   await page.waitForFunction(() => window.TypeRApp.MENUS.find(([name]) => name === "TypeR")[1]
@@ -180,7 +194,7 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
   if (args.includes("--chapter-switch")) {
     await require("./script-chapter-switch")({
       work, manage, waitText, session: () => ({ app, page, frame }),
-      restart: async () => { await exit(); await launch(); },
+      restart: async () => { await exit(); await launch({ watchStartup: true }); },
     });
     return exit();
   }

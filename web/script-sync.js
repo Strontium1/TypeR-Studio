@@ -16,6 +16,40 @@
     }
     return true;
   };
+  // A line's ordinal within a page survives insertions on earlier pages.
+  // Count printable lines only so comments and blank lines don't move it.
+  const readingPosition = ({ lines, currentLineIndex }) => {
+    let line = 0;
+    for (let i = currentLineIndex; i >= 0; i--) {
+      if (lines[i]?.isPage) return { page: lines[i].isPage, line };
+      if (lines[i] && !lines[i].ignore) line++;
+    }
+    return { page: null, line };
+  };
+  const resumeLine = (lines, position, images, store, index = store.pageIndex(images)) => {
+    const first = lines.find(line => line.isPage || !line.ignore)?.rawIndex ?? 0;
+    if (!position) return first;
+    const { page, line, baseName } = position;
+    const heading = page ? lines.findIndex(entry => entry.isPage === page) : -1;
+    if (page) {
+      const image = store.imageForPage(images, page, index);
+      // The panel can fall back to the Nth file for unnumbered artwork.
+      // If a numbered file went missing, that slot may now be the next page.
+      if (heading < 0 || !image || (baseName && !index.get(page) && image.baseName !== baseName)) return first;
+    }
+    let found = heading < 0 ? first : heading, count = 0;
+    for (let i = heading + 1; i < lines.length && !lines[i].isPage; i++) {
+      if (lines[i].ignore) continue;
+      found = i;
+      if (++count >= line) break;
+    }
+    return found;
+  };
+  const findPosition = async (positions, handle) => {
+    for (const position of positions || []) {
+      if (await handle.isSameEntry(position.handle).catch(() => false)) return position;
+    }
+  };
   let database;
   const record = async (key, value) => {
     if (!database) database = new Promise((resolve, reject) => {
@@ -101,13 +135,14 @@
     const persist = async (id, source) => {
       // Queueing is provided by IndexedDB's transactions on this single store.
       const saved = source?.handle
-        ? { handle: source.handle, text: source.text, twoWay: !!source.twoWay, linkId: source.linkId, folder: source.folder }
+        ? { handle: source.handle, text: source.text, twoWay: !!source.twoWay, linkId: source.linkId,
+          folder: source.folder, positions: source.positions }
         : source?.folder ? { folder: source.folder } : null;
       await record(key(id), saved);
     };
     // Use the panel's own page index, including spreads and duplicate numbers.
     // A filename from the previous chapter cannot tell us where the line belongs.
-    const relinkFolder = async (id, folder, { replacement, entries } = {}) => {
+    const relinkFolder = async (id, folder, { replacement, entries, position } = {}) => {
       const previous = sources.get(id);
       const source = replacement || previous;
       const before = store.getState();
@@ -125,15 +160,12 @@
             // Parse with the same reducer and page numbering the panel uses for
             // navigation. Previewing a chapter must never publish it over old art.
             const lines = replacement ? store.chapterLines(source.text, images) : before.lines;
-            lineIndex = replacement ? 0 : before.currentLineIndex;
-            if (replacement) {
-              const first = lines.find(line => !line.ignore || line.isPage);
-              lineIndex = first?.rawIndex ?? 0;
-            }
             const index = store.pageIndex(images);
+            const imageForPage = page => store.imageForPage(images, page, index);
+            lineIndex = replacement ? resumeLine(lines, position, images, store, index) : before.currentLineIndex;
             let target = images[0];
             for (const line of lines) {
-              if (line.isPage) target = store.imageForPage(images, line.isPage, index) || target;
+              if (line.isPage) target = imageForPage(line.isPage) || target;
               if (line.rawIndex === lineIndex) break;
             }
             return images.indexOf(target);
@@ -143,6 +175,14 @@
             source.folder = folder;
             sources.set(id, source);
             if (replacement) {
+              // Only store a position when the switch succeeds. Each inactive
+              // chapter keeps its own handles, never its text or write consent.
+              const left = readingPosition(before);
+              const baseName = store.imageForPage(before.images, left.page)?.baseName;
+              source.positions = [
+                { handle: previous.handle, folder: previous.folder, ...left, baseName },
+                ...(previous.positions || []).filter(entry => entry !== position),
+              ];
               store.dispatch({ type: "setLinkedChapter", text: source.text, images, index: lineIndex, path });
             } else {
               store.dispatch({ type: "setImages", images });
@@ -181,6 +221,15 @@
     };
     const linked = (id, source) => !disposed && sources.get(id) === source;
     const current = (id, source) => linked(id, source) && store.getState().currentTabId === id;
+    const importText = (text, folder) => {
+      const state = store.getState();
+      let linkedLine;
+      if (folder && state.images.length) {
+        const lines = store.chapterLines(text, state.images);
+        linkedLine = resumeLine(lines, readingPosition(state), state.images, store);
+      }
+      store.dispatch({ type: "setText", text, linkedLine });
+    };
     const pause = (id, source, reason) => {
       source.paused = reason;
       if (current(id, source)) notice(T("TXT paused") + " · " + reason + " (TypeR › " + T("Sync TXT") + "…)");
@@ -228,7 +277,7 @@
         }
         text = textBefore;
       }
-      if (text !== textBefore) store.dispatch({ type: "setText", text });
+      if (text !== textBefore) importText(text, source.folder);
       source.paused = null;
       if (source.text !== text) {
         source.text = text;
@@ -257,6 +306,16 @@
       }
     };
     const pickFolder = handle => window.parent.showDirectoryPicker({ mode: "readwrite", startIn: handle });
+    const chapterArtwork = async (picked, previous, position) => {
+      let beside = picked.folder;
+      if (!beside && (await previous.folder.resolve(picked.handle).catch(() => null))?.length === 1) beside = previous.folder;
+      for (const folder of [position?.folder, beside]) {
+        if (!folder) continue;
+        const entries = await app.workFolderEntries(folder).catch(() => null);
+        if (entries?.length) return { folder, entries };
+      }
+      return {};
+    };
     const choose = async (id) => {
       const previous = sources.get(id);
       const before = store.getState().text || "";
@@ -275,24 +334,24 @@
         const sameFile = previous?.handle && await handle.isSameEntry(previous.handle);
         const text = normalize(await fileText(await handle.getFile()));
         if (!valid() || previous?.running) return;
-        const source = { handle, text, linkId: sameFile ? previous.linkId : crypto.randomUUID(), folder: previous?.folder, twoWay: !!(sameFile && previous.twoWay) };
+        const source = { handle, text, linkId: sameFile ? previous.linkId : crypto.randomUUID(),
+          folder: previous?.folder, positions: previous?.positions, twoWay: !!(sameFile && previous.twoWay) };
         if (linkedChapter && !sameFile) {
-          let folder = picked.folder;
-          if (!folder && (await previous.folder.resolve(handle).catch(() => null))?.length === 1) folder = previous.folder;
-          const entries = folder && await app.workFolderEntries(folder).catch(() => null);
+          const position = await findPosition(previous.positions, handle);
+          let { folder, entries } = await chapterArtwork(picked, previous, position);
           if (!valid()) return;
-          if (!entries?.length) {
+          if (!folder) {
             // Browsers grant access to the selected TXT only. Ask on a fresh
             // gesture and keep the current chapter untouched on cancellation.
             const ask = await app.dialog({ title: T("Sync TXT"), body: T("Choose the work folder for this TXT."), ok: T("Choose a Folder…") });
             if (!ask || !valid()) return;
             folder = await pickFolder(handle);
           }
-          if (valid()) await relinkFolder(id, folder, { replacement: source, entries: entries?.length ? entries : null });
+          if (valid()) await relinkFolder(id, folder, { replacement: source, entries, position });
           return;
         }
         sources.set(id, source);
-        if (text !== before) store.dispatch({ type: "setText", text });
+        if (text !== before) importText(text, sameFile && source.folder);
         update();
         await persist(id, source);
       } catch (error) {

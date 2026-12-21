@@ -17620,6 +17620,9 @@
         if (!current() || app.doc !== front || savingDocs.has(leaving) || !prepareDocSwitch()) return false;
         install();
         rememberOpenedFolder(folder);
+        // Two TXT files may share one set of pages. The explicit close below
+        // owns this departure, including when ordinary navigation auto-saves.
+        pageInFront = null;
         return true;
       };
       scriptLeads = true;
