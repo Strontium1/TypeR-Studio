@@ -19586,13 +19586,30 @@
         URL.revokeObjectURL(url);
       }
     },
-    // A file read for Batch Save: a document that no tab shows, let go with dropDetached()
-    async readDetached(file, name) {
+    // Decode before changing the chapter or its active document. On activation
+    // the pager and save-on-departure must already know the replacement's path.
+    async openLinkedFile(file, handle, beforeActivate) {
+      const info = {};
+      const doc = await ops.readDetached(file, file.name, info);
+      if (!beforeActivate()) {
+        ops.dropDetached(doc);
+        return null;
+      }
+      doc.path = "web-file://" + file.name;
+      doc.handle = handle;
+      doc.stamp = fileStamp(file);
+      setDoc(doc);
+      if (info.psd) emit("psd-opened", { doc, ...info.psd });
+      return doc;
+    },
+    // A document that no tab shows yet. If unused, let go with dropDetached().
+    async readDetached(file, name, info) {
       if (isTiff(file, name)) return createDoc({ ...await tiffPage(file), name, path: "batch://" + newId() });
       if (/\.ps[db]$/i.test(name)) {
         const head = new DataView(await file.slice(0, 26).arrayBuffer());
         if (head.byteLength >= 26 && head.getUint32(0) === 0x38425053) refuseIfTooLarge(head.getUint32(18), head.getUint32(14));
         const read = await window.TypeRPSD.read(await file.arrayBuffer(), name, file);
+        if (info) info.psd = { missing: read.missingFonts, notes: read.notes };
         return createDoc(Object.assign(read, { name, path: "batch://" + newId() }));
       }
       const url = URL.createObjectURL(file);

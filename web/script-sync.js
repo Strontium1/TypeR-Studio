@@ -94,7 +94,39 @@
         : source?.folder ? { folder: source.folder } : null;
       await record(key(id), saved);
     };
+    // Use the panel's own page index, including spreads and duplicate numbers.
+    // A filename from the previous chapter cannot tell us where the line belongs.
+    const relinkFolder = async (id, folder) => {
+      const previous = sources.get(id);
+      const before = store.getState();
+      await switchPages(async latest => {
+        const valid = () => latest() && current(id, previous) &&
+          store.getState().text === before.text && store.getState().currentLineIndex === before.currentLineIndex;
+        if (!valid()) return;
+        let images;
+        const relink = {
+          select(names) {
+            images = names.map(name => ({ name, baseName: name.replace(/\.[^.]+$/, ""), path: "web-file://" + name }));
+            const index = store.pageIndex(images);
+            let target = images[0];
+            for (const line of before.lines) {
+              if (line.isPage) target = store.imageForPage(images, line.isPage, index) || target;
+              if (line.rawIndex === before.currentLineIndex) break;
+            }
+            return images.indexOf(target);
+          },
+          commit(path) {
+            activeFolder = folder;
+            previous.folder = folder;
+            store.dispatch({ type: "setImages", images });
+            store.dispatch({ type: "setLastOpenedImagePath", path });
+          },
+        };
+        if (await app.switchWorkFolder(folder, null, valid, { relink })) await persist(id, previous);
+      });
+    };
     const changeFolder = async (id, folder) => {
+      if (folder && sources.get(id)?.folder) return relinkFolder(id, folder);
       const saved = sources.get(id) || {};
       saved.folder = folder;
       sources.set(id, saved.handle || folder ? saved : null);

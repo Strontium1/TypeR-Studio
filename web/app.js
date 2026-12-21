@@ -16152,10 +16152,12 @@
     return !transformOf();
   };
 
-  const switchDoc = (doc) => {
+  const prepareDocSwitch = () => {
     if (!ui.editor.hidden) endEdit();
-    if (!settleTransform()) return;
-    PS.setActiveDoc(doc);
+    return settleTransform();
+  };
+  const switchDoc = (doc) => {
+    if (prepareDocSwitch()) PS.setActiveDoc(doc);
   };
 
   /* -------------------------------- files --------------------------------- */
@@ -17405,8 +17407,7 @@
 
   // An explicit choice, including unlinking the script, wins over a pending restore.
   let chapterChosen = false;
-  const setPages = (entries, fromPanel, back, switching = false) => {
-    if (!back || switching) chapterChosen = true;
+  const orderedPages = (entries) => {
     const pages = Array.from(entries || [])
       .map((entry) => ({ file: entry.file || entry, handle: entry.handle || null }))
       .filter((page) => PAGE_FILES.test(page.file.name))
@@ -17433,6 +17434,11 @@
     };
     const joined = new Set(pages.flatMap((page) => madeOf(base(page.file.name), base(page.file.name))));
     for (let at = pages.length - 1; at >= 0; at--) if (joined.has(base(pages[at].file.name))) pages.splice(at, 1);
+    return pages;
+  };
+  const setPages = (entries, fromPanel, back, switching = false) => {
+    if (!back || switching) chapterChosen = true;
+    const pages = orderedPages(entries);
     // Another chapter's pages bear the same names (01.psd, 02.psd…): an open document is one of
     // these pages only if it is that very file. Any other is set aside, a document apart, and the
     // page reads its own file.
@@ -17546,8 +17552,9 @@
   let pagesComing = null;
   let workFolderOpen = false;
   let sharedChapter = null;
-  const switchWorkFolder = async (folder, lastPath, current) => {
+  const switchWorkFolder = async (folder, lastPath, current, { relink } = {}) => {
     if (!folder && !workFolderOpen) return false;
+    const front = app.doc;
     await pagesComing;
     if (!current()) return false;
     const shared = workFolderOpen ? sharedChapter : chapter;
@@ -17561,6 +17568,7 @@
         }
         if (!entries.length) throw new Error(T("There is no PSD, TIFF, PNG, JPEG or WebP in this folder."));
       } catch (error) {
+        if (relink) throw error;
         entries = [];
         folderError = error;
       }
@@ -17573,19 +17581,56 @@
         const same = doc.handle && page.handle?.isSameEntry
           ? await page.handle.isSameEntry(doc.handle).catch(() => false)
           : !folder && doc.stamp && page.file instanceof File && doc.stamp === ops.fileStamp(page.file);
-        if (same && !documents.has(key)) documents.set(key, doc);
+        if (same && app.docs.includes(doc) && !documents.has(key)) documents.set(key, doc);
       }
     }
     if (!current()) return false;
-    sharedChapter = folder ? shared : null;
-    workFolderOpen = Boolean(folder);
-    for (const key of new Set([...(chapter?.pages || []), ...entries].map(pageKey))) {
-      const keep = documents.get(key);
-      for (const doc of app.docs) if (doc.path === key && doc !== keep) ops.setAside(doc);
-      if (keep) keep.path = key;
+    // A later handle check can outlive a document that matched earlier.
+    const matched = key => {
+      const doc = documents.get(key);
+      return doc && app.docs.includes(doc) ? doc : null;
+    };
+    const install = () => {
+      sharedChapter = folder ? shared : null;
+      workFolderOpen = Boolean(folder);
+      for (const key of new Set([...(chapter?.pages || []), ...entries].map(pageKey))) {
+        const keep = matched(key);
+        for (const doc of app.docs) if (doc.path === key && doc !== keep) ops.setAside(doc);
+        if (keep) keep.path = key;
+      }
+      setPages(entries, true, true, true);
+      if (!folder && chapter && shared) chapter.output = shared.output;
+    };
+    if (relink) {
+      // Prepare the selected page before replacing either side of a live link.
+      // In particular, never open the first file just to let the panel correct it.
+      const pages = orderedPages(entries);
+      const target = relink.select(pages.map(page => page.file.name));
+      const page = pages[target];
+      if (!page || app.doc !== front) return false;
+      const open = matched(pageKey(page));
+      const activate = () => {
+        if (!current() || app.doc !== front || !prepareDocSwitch()) return false;
+        install();
+        rememberOpenedFolder(folder);
+        return true;
+      };
+      scriptLeads = true;
+      try {
+        if (open) {
+          if (!activate()) return false;
+          PS.setActiveDoc(open);
+        } else {
+          const file = await chapterFile(page);
+          if (!current() || app.doc !== front || !await ops.openLinkedFile(file, page.handle, activate)) return false;
+        }
+        relink.commit(pageKey(page));
+      } finally {
+        scriptLeads = false;
+      }
+      return true;
     }
-    setPages(entries, true, true, true);
-    if (!folder && chapter && shared) chapter.output = shared.output;
+    install();
     const bridge = panelBridge();
     if (chapter) {
       const targetPath = folder ? lastPath : pageKey(shared.pages[shared.at]);
@@ -17593,7 +17638,7 @@
       if (folder) rememberOpenedFolder(folder);
       scriptLeads = true;
       try {
-        const open = documents.get(pageKey(page));
+        const open = matched(pageKey(page));
         if (open) switchDoc(open);
         else await ops.openBlob(await chapterFile(page), page.file.name, pageKey(page), page.handle);
       } catch (error) {
