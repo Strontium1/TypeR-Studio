@@ -9547,7 +9547,7 @@
     } catch (error) {
       console.warn("TypeR web: a page of the chapter couldn't be saved", error);
     } finally {
-      savingDocs.delete(doc);
+      finishSaving(doc, saved);
     }
     if (!saved || !app.docs.includes(doc)) {
       if (!quiet) toast(fill(T("{name} stays open: it couldn't be saved in its folder."), { name: doc.name }), true);
@@ -17563,14 +17563,16 @@
     if (!folder && !workFolderOpen) return false;
     const front = app.doc;
     const leaving = relink?.autoClose && workFolderOpen && pageOf(front) >= 0 ? front : null;
+    const failuresBefore = saveFailures.get(front);
+    const canRelink = () => current() && app.doc === front && saveFailures.get(front) === failuresBefore;
     await pagesComing;
     // Switching documents can release pixels still being written, even when
     // the old tab stays open. A failed save leaves the original link intact.
     const waitForSave = async () => {
-      while (current() && app.doc === front) {
+      while (canRelink()) {
         const pending = savingDocs.get(front);
         if (!pending) return true;
-        if (!await pending.catch(() => false)) return false;
+        if (await pending.catch(() => false) === false) return false;
       }
       return false;
     };
@@ -17595,17 +17597,18 @@
     for (const page of entries) {
       const key = pageKey(page);
       for (const doc of app.docs.filter((doc) => ops.sharedPath(doc.path) === key)) {
-        const same = doc.handle && page.handle?.isSameEntry
-          ? await page.handle.isSameEntry(doc.handle).catch(() => false)
+        const handle = doc.handle;
+        const same = handle && page.handle?.isSameEntry
+          ? await page.handle.isSameEntry(handle).catch(() => false)
           : !folder && doc.stamp && page.file instanceof File && doc.stamp === ops.fileStamp(page.file);
-        if (same && app.docs.includes(doc) && !documents.has(key)) documents.set(key, doc);
+        if (same && handle === doc.handle && app.docs.includes(doc) && !documents.has(key)) documents.set(key, { doc, handle });
       }
     }
     if (!current()) return false;
-    // A later handle check can outlive a document that matched earlier.
+    // A matching tab can close or acquire another file through Save As while we wait.
     const matched = key => {
-      const doc = documents.get(key);
-      return doc && app.docs.includes(doc) ? doc : null;
+      const match = documents.get(key);
+      return match && match.doc.handle === match.handle && app.docs.includes(match.doc) ? match.doc : null;
     };
     const install = () => {
       sharedChapter = folder ? shared : null;
@@ -17624,10 +17627,10 @@
       const pages = orderedPages(entries);
       const target = relink.select(pages.map(page => page.file.name));
       const page = pages[target];
-      if (!page || app.doc !== front) return false;
+      if (!page || !await waitForSave()) return false;
       const open = matched(pageKey(page));
       const activate = () => {
-        if (!current() || app.doc !== front || savingDocs.has(front) || !prepareDocSwitch()) return false;
+        if (!canRelink() || savingDocs.has(front) || !prepareDocSwitch()) return false;
         install();
         rememberOpenedFolder(folder);
         // Two TXT files may share one set of pages. The explicit close below
@@ -17638,11 +17641,11 @@
       scriptLeads = true;
       try {
         if (open) {
-          if (!await waitForSave() || !app.docs.includes(open) || !activate()) return false;
+          if (!activate()) return false;
           PS.setActiveDoc(open);
         } else {
           const file = await chapterFile(page);
-          if (!current() || app.doc !== front || !await ops.openLinkedFile(file, page.handle, { waitForSave, activate })) return false;
+          if (!canRelink() || !await ops.openLinkedFile(file, page.handle, { waitForSave, activate })) return false;
         }
         relink.commit(pageKey(page));
       } finally {
@@ -18385,6 +18388,13 @@
   };
   // One save at a time for a page: a second Cmd+S while the first writes is turned away
   const savingDocs = new Map();
+  // A save can both start and fail during a single linked page read.
+  // Count failures per document so later retries start with a clean slate.
+  const saveFailures = new WeakMap();
+  const finishSaving = (doc, saved) => {
+    savingDocs.delete(doc);
+    if (!saved) saveFailures.set(doc, (saveFailures.get(doc) || 0) + 1);
+  };
   const oneSaveAtATime = (run) => async (doc = app.doc, options = {}) => {
     if (!doc) return false;
     if (savingDocs.has(doc)) {
@@ -18393,10 +18403,12 @@
     }
     const going = run(doc, options);
     savingDocs.set(doc, going);
+    let saved = false;
     try {
-      return await going;
+      saved = await going;
+      return saved;
     } finally {
-      savingDocs.delete(doc);
+      finishSaving(doc, saved);
     }
   };
 

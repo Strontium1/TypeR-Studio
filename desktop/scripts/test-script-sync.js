@@ -68,9 +68,18 @@ const exit = async () => {
 };
 const quit = async () => {
   const child = app.process();
-  const stopped = child.exitCode === null && child.signalCode === null && new Promise(resolve => child.once("exit", resolve));
-  await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
-  await stopped; app = null;
+  if (child.exitCode === null && child.signalCode === null) {
+    const stopped = new Promise(resolve => child.once("exit", resolve));
+    // A broken main-process connection must not strand the disposable app.
+    const timeout = setTimeout(() => child.kill(), 10000);
+    try {
+      await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
+      await stopped;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  app = null;
 };
 const text = () => frame.evaluate(() => window.testStore.getState().text);
 const waitText = expected => frame.waitForFunction(expected => window.testStore.getState().text === expected, expected);

@@ -117,20 +117,22 @@ module.exports = async ({ work, manage, waitText, session, restart }) => {
 
   // Close a tab while comparing its handle. A released document
   // must be decoded again even if its old path and handle are still a match.
-  await pick(a);
-  await page.evaluate(() => {
+  const pauseMatch = name => page.evaluate(name => {
     const proto = FileSystemFileHandle.prototype;
     const same = proto.isSameEntry;
-    window.oldId = window.TypeRPhotoshop.app.docs.find(doc => doc.name === "010.psd").id;
+    window.finishMatch = null;
     proto.isSameEntry = async function (other) {
       const result = await same.call(this, other);
-      if (result && this.name === "010.psd") {
+      if (result && this.name === name) {
         proto.isSameEntry = same;
+        window.oldId = window.TypeRPhotoshop.app.docs.find(doc => doc.handle === other)?.id;
         await new Promise(resolve => { window.finishMatch = resolve; });
       }
       return result;
     };
-  });
+  }, name);
+  await pick(a);
+  await pauseMatch("010.psd");
   await manage("Change work folder…");
   await page.waitForFunction(() => window.finishMatch);
   await page.locator('.tab[title="010.psd"] .tab__close').click();
@@ -228,19 +230,28 @@ module.exports = async ({ work, manage, waitText, session, restart }) => {
   assert.equal(await page.evaluate(() => window.TypeRPhotoshop.isDirty(window.TypeRPhotoshop.app.doc)), true);
   const startSave = async () => {
     await page.evaluate(() => {
-      const { handle } = window.TypeRPhotoshop.app.doc;
+      const { app, on } = window.TypeRPhotoshop;
+      const { handle, id } = app.doc;
       window.finishSave = null;
       handle.createWritable = async function (...args) {
         delete this.createWritable;
-        const write = await new Promise(resolve => { window.finishSave = resolve; });
-        if (!write) throw new Error("Simulated PSD write failure");
+        const allowWrite = await new Promise(resolve => { window.finishSave = resolve; });
+        if (!allowWrite) throw new Error("Simulated PSD write failure");
         return this.createWritable(...args);
       };
-      window.saved = window.TypeRApp.save();
+      window.openedDuringSave = [];
+      const stop = on((type, doc) => {
+        if (type === "document" && doc && doc.id !== id) window.openedDuringSave.push(doc.name);
+      });
+      window.saved = window.TypeRApp.save().finally(stop);
     });
     await page.waitForFunction(() => window.finishSave);
   };
-  const finishSave = write => page.evaluate(write => { window.finishSave(write); return window.saved; }, write);
+  const finishSave = async allowWrite => {
+    const saved = await page.evaluate(allow => { window.finishSave(allow); return window.saved; }, allowWrite);
+    assert.deepEqual(await page.evaluate(() => window.openedDuringSave), [], "no other page may open during Save");
+    return saved;
+  };
   await pick(raw);
   await startSave();
   await manage("Change work folder…");
@@ -420,20 +431,25 @@ module.exports = async ({ work, manage, waitText, session, restart }) => {
   await savedPair("Browser", "001.png");
   console.log("ok a late folder choice is ignored even after returning to the original script tab");
 
+  // Pause after the real read, just before TypeR can activate the destination.
+  const pauseBeforeOpen = async script => {
+    await page.evaluate(() => {
+      const { ops } = window.TypeRPhotoshop;
+      const read = ops.readDetached;
+      window.releaseDecode = null;
+      ops.readDetached = async function (...args) {
+        ops.readDetached = read;
+        const doc = await read.apply(this, args);
+        window.decodingId = doc.id;
+        await new Promise(resolve => { window.releaseDecode = resolve; });
+        return doc;
+      };
+    });
+    await choose(script);
+    await page.waitForFunction(() => window.releaseDecode);
+  };
   // The first page can finish decoding long after its script tab was left.
-  await page.evaluate(() => {
-    const { ops } = window.TypeRPhotoshop;
-    const read = ops.readDetached;
-    ops.readDetached = async function (...args) {
-      ops.readDetached = read;
-      const doc = await read.apply(this, args);
-      window.decodingId = doc.id;
-      await new Promise(resolve => { window.releaseDecode = resolve; });
-      return doc;
-    };
-  });
-  await choose(chapter("Interrupted").script);
-  await page.waitForFunction(() => window.releaseDecode);
+  await pauseBeforeOpen(chapter("Interrupted").script);
   await frame.evaluate(() => window.testStore.dispatch({ type: "addTab", name: "While loading" }));
   await frame.waitForFunction(id => window.testStore.getState().currentTabId !== id, firstTab);
   await page.evaluate(() => window.releaseDecode());
@@ -578,28 +594,50 @@ module.exports = async ({ work, manage, waitText, session, restart }) => {
   assert.deepEqual(fs.readFileSync(path.join(next.folder, "001.psd")), psd);
   console.log("ok a failed pending save keeps the old TXT, work folder and unsaved PSD together with Auto close off");
 
-  // Retry the switch, this time starting Save while the new PSD is being read.
-  await page.evaluate(() => {
-    const read = File.prototype.arrayBuffer;
-    File.prototype.arrayBuffer = async function () {
-      if (this.name !== "001.psd") return read.call(this);
-      delete File.prototype.arrayBuffer;
-      const bytes = await read.call(this);
-      await new Promise(resolve => { window.finishRead = resolve; });
-      return bytes;
-    };
-  });
-  await choose(next.script);
-  await page.waitForFunction(() => window.finishRead);
+  await pauseBeforeOpen(next.script);
   await startSave();
-  await page.evaluate(() => window.finishRead());
-  await page.waitForTimeout(300); // Give the tiny page time to open if the save is ignored.
-  const duringSave = await currentId();
+  assert.equal(await finishSave(false), false);
+  await page.evaluate(() => window.releaseDecode());
+  await frame.waitForFunction(() => !window.__typerWeb.switchingPages());
+  assert.equal(await currentId(), saving, "a save that failed during decoding must cancel the switch");
+  await savedPair("Series B", "001.psd");
+  assert.ok(await page.evaluate(() => window.TypeRPhotoshop.isDirty(window.TypeRPhotoshop.app.doc)));
+  console.log("ok a save that starts and fails while loading the destination preserves the original chapter");
+
+  await pauseBeforeOpen(next.script);
+  await startSave();
+  await page.evaluate(() => window.releaseDecode());
+  await page.evaluate(() => new Promise(requestAnimationFrame));
   assert.equal(await finishSave(true), true);
-  assert.equal(duringSave, saving, "a late Save must finish before switching PSDs");
   await savedPair("Next chapter", "001.psd");
   assert.equal(await stillOpen(saving), true);
   assert.notDeepEqual(fs.readFileSync(path.join(b.folder, "001.psd")), psd);
   assert.deepEqual(fs.readFileSync(path.join(next.folder, "001.psd")), psd);
   console.log("ok a save started during the new page read finishes before relinking and leaves the old tab open");
+
+  // The matched tab can be saved under another chapter's identical filename.
+  await pick(chapter("Save As copy", psd, "psd"));
+  await pauseMatch("001.psd");
+  await choose(b.script);
+  await page.waitForFunction(() => window.finishMatch);
+  assert.equal(await page.evaluate(() => window.oldId), saving);
+  await startSave();
+  assert.ok(await page.evaluate(async () => {
+    const doc = window.TypeRPhotoshop.app.docs.find(doc => doc.id === window.oldId);
+    const folder = window.picked.find(handle => handle.kind === "directory");
+    const picker = window.showSaveFilePicker;
+    window.showSaveFilePicker = () => folder.getFileHandle("001.psd");
+    try {
+      return await window.TypeRApp.saveAs(doc);
+    } finally {
+      window.showSaveFilePicker = picker;
+    }
+  }));
+  await page.evaluate(() => window.finishMatch());
+  assert.equal(await finishSave(true), true);
+  await frame.waitForFunction(() => !window.__typerWeb.switchingPages());
+  assert.notEqual(await currentId(), saving, "Save As must invalidate the earlier file match");
+  await savedPair("Series B", "001.psd");
+  assert.equal(await stillOpen(saving), true);
+  console.log("ok Save As during a relink cannot redirect the selected chapter to a different file");
 };
