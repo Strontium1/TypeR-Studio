@@ -615,29 +615,38 @@ module.exports = async ({ work, manage, waitText, session, restart }) => {
   assert.deepEqual(fs.readFileSync(path.join(next.folder, "001.psd")), psd);
   console.log("ok a save started during the new page read finishes before relinking and leaves the old tab open");
 
-  // The matched tab can be saved under another chapter's identical filename.
-  await pick(chapter("Save As copy", psd, "psd"));
-  await pauseMatch("001.psd");
-  await choose(b.script);
-  await page.waitForFunction(() => window.finishMatch);
-  assert.equal(await page.evaluate(() => window.oldId), saving);
-  await startSave();
-  assert.ok(await page.evaluate(async () => {
-    const doc = window.TypeRPhotoshop.app.docs.find(doc => doc.id === window.oldId);
-    const folder = window.picked.find(handle => handle.kind === "directory");
-    const picker = window.showSaveFilePicker;
-    window.showSaveFilePicker = () => folder.getFileHandle("001.psd");
-    try {
-      return await window.TypeRApp.saveAs(doc);
-    } finally {
-      window.showSaveFilePicker = picker;
-    }
-  }));
-  await page.evaluate(() => window.finishMatch());
-  assert.equal(await finishSave(true), true);
-  await frame.waitForFunction(() => !window.__typerWeb.switchingPages());
+  // Save As gives the matched tab a new handle, even for the same file.
+  const saveAsDuringMatch = async destination => {
+    await pick(destination);
+    await pauseMatch("001.psd");
+    await choose(b.script);
+    await page.waitForFunction(() => window.finishMatch);
+    assert.equal(await page.evaluate(() => window.oldId), saving);
+    await startSave();
+    assert.ok(await page.evaluate(async () => {
+      const doc = window.TypeRPhotoshop.app.docs.find(doc => doc.id === window.oldId);
+      const before = doc.handle;
+      const folder = window.picked.find(handle => handle.kind === "directory");
+      const picker = window.showSaveFilePicker;
+      window.showSaveFilePicker = () => folder.getFileHandle("001.psd");
+      try {
+        return await window.TypeRApp.saveAs(doc) && doc.handle !== before;
+      } finally {
+        window.showSaveFilePicker = picker;
+      }
+    }));
+    await page.evaluate(() => window.finishMatch());
+    assert.equal(await finishSave(true), true);
+    await frame.waitForFunction(() => !window.__typerWeb.switchingPages());
+    await savedPair("Series B", "001.psd");
+  };
+  await saveAsDuringMatch(b);
+  assert.equal(await currentId(), saving, "Save As to the same file must reuse its tab");
+  console.log("ok Save As to the same file during a relink preserves the existing tab");
+
+  await returnTo(next.script, "Next chapter", "001.psd", 1);
+  await saveAsDuringMatch(chapter("Save As copy", psd, "psd"));
   assert.notEqual(await currentId(), saving, "Save As must invalidate the earlier file match");
-  await savedPair("Series B", "001.psd");
   assert.equal(await stillOpen(saving), true);
   console.log("ok Save As during a relink cannot redirect the selected chapter to a different file");
 };

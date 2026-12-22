@@ -17594,14 +17594,14 @@
     }
     // Repeated filenames use the normal page paths once their disk identity is known.
     const documents = new Map();
+    const sameFile = (page, doc, handle) => handle && page.handle?.isSameEntry
+      ? page.handle.isSameEntry(handle).catch(() => false)
+      : !folder && doc.stamp && page.file instanceof File && doc.stamp === ops.fileStamp(page.file);
     for (const page of entries) {
       const key = pageKey(page);
       for (const doc of app.docs.filter((doc) => ops.sharedPath(doc.path) === key)) {
         const handle = doc.handle;
-        const same = handle && page.handle?.isSameEntry
-          ? await page.handle.isSameEntry(handle).catch(() => false)
-          : !folder && doc.stamp && page.file instanceof File && doc.stamp === ops.fileStamp(page.file);
-        if (same && handle === doc.handle && app.docs.includes(doc) && !documents.has(key)) documents.set(key, { doc, handle });
+        if (await sameFile(page, doc, handle) && app.docs.includes(doc) && !documents.has(key)) documents.set(key, { doc, handle });
       }
     }
     if (!current()) return false;
@@ -17628,6 +17628,15 @@
       const target = relink.select(pages.map(page => page.file.name));
       const page = pages[target];
       if (!page || !await waitForSave()) return false;
+      // Save As can return a fresh handle to the same file. Check the new
+      // handle before deciding whether this page needs another tab.
+      const match = documents.get(pageKey(page));
+      while (match && app.docs.includes(match.doc) && match.doc.handle !== match.handle) {
+        const handle = match.doc.handle;
+        if (!await sameFile(page, match.doc, handle)) break;
+        match.handle = handle;
+        if (!await waitForSave()) return false;
+      }
       const open = matched(pageKey(page));
       const activate = () => {
         if (!canRelink() || savingDocs.has(front) || !prepareDocSwitch()) return false;
