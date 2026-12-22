@@ -226,21 +226,27 @@ module.exports = async ({ work, manage, waitText, session, restart }) => {
   await onPage("011.psd");
   assert.equal(await currentId(), protectedId);
   assert.equal(await page.evaluate(() => window.TypeRPhotoshop.isDirty(window.TypeRPhotoshop.app.doc)), true);
+  const startSave = async () => {
+    await page.evaluate(() => {
+      const { handle } = window.TypeRPhotoshop.app.doc;
+      window.finishSave = null;
+      handle.createWritable = async function (...args) {
+        delete this.createWritable;
+        const write = await new Promise(resolve => { window.finishSave = resolve; });
+        if (!write) throw new Error("Simulated PSD write failure");
+        return this.createWritable(...args);
+      };
+      window.saved = window.TypeRApp.save();
+    });
+    await page.waitForFunction(() => window.finishSave);
+  };
+  const finishSave = write => page.evaluate(write => { window.finishSave(write); return window.saved; }, write);
   await pick(raw);
-  await page.evaluate(() => {
-    const { handle } = window.TypeRPhotoshop.app.doc;
-    handle.createWritable = async function (...args) {
-      delete this.createWritable;
-      await new Promise(resolve => { window.finishSave = resolve; });
-      return this.createWritable(...args);
-    };
-    window.saved = window.TypeRApp.save();
-  });
-  await page.waitForFunction(() => window.finishSave);
+  await startSave();
   await manage("Change work folder…");
   await frame.waitForFunction(() => window.__typerWeb.switchingPages());
   assert.equal(await currentId(), protectedId);
-  assert.equal(await page.evaluate(() => { window.finishSave(); return window.saved; }), true);
+  assert.equal(await finishSave(true), true);
   await onPage("011.png");
   assert.equal(await stillOpen(protectedId), false);
   assert.notDeepEqual(fs.readFileSync(path.join(a.folder, "011.psd")), psd);
@@ -555,4 +561,45 @@ module.exports = async ({ work, manage, waitText, session, restart }) => {
   assert.equal(await stillOpen(shared), false);
   assert.deepEqual(fs.readFileSync(path.join(b.folder, "005.psd")), psd);
   console.log("ok switching TXT files sharing one artwork folder honors Auto close and leaves unsaved edits under user control");
+
+  const next = chapter("Next chapter", psd, "psd");
+  await autoClose(false);
+  await edit();
+  const saving = await currentId();
+  await startSave();
+  await choose(next.script);
+  await frame.waitForFunction(() => window.__typerWeb.switchingPages() || window.testStore.getState().text.includes("Next chapter"));
+  assert.equal(await finishSave(false), false);
+  await frame.waitForFunction(() => !window.__typerWeb.switchingPages());
+  assert.equal(await currentId(), saving, "failed Save must keep the original PSD in front");
+  await savedPair("Series B", "001.psd");
+  assert.ok(await page.evaluate(() => window.TypeRPhotoshop.isDirty(window.TypeRPhotoshop.app.doc)));
+  assert.deepEqual(fs.readFileSync(path.join(b.folder, "001.psd")), psd);
+  assert.deepEqual(fs.readFileSync(path.join(next.folder, "001.psd")), psd);
+  console.log("ok a failed pending save keeps the old TXT, work folder and unsaved PSD together with Auto close off");
+
+  // Retry the switch, this time starting Save while the new PSD is being read.
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = async function () {
+      if (this.name !== "001.psd") return read.call(this);
+      delete File.prototype.arrayBuffer;
+      const bytes = await read.call(this);
+      await new Promise(resolve => { window.finishRead = resolve; });
+      return bytes;
+    };
+  });
+  await choose(next.script);
+  await page.waitForFunction(() => window.finishRead);
+  await startSave();
+  await page.evaluate(() => window.finishRead());
+  await page.waitForTimeout(300); // Give the tiny page time to open if the save is ignored.
+  const duringSave = await currentId();
+  assert.equal(await finishSave(true), true);
+  assert.equal(duringSave, saving, "a late Save must finish before switching PSDs");
+  await savedPair("Next chapter", "001.psd");
+  assert.equal(await stillOpen(saving), true);
+  assert.notDeepEqual(fs.readFileSync(path.join(b.folder, "001.psd")), psd);
+  assert.deepEqual(fs.readFileSync(path.join(next.folder, "001.psd")), psd);
+  console.log("ok a save started during the new page read finishes before relinking and leaves the old tab open");
 };

@@ -64,7 +64,11 @@ const exit = async () => {
   await page.evaluate(() => window.TypeRSession.flush());
   await page.waitForFunction(() => window.TypeRPhotoshop.app.docs.every(window.TypeRSession.isKept));
   await page.waitForTimeout(800); // panel's normal settings persistence
-  const stopped = new Promise(resolve => app.process().once("exit", resolve));
+  await quit();
+};
+const quit = async () => {
+  const child = app.process();
+  const stopped = child.exitCode === null && child.signalCode === null && new Promise(resolve => child.once("exit", resolve));
   await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
   await stopped; app = null;
 };
@@ -541,6 +545,7 @@ const linkWorkFolder = async (folder, script, marker, psdFirst) => {
 
   await exit();
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
-  if (app) await app.close().catch(() => {});
-  fs.rmSync(work, { recursive: true, force: true });
+  // A failed assertion can leave a dirty fixture open with a save prompt.
+  if (app) await quit();
+  fs.rmSync(work, { recursive: true, force: true, maxRetries: 5 });
 });

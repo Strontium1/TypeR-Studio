@@ -17564,7 +17564,17 @@
     const front = app.doc;
     const leaving = relink?.autoClose && workFolderOpen && pageOf(front) >= 0 ? front : null;
     await pagesComing;
-    if (leaving && savingDocs.has(leaving)) await savingDocs.get(leaving).catch(() => false);
+    // Switching documents can release pixels still being written, even when
+    // the old tab stays open. A failed save leaves the original link intact.
+    const waitForSave = async () => {
+      while (current() && app.doc === front) {
+        const pending = savingDocs.get(front);
+        if (!pending) return true;
+        if (!await pending.catch(() => false)) return false;
+      }
+      return false;
+    };
+    if (relink && !await waitForSave()) return false;
     if (!current()) return false;
     const shared = workFolderOpen ? sharedChapter : chapter;
     let entries = shared?.pages || [];
@@ -17617,7 +17627,7 @@
       if (!page || app.doc !== front) return false;
       const open = matched(pageKey(page));
       const activate = () => {
-        if (!current() || app.doc !== front || savingDocs.has(leaving) || !prepareDocSwitch()) return false;
+        if (!current() || app.doc !== front || savingDocs.has(front) || !prepareDocSwitch()) return false;
         install();
         rememberOpenedFolder(folder);
         // Two TXT files may share one set of pages. The explicit close below
@@ -17628,11 +17638,11 @@
       scriptLeads = true;
       try {
         if (open) {
-          if (!activate()) return false;
+          if (!await waitForSave() || !app.docs.includes(open) || !activate()) return false;
           PS.setActiveDoc(open);
         } else {
           const file = await chapterFile(page);
-          if (!current() || app.doc !== front || !await ops.openLinkedFile(file, page.handle, activate)) return false;
+          if (!current() || app.doc !== front || !await ops.openLinkedFile(file, page.handle, { waitForSave, activate })) return false;
         }
         relink.commit(pageKey(page));
       } finally {

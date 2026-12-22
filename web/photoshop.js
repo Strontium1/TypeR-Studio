@@ -19588,10 +19588,11 @@
     },
     // Decode before changing the chapter or its active document. On activation
     // the pager and save-on-departure must already know the replacement's path.
-    async openLinkedFile(file, handle, beforeActivate) {
+    async openLinkedFile(file, handle, { waitForSave, activate }) {
       const info = {};
       const doc = await ops.readDetached(file, file.name, info);
-      if (!beforeActivate()) {
+      // Save may have started during decoding. Keep activation and setDoc synchronous.
+      if (!await waitForSave() || !activate()) {
         ops.dropDetached(doc);
         return null;
       }
